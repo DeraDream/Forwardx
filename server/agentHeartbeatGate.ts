@@ -91,12 +91,13 @@ export function buildBusyAgentHeartbeatResponse(input: {
   panelUrl: string;
   requestLocalState: boolean;
   metricsWatching?: boolean;
+  topologyTrafficWatching?: boolean;
   trafficReportInterval?: number;
   trafficReportIntervalMs?: number;
   fullHeartbeatRequired?: boolean;
 }) {
   const fullHeartbeatRequired = input.fullHeartbeatRequired === true;
-  const metricsOnly = input.metricsWatching === true && !input.requestLocalState && !fullHeartbeatRequired;
+  const metricsOnly = (input.metricsWatching === true || input.topologyTrafficWatching === true) && !input.requestLocalState && !fullHeartbeatRequired;
   return {
     success: true,
     actions: [],
@@ -107,7 +108,7 @@ export function buildBusyAgentHeartbeatResponse(input: {
     agentUpgrade: null,
     panelUrl: input.panelUrl,
     forceTcping: false,
-    nextInterval: fullHeartbeatRequired ? 1 : metricsOnly ? 3 : 5,
+    nextInterval: fullHeartbeatRequired ? 1 : metricsOnly ? (input.topologyTrafficWatching ? 1 : 3) : 5,
     requestLocalState: input.requestLocalState,
     fullHeartbeatRequired,
     compactReports: true,
@@ -317,8 +318,10 @@ export function selectAgentHeartbeatInterval(input: {
   requestLocalState: boolean;
   hasInteractiveTasks: boolean;
   metricsWatching: boolean;
+  topologyTrafficWatching?: boolean;
   serviceProbeIntervals?: unknown[];
 }) {
+  if (input.topologyTrafficWatching) return 1;
   if (input.requestLocalState || input.hasInteractiveTasks) return 2;
   const serviceProbeInterval = (input.serviceProbeIntervals || []).reduce<number>((minimum, value) => {
     const seconds = Number(value || 30);

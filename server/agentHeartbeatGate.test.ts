@@ -694,6 +694,19 @@ test("metrics watcher busy heartbeats explicitly select the metrics-only mode", 
   assert.equal(response.nextInterval, 3);
 });
 
+test("topology metrics use 1s heartbeats without changing rule traffic reporting", () => {
+  const response = buildBusyAgentHeartbeatResponse({
+    panelUrl: "https://panel.example.test",
+    requestLocalState: false,
+    topologyTrafficWatching: true,
+    trafficReportInterval: 1,
+    trafficReportIntervalMs: 500,
+  });
+  assert.equal(response.metricsOnly, true);
+  assert.equal(response.nextInterval, 1);
+  assert.equal(response.trafficReportIntervalMs, 500);
+});
+
 test("queued interactive work forces a full heartbeat out of metrics-only mode", () => {
   const response = buildBusyAgentHeartbeatResponse({
     panelUrl: "https://panel.example.test",
@@ -740,6 +753,7 @@ test("heartbeat intervals slow down only when the Agent has no interactive work"
   };
   assert.equal(selectAgentHeartbeatInterval(idle), AGENT_IDLE_HEARTBEAT_INTERVAL_SECONDS);
   assert.equal(selectAgentHeartbeatInterval({ ...idle, metricsWatching: true }), 3);
+  assert.equal(selectAgentHeartbeatInterval({ ...idle, topologyTrafficWatching: true }), 1);
   assert.equal(selectAgentHeartbeatInterval({ ...idle, hasInteractiveTasks: true }), 2);
   assert.equal(selectAgentHeartbeatInterval({ ...idle, requestLocalState: true }), 2);
   assert.equal(selectAgentHeartbeatInterval({ ...idle, serviceProbeIntervals: [20, 120] }), 20);

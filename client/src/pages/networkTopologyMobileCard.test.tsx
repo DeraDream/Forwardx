@@ -31,7 +31,7 @@ test("mobile list hides live rates, preserves 24H traffic, and exposes the store
   assert.match(html, /24H 总流量/);
   assert.match(html, /24H 下载/);
   assert.match(html, /24H 上传/);
-  assert.match(html, /总延迟（端到端 TCP）/);
+  assert.match(html, /总延迟（TCP · 规则定时）/);
   assert.match(html, /TCP 9 ms/);
   assert.doesNotMatch(html, /<button[^>]*>TCP 9 ms<\/button>/);
   assert.match(html, /TCP 探测/);
@@ -58,6 +58,14 @@ test("mobile TCP total button mirrors the desktop loading, no-result, failure an
   assert.equal(totalProbeControls(MobileTopologyPathCard(probing))[0].disabled, true);
   const noRule = { ...base, path: { ...path, ruleId: undefined } };
   assert.equal(totalProbeControls(MobileTopologyPathCard(noRule))[0].disabled, true);
+});
+
+test("mobile total shows the probe source and labels UDP rule Ping honestly", () => {
+  const scheduled = renderToStaticMarkup(<MobileTopologyPathCard {...base} rule={{ protocol: "udp" }} />);
+  assert.match(scheduled, /总延迟（Ping · 规则定时）/);
+  assert.match(scheduled, /Ping 9 ms/);
+  const manual = renderToStaticMarkup(<MobileTopologyPathCard {...base} rule={{ protocol: "udp" }} metrics={{ ...base.metrics!, latestLatencySource: "manual" }} />);
+  assert.match(manual, /总延迟（TCP · 手动）/);
 });
 
 test("mobile local and chain cards have no throughput test action", () => {

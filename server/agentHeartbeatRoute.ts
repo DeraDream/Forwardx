@@ -1868,6 +1868,14 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const panelUrl = await resolveAgentAdvertisedPanelUrl();
       const topologyTrafficWatching = isHostTopologyTrafficWatching(host.id);
       const metricsWatching = isHostMetricsWatching(host.id) || topologyTrafficWatching;
+      const response = buildBusyAgentHeartbeatResponse({
+        panelUrl,
+        requestLocalState: localRuntimeState.requestLocalState,
+        metricsWatching,
+        topologyTrafficWatching,
+        trafficReportInterval: metricsWatching ? 1 : undefined,
+        trafficReportIntervalMs: metricsWatching ? (topologyTrafficWatching ? 500 : 1_000) : undefined,
+      });
       logAgentHeartbeatSummary({
         hostId: logHostId,
         hostName: logHostName,
@@ -1882,15 +1890,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         requestLocalState: localRuntimeState.requestLocalState,
         stable: false,
         metricsWatching,
-        nextInterval: metricsWatching ? (topologyTrafficWatching ? 1 : 3) : 5,
+        nextInterval: response.nextInterval,
       });
-      res.json(buildBusyAgentHeartbeatResponse({
-        panelUrl,
-        requestLocalState: localRuntimeState.requestLocalState,
-        metricsWatching,
-        trafficReportInterval: metricsWatching ? 1 : undefined,
-        trafficReportIntervalMs: metricsWatching ? (topologyTrafficWatching ? 500 : 1_000) : undefined,
-      }));
+      res.json(response);
       return;
     }
 
@@ -1936,6 +1938,12 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       touchAgentLinkDemands(`runtime-host:${Number(host.id)}`, 5 * 60_000);
       const topologyTrafficWatching = isHostTopologyTrafficWatching(host.id);
       const metricsWatching = isHostMetricsWatching(host.id) || topologyTrafficWatching;
+      const nextInterval = metricsWatching ? selectAgentHeartbeatInterval({
+        requestLocalState: false,
+        hasInteractiveTasks: false,
+        metricsWatching,
+        topologyTrafficWatching,
+      }) : stablePlan.idleNextInterval;
       logAgentHeartbeatSummary({
         hostId: logHostId,
         hostName: logHostName,
@@ -1949,7 +1957,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         requestLocalState: false,
         stable: true,
         metricsWatching,
-        nextInterval: metricsWatching ? (topologyTrafficWatching ? 1 : 3) : stablePlan.idleNextInterval,
+        nextInterval,
       });
       res.json({
         success: true,
@@ -1962,7 +1970,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         agentUpgrade: null,
         panelUrl: stablePlan.panelUrl,
         forceTcping: false,
-        nextInterval: metricsWatching ? (topologyTrafficWatching ? 1 : 3) : stablePlan.idleNextInterval,
+        nextInterval,
         requestLocalState: false,
         compactReports: true,
         presenceSupported: true,
@@ -6825,12 +6833,11 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       || forceTcping
       || (hasPendingMultiHopRuntime && !hasTunnelApplyActions);
     const topologyTrafficWatching = isHostTopologyTrafficWatching(host.id);
-    const nextInterval = topologyTrafficWatching
-      ? 1
-      : selectAgentHeartbeatInterval({
+    const nextInterval = selectAgentHeartbeatInterval({
       requestLocalState: localRuntimeState.requestLocalState,
       hasInteractiveTasks,
       metricsWatching: isHostMetricsWatching(host.id),
+      topologyTrafficWatching,
       serviceProbeIntervals: hostProbeServices.map((service: any) => service?.intervalSeconds),
     });
     const sendDesiredState = supportsDesiredState

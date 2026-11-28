@@ -249,6 +249,9 @@ func TestSuccessfulHeartbeatDelayLetsAgentOwnBackgroundProbes(t *testing.T) {
 	if got := successfulHeartbeatDelaySeconds(3, 30, true, true); got != 3 {
 		t.Fatalf("interactive metrics interval changed: got=%ds want=3s", got)
 	}
+	if got := successfulHeartbeatDelaySeconds(1, 30, true, true); got != 1 {
+		t.Fatalf("topology metrics interval changed: got=%ds want=1s", got)
+	}
 	if got := successfulHeartbeatDelaySeconds(2, 30, true, true); got != 2 {
 		t.Fatalf("interactive task interval changed: got=%ds want=2s", got)
 	}
@@ -263,7 +266,20 @@ func TestSuccessfulHeartbeatDelayLetsAgentOwnBackgroundProbes(t *testing.T) {
 	}
 }
 
+func TestSuccessfulKeepaliveDelayHonorsTopologyHint(t *testing.T) {
+	for _, tc := range []struct{ hint, fallback, want int }{
+		{1, 30, 1}, {2, 30, 2}, {3, 30, 3}, {0, 30, 30}, {-1, 30, 30}, {0, 1, 2},
+	} {
+		if got := successfulKeepaliveDelaySeconds(tc.hint, tc.fallback); got != tc.want {
+			t.Errorf("keepalive delay for hint=%d fallback=%d: got %d, want %d", tc.hint, tc.fallback, got, tc.want)
+		}
+	}
+}
+
 func TestSuccessfulHeartbeatJitterPreservesInteractiveAndAuditBounds(t *testing.T) {
+	if got := jitterSuccessfulHeartbeatDelaySeconds(1); got != 1 {
+		t.Fatalf("topology heartbeat was jittered: %ds", got)
+	}
 	if got := jitterSuccessfulHeartbeatDelaySeconds(3); got != 3 {
 		t.Fatalf("interactive heartbeat was jittered: %ds", got)
 	}

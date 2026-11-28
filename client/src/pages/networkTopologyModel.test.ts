@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { buildOverviewGraph, buildPhysicalPaths, groupTopologyListRows, relationshipOverviewPaths } from "./NetworkTopology";
+import { buildOverviewGraph, buildPhysicalPaths, groupTopologyListRows, relationshipOverviewPaths, topologyNodePathCandidates } from "./NetworkTopology";
+import { topologyFocus } from "./networkTopologyFocus";
 
 const hosts = [1,2,3,4,5,6].map((id) => ({ id, name: `host-${id}`, ip: `192.0.2.${id}`, isOnline: true }));
 const tunnel = { id: 100, mode: "tls", hopHostIds: [2,3], loadBalanceEnabled: true, loadBalanceStrategy: "round_robin", loadBalanceExits: [{ hostId: 4, isEnabled: true }] };
@@ -45,6 +46,28 @@ test("multi-entry chain remains separate graph paths but one list row", () => {
   assert.equal(rows.length, 1);
   assert.deepEqual(rows[0].entrances.map((path) => path.entry.id), ["host:1", "host:6"]);
   assert.deepEqual(rows[0].path.relays.map((node) => node.id), ["host:2", "host:3"]);
+});
+
+test("node picker merges an entry group's branches and highlights both when selected", () => {
+  const rules = [
+    { id: 99, name: "Po0-SGS", hostId: 1, forwardGroupId: 20, targetIp: "192.0.2.5", targetPort: 443 },
+    { id: 100, name: "Po0-SGS", hostId: 4, targetIp: "192.0.2.5", targetPort: 443 },
+  ];
+  const groups = [
+    { id: 10, groupMode: "entry", members: [1, 6].map((hostId) => ({ memberType: "host", hostId, isEnabled: true })) },
+    { id: 20, groupMode: "chain", entryGroupId: 10, members: [2, 3].map((hostId) => ({ memberType: "host", hostId, isEnabled: true })) },
+  ];
+  const { paths } = buildPhysicalPaths(rules, hosts, [], groups, [], [], "all", "");
+  const rows = groupTopologyListRows(paths);
+  const candidates = topologyNodePathCandidates(rows, "host:5");
+  assert.deepEqual(candidates.map(({ path, entrances }) => [path.ruleId, entrances.length]), [[99, 2], [100, 1]]);
+  const [groupRoute] = topologyNodePathCandidates(rows, "host:6");
+  assert.equal(groupRoute, candidates[0]);
+  const highlighted = topologyFocus(paths.map((path) => ({ id: path.id, nodeIds: pathIds(path) })), {
+    pathIds: new Set(groupRoute.entrances.map((path) => path.id)),
+  });
+  assert.deepEqual([...highlighted.nodeIds].sort(), ["host:1", "host:2", "host:3", "host:5", "host:6"]);
+  assert.deepEqual([...highlighted.edgeIds].sort(), ["host:1=>host:2", "host:2=>host:3", "host:3=>host:5", "host:6=>host:2"]);
 });
 
 test("relationship overview places standalone forwards above chains and shared direct landings below forwarded landings", () => {

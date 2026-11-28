@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.250"
+var Version = "2.2.251"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -2938,10 +2938,10 @@ func main() {
 				heartbeatForceReconcileWake.Store(true)
 				nextInterval = 1
 				logf("full heartbeat requested by panel after keepalive")
-			} else if nextInterval < 2 {
-				nextInterval = cfg.Interval
+			} else {
+				nextInterval = successfulKeepaliveDelaySeconds(nextInterval, cfg.Interval)
 			}
-			if nextInterval < 2 && !result.FullHeartbeatRequired {
+			if err != nil && nextInterval < 2 {
 				nextInterval = 2
 			}
 			select {
@@ -2984,7 +2984,7 @@ func main() {
 				)
 				nextInterval = jitterSuccessfulHeartbeatDelaySeconds(nextInterval)
 			}
-			if nextInterval < 2 {
+			if err != nil && nextInterval < 2 {
 				nextInterval = 2
 			}
 			select {
@@ -2996,10 +2996,17 @@ func main() {
 	}
 }
 
+func successfulKeepaliveDelaySeconds(serverInterval int, fallbackInterval int) int {
+	if serverInterval <= 0 {
+		return max(2, fallbackInterval)
+	}
+	return serverInterval
+}
+
 func successfulHeartbeatDelaySeconds(serverInterval int, fallbackInterval int, presenceSupported bool, eventStreamConnected bool) int {
 	interval := serverInterval
 	if interval <= 0 {
-		interval = fallbackInterval
+		interval = max(2, fallbackInterval)
 	}
 	if presenceSupported {
 		// New Agents schedule service and link probes locally. A service probe's
@@ -3011,9 +3018,6 @@ func successfulHeartbeatDelaySeconds(serverInterval int, fallbackInterval int, p
 		} else if !eventStreamConnected && interval > agentIdleHeartbeatIntervalSeconds {
 			interval = agentIdleHeartbeatIntervalSeconds
 		}
-	}
-	if interval < 2 {
-		interval = 2
 	}
 	return interval
 }
