@@ -48,6 +48,7 @@ import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 import { branchedTunnelExitEndpoints, relayBranchedTunnelExitEndpoints } from "./tunnelBranchPlan";
 import { completeAgentLinkProbeTask } from "./agentLinkTasks";
 import { completeExternalForwardPortCheck } from "./externalForwardPorts";
+import { hostNetworkTelemetry } from "./hostNetworkTelemetry";
 
 const VERBOSE_AGENT_REPORTS = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_VERBOSE_AGENT_REPORTS || ""));
 
@@ -535,6 +536,22 @@ function compactHostTraffic(value: unknown): AgentHostTrafficStat | null {
 }
 
 export function registerAgentReportRoutes(agentRouter: Router) {
+agentRouter.post("/api/agent/host-network-metrics", async (req: Request, res: Response) => {
+  try {
+    const host = await getAgentHostIdentityFromRequest(req);
+    if (!host) { res.status(401).json({ error: "Invalid token" }); return; }
+    const hostId = Number(host.id);
+    if (!isHostTopologyTrafficWatching(hostId)) { res.json({ success: true }); return; }
+    if (hostNetworkTelemetry.record(hostId, req.body) === "invalid") {
+      res.status(400).json({ error: "Invalid host network sample" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error("[HostNetworkTelemetry] Agent report failed:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
 agentRouter.post("/api/agent/external-port-check-result", async (req: Request, res: Response) => {
   try {
     const host = await getAgentHostIdentityFromRequest(req);

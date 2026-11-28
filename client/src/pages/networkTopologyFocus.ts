@@ -14,11 +14,11 @@ export function topologyUsageCounts(paths: FocusPath[]) {
 }
 
 export function topologyFocus(paths: FocusPath[], focus: { nodeId?: string | null; edgeId?: string | null; pathId?: string | null; pathIds?: ReadonlySet<string> }) {
-  const matches = focus.nodeId
-    ? paths.filter((path) => path.nodeIds.includes(focus.nodeId!))
-    : focus.edgeId
-      ? paths.filter((path) => topologyPathEdgeIds(path.nodeIds).includes(focus.edgeId!))
-      : paths.filter((path) => focus.pathIds ? focus.pathIds.has(path.id) : path.id === focus.pathId);
+  const locked = paths.filter((path) => focus.pathIds?.has(path.id) || path.id === focus.pathId);
+  const matches = locked.length ? locked
+    : focus.nodeId ? paths.filter((path) => path.nodeIds.includes(focus.nodeId!))
+    : focus.edgeId ? paths.filter((path) => topologyPathEdgeIds(path.nodeIds).includes(focus.edgeId!))
+    : [];
   return {
     nodeIds: new Set(matches.flatMap((path) => path.nodeIds)),
     edgeIds: new Set(matches.flatMap((path) => topologyPathEdgeIds(path.nodeIds))),

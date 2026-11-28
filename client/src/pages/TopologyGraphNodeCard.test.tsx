@@ -30,3 +30,19 @@ test("node density switches preserve genuine rates and never show sample packet 
   assert.ok(topologyCardSize("compact").width < topologyCardSize("standard").width);
   assert.ok(topologyCardSize("standard").width < topologyCardSize("detailed").width);
 });
+
+test("stale host rates are not mistaken for live link throughput", () => {
+  const html = renderToStaticMarkup(<TopologyGraphNodeCard {...base} {...topologyCardSize("standard")} density="standard"
+    telemetry={{ speedIn: 1024, speedOut: 2048, networkSampleAt: "2026-11-28T08:00:00Z", networkSampleStale: true }} />);
+  assert.match(html, /数据滞后/);
+  assert.match(html, /整机网卡接收 \/ 发送速率/);
+  assert.match(html, /采样时间/);
+  assert.doesNotMatch(html, /KB\/s/);
+});
+
+test("live node rates expose the Agent's actual sample window", () => {
+  const html = renderToStaticMarkup(<TopologyGraphNodeCard {...base} {...topologyCardSize("standard")} density="standard"
+    telemetry={{ speedIn: 1024, speedOut: 2048, networkSampleWindowMs: 1100 }} />);
+  assert.match(html, /采样窗口 1\.10 秒/);
+  assert.match(html, /2\.0 KB\/s/);
+});

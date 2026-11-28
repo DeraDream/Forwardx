@@ -28,6 +28,8 @@ import {
   HardDrive,
   List,
   LogIn,
+  Maximize,
+  Minimize,
   Network,
   Route,
   Scan,
@@ -1155,12 +1157,19 @@ function NetworkTopologyContent() {
   const [zoom, setZoom] = useState(1);
   const [canvasActivated, setCanvasActivated] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const topologyRootRef = useRef<HTMLDivElement>(null);
+  const [canvasFullscreen, setCanvasFullscreen] = useState(false);
+  useEffect(() => {
+    const syncFullscreen = () => setCanvasFullscreen(document.fullscreenElement === topologyRootRef.current);
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
+  }, []);
   useEffect(() => {
     const deactivate = (event: PointerEvent) => {
       if (event.target instanceof Node && !canvasRef.current?.contains(event.target)) setCanvasActivated(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented || canvasFullscreen || document.querySelector('[role="dialog"]')) return;
       setCanvasActivated(false);
       setSelectedPathId(null);
       setSelectedNodeId(null);
@@ -1172,7 +1181,7 @@ function NetworkTopologyContent() {
     document.addEventListener("pointerdown", deactivate);
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", deactivate); document.removeEventListener("keydown", escape); };
-  }, []);
+  }, [canvasFullscreen]);
   const [layoutMode, setLayoutMode] = useState<"split" | "list" | "topo">("split");
   const [qualityTarget, setQualityTarget] = useState<LinkQualityTarget | null>(null);
   const [networkProfileTarget, setNetworkProfileTarget] = useState<{ hostId: number; hostName: string } | null>(null);
@@ -1474,8 +1483,8 @@ function NetworkTopologyContent() {
     { ruleIds: rateRuleIds, sourceHostIds: topologyWatchedHostIds, watchId: topologyWatchId },
     {
       enabled: rateRuleIds.length > 0 || topologyWatchedHostIds.length > 0,
-      // Match the rule traffic reporter's 500ms interactive interval. Host
-      // network counters are reported separately through the 1s heartbeat.
+      // Match the rule traffic reporter's 500ms interactive interval. The
+      // host network sampler uses its own 1s reporting channel.
       refetchInterval: 500,
       refetchIntervalInBackground: true,
       staleTime: 0,
@@ -1567,13 +1576,28 @@ function NetworkTopologyContent() {
     const timer = window.setInterval(watch, pollingInterval("live") || 2_000);
     return () => window.clearInterval(timer);
   }, [graphMetricHostKey, layoutMode]); // eslint-disable-line react-hooks/exhaustive-deps
-  const graphHostMetrics = trpc.hosts.latestMetricsSummary.useQuery({ hostIds: graphHostIds }, {
-    enabled: graphHostIds.length > 0 && layoutMode !== "list", refetchInterval: pollingInterval("realtime"),
+  const graphHostMetrics = trpc.hosts.latestMetricsSummary.useQuery({ hostIds: graphHostIds, liveNetwork: true }, {
+    enabled: graphHostIds.length > 0 && layoutMode !== "list",
+    refetchInterval: pollingInterval("realtime"), refetchIntervalInBackground: true,
   });
   const graphHostTraffic = trpc.hosts.trafficSummary.useQuery({ hostIds: graphHostIds }, {
     enabled: graphHostIds.length > 0 && layoutMode !== "list", refetchInterval: pollingInterval("slow"),
   });
   const hostMetricsById = new Map((graphHostMetrics.data || []).map((row) => [Number(row.hostId), row]));
+  const hostMetricNow = Date.now();
+  const hostMetricQueryAge = Math.max(0, hostMetricNow - graphHostMetrics.dataUpdatedAt);
+  const nodeNetworkTelemetry = (hostId: number) => {
+    const metric = hostMetricsById.get(hostId);
+    const live = metric?.liveNetwork;
+    if (live) return {
+      speedIn: live.speedIn, speedOut: live.speedOut, networkSampleAt: live.sampledAt,
+      networkSampleWindowMs: live.elapsedMs, networkSampleStale: live.ageMs + hostMetricQueryAge > 5_000,
+    };
+    return {
+      speedIn: metric?.networkSpeedIn, speedOut: metric?.networkSpeedOut, networkSampleAt: metric?.recordedAt,
+      networkSampleStale: !!metric?.recordedAt && hostMetricNow - new Date(metric.recordedAt).getTime() > 5_000,
+    };
+  };
   const hostTrafficById = new Map((graphHostTraffic.data || []).map((row) => [Number(row.hostId), row]));
   const hostById = new Map(((hostsQuery.data || []) as any[]).map((host) => [Number(host.id), host]));
   const canvasWidth = graph.width;
@@ -1583,11 +1607,15 @@ function NetworkTopologyContent() {
     row.entrances.map((path) => [path.id, row] as const),
   )), [listRows]);
   const selectedEntrances = selectedPath ? routeByPathId.get(selectedPath.id)?.entrances ?? [selectedPath] : [];
+  const lockedPathIds = new Set(selectedEntrances.map((path) => path.id));
+  const chooseEdgePath = (edgePaths: PhysicalPath[]) => selectedPath
+    ? edgePaths.find((path) => path.id === selectedPath.id) ?? edgePaths.find((path) => lockedPathIds.has(path.id))
+    : edgePaths.length === 1 ? edgePaths[0] : undefined;
   const graphFocusPaths = useMemo(() => visiblePaths.map((path) => ({ id: path.id, nodeIds: [path.entry, ...path.relays, path.landing].map((node) => node.id) })), [visiblePaths]);
   const focused = topologyFocus(graphFocusPaths, {
     nodeId: hoveredGraphNodeId || nodePathSelection?.nodeId,
     edgeId: hoveredGraphNodeId || nodePathSelection ? null : hoveredGraphEdgeId,
-    pathIds: new Set(selectedEntrances.map((path) => path.id)),
+    pathIds: lockedPathIds,
   });
   const highlightedNodes = focused.nodeIds;
   const highlightedEdges = focused.edgeIds;
@@ -1813,7 +1841,7 @@ function NetworkTopologyContent() {
     canvas?.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     return () => { canvas?.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
-  }, [nodePathSelection?.nodeId, zoom, density, layoutMode]);
+  }, [nodePathSelection?.nodeId, zoom, density, layoutMode, canvasFullscreen]);
   const nodePathCandidates = nodePathSelection ? topologyNodePathCandidates(listRows, nodePathSelection.nodeId) : [];
   const popupContainerWidth = canvasRef.current?.closest(".network-topology-root")?.clientWidth || 360;
   const nodePopupWidth = Math.min(320, Math.max(200, popupContainerWidth - 32));
@@ -1821,9 +1849,24 @@ function NetworkTopologyContent() {
     ? Math.max(nodePopupWidth / 2 + 16, Math.min(nodePathSelection.anchor.left, popupContainerWidth - nodePopupWidth / 2 - 16))
     : 0;
 
+  const toggleCanvasFullscreen = async () => {
+    const root = topologyRootRef.current;
+    if (!root) return;
+    try {
+      if (document.fullscreenElement === root) await document.exitFullscreen();
+      else await root.requestFullscreen();
+    } catch {
+      setProbeMessage("无法切换全屏，请检查浏览器权限。");
+    }
+  };
+
   return (
-    <div className="network-topology-root relative space-y-5 text-foreground">
+    <div ref={topologyRootRef} className="network-topology-root relative space-y-5 text-foreground">
       <style>{`
+        .network-topology-root:fullscreen { background: var(--background); overflow: hidden; }
+        .network-topology-root:fullscreen > :not(.topology-graph-section, .topology-node-popup, .topology-block-tooltip, style) { display: none; }
+        .network-topology-root:fullscreen > .topology-graph-section { display: flex; flex-direction: column; height: 100%; margin: 0; border: 0; border-radius: 0; }
+        .network-topology-root:fullscreen .topo-grid-bg { flex: 1; min-height: 0; overflow: auto; }
         @keyframes topoDashFlow { to { stroke-dashoffset: -24; } }
         .network-topology-root {
           color: var(--foreground);
@@ -2012,19 +2055,21 @@ function NetworkTopologyContent() {
             />;
           })}
         </div>}
-        {layoutMode !== "list" && <section className="overflow-hidden rounded-xl border border-border/60 bg-card/80 shadow-sm backdrop-blur-md"> <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/40 px-4 py-2.5 text-[11px]"><div className="flex items-center gap-2"><Network className="h-4 w-4 text-primary" /><h2 className="font-bold text-foreground">转发链路实时拓扑图谱</h2><span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-emerald-600">{graph.nodes.filter((node) => node.online === true).length}/{graph.nodes.length} 在线</span></div><div className="flex flex-wrap gap-3 text-muted-foreground"><span>🔵 入口节点</span><span>🟢 中转节点</span><span>🟠 落地节点</span><span>⚪ 离线/备用</span></div><div className="ml-auto flex rounded-lg border border-border bg-muted/50 p-0.5">{(["compact", "standard", "detailed"] as const).map((mode) => <button key={mode} type="button" onClick={() => { setDensity(mode); setNodePathSelection(null); }} className={cn("rounded-md px-2 py-1 text-[11px]", density === mode ? "bg-card font-semibold text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}>{mode === "compact" ? "紧凑" : mode === "standard" ? "标准" : "详细遥测"}</button>)}</div><div className="flex items-center rounded-lg border border-border bg-card text-foreground"><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value - .1))} className="px-2 py-1 hover:bg-muted" aria-label="缩小拓扑">−</button><span className="border-x border-border px-2 py-1 font-mono" aria-label="当前缩放比例">{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value + .1))} className="px-2 py-1 hover:bg-muted" aria-label="放大拓扑">+</button><button type="button" onClick={() => { const canvas = canvasRef.current; if (canvas) setZoom(fitTopologyZoom(canvas.clientWidth, canvas.clientHeight, graph.width, graph.height, window.matchMedia('(max-width: 767px)').matches)); }} className="border-l border-border px-2 py-1 hover:bg-muted" title="适配画布" aria-label="适配画布"><Scan className="h-3.5 w-3.5" /></button></div></div><div ref={canvasRef} onPointerDown={() => setCanvasActivated(true)} onClick={(event) => {
+        {layoutMode !== "list" && <section className="topology-graph-section overflow-hidden rounded-xl border border-border/60 bg-card/80 shadow-sm backdrop-blur-md"> <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/40 px-4 py-2.5 text-[11px]"><div className="flex items-center gap-2"><Network className="h-4 w-4 text-primary" /><h2 className="font-bold text-foreground">转发链路实时拓扑图谱</h2><span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-emerald-600">{graph.nodes.filter((node) => node.online === true).length}/{graph.nodes.length} 在线</span></div><div className="flex flex-wrap gap-3 text-muted-foreground"><span>🔵 入口节点</span><span>🟢 中转节点</span><span>🟠 落地节点</span><span>⚪ 离线/备用</span></div><div className="ml-auto flex rounded-lg border border-border bg-muted/50 p-0.5">{(["compact", "standard", "detailed"] as const).map((mode) => <button key={mode} type="button" onClick={() => { setDensity(mode); setNodePathSelection(null); }} className={cn("rounded-md px-2 py-1 text-[11px]", density === mode ? "bg-card font-semibold text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}>{mode === "compact" ? "紧凑" : mode === "standard" ? "标准" : "详细遥测"}</button>)}</div><div className="flex items-center rounded-lg border border-border bg-card text-foreground"><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value - .1))} className="px-2 py-1 hover:bg-muted" aria-label="缩小拓扑">−</button><span className="border-x border-border px-2 py-1 font-mono" aria-label="当前缩放比例">{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value + .1))} className="px-2 py-1 hover:bg-muted" aria-label="放大拓扑">+</button><button type="button" onClick={() => { const canvas = canvasRef.current; if (canvas) setZoom(fitTopologyZoom(canvas.clientWidth, canvas.clientHeight, graph.width, graph.height, window.matchMedia('(max-width: 767px)').matches)); }} className="border-l border-border px-2 py-1 hover:bg-muted" title="适配画布" aria-label="适配画布"><Scan className="h-3.5 w-3.5" /></button><button type="button" onClick={() => void toggleCanvasFullscreen()} className="border-l border-border px-2 py-1 hover:bg-muted" title={canvasFullscreen ? "退出全屏（Esc）" : "全屏查看链路图"} aria-label={canvasFullscreen ? "退出全屏" : "全屏查看链路图"} aria-pressed={canvasFullscreen}>{canvasFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}</button></div></div><div ref={canvasRef} onPointerDown={() => setCanvasActivated(true)} onClick={(event) => {
           const target = event.target;
           if (!(target instanceof Element) || target.closest("[data-topology-node], [data-topology-edge]")) return;
           setSelectedPathId(null);
           setSelectedNodeId(null);
           setSelectedEdgeId(null);
           setNodePathSelection(null);
+          setHoveredGraphNodeId(null);
+          setHoveredGraphEdgeId(null);
         }} className={cn("topo-grid-bg relative h-[min(70vh,720px)] min-h-[320px] touch-auto p-2", topologyCanvasOverflow(canvasActivated))} aria-label="网络拓扑画布，点击后可用鼠标滚轮滚动画布">
           {selectedPath && <div className="pointer-events-none absolute left-4 top-3 z-20 flex max-w-[calc(100%-2rem)] flex-wrap items-center gap-x-4 gap-y-1 text-xs text-foreground" aria-label="当前选中链路信息">
             <div className="flex min-w-0 flex-wrap items-center gap-1"><span className="mr-1 shrink-0 font-medium">链路路径:</span>{selectedPathNodes.map((node, index) => <span key={`${node.id}:${index}`} className="inline-flex items-center gap-1">{index > 0 && <span className="text-muted-foreground">→</span>}<span className={cn("rounded-md border px-2 py-0.5", index === 0 ? "border-blue-200 bg-blue-50 text-blue-700" : index === selectedPathNodes.length - 1 ? "border-amber-200 bg-amber-50 text-amber-800" : "border-emerald-200 bg-emerald-50 text-emerald-700")}>{index === 0 ? selectedEntrances.map((path) => path.entry.label).join(" / ") : node.label}</span></span>)}</div>
             <div className="flex shrink-0 items-center gap-2"><span className="font-medium">{selectedEntrances.length > 1 ? `${selectedPath.entry.label} 总延迟:` : "总延迟:"}</span><span className={cn("rounded-md border px-2.5 py-1 font-mono font-semibold", selectedPathMetrics?.latestLatencyIsTimeout ? "border-red-200 bg-red-50 text-red-600" : "border-blue-200 bg-blue-50 text-blue-600")}>{selectedPathMetrics?.latestLatencyIsTimeout ? "超时" : selectedPathMetrics?.latestLatencyMs != null ? `${Math.round(selectedPathMetrics.latestLatencyMs)} ms` : ruleLatencyTests.isFetched ? "待探测" : "读取中"}</span></div>
           </div>}
-          <div className={selectedPath ? "mt-20 sm:mt-14" : undefined} style={{ width: graph.width * zoom, height: graph.height * zoom, marginLeft: "auto", marginRight: "auto" }}><div className="relative origin-top-left" style={{ width: graph.width, height: graph.height, transform: `scale(${zoom})` }}><svg className="absolute inset-0 h-full w-full" width={graph.width} height={graph.height}><defs><marker id="topology-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--primary)" fillOpacity=".48" /></marker><marker id="topology-arrow-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--primary)" /></marker><marker id="topology-arrow-blocked" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--destructive)" /></marker><marker id="topology-arrow-offline" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted-foreground)" /></marker></defs>{graph.edges.map(edge => { const points = graph.edgeRoutes.get(edge.id); if (!points) return null; const active = highlightedEdges.has(edge.id); const edgePaths = visiblePaths.filter((path) => topologyPathEdgeIds([path.entry, ...path.relays, path.landing].map((node) => node.id)).includes(edge.id)); const sharedCount = graphEdgeCounts.get(edge.id) || 0; const dimmed = focused.count > 0 && !active; const latencyLabel = physicalEdgeMeasurementLabel(edge, edgePaths); const probing = latencyLabel === "探测中"; const blocked = latencyLabel === "阻断"; const offline = latencyLabel === "离线"; const blockedIncident = blocked ? edgePaths.map((path) => blockIncidentForSegment(automaticEdgeMeasurement(edge, path))).find(Boolean) || null : null; const labelPoint = points.length === 4 ? { x: (points[0].x + 3 * points[1].x + 3 * points[2].x + points[3].x) / 8, y: (points[0].y + 3 * points[1].y + 3 * points[2].y + points[3].y) / 8 } : points.length === 6 ? { x: (points[2].x + points[3].x) / 2, y: points[2].y } : { x: (points[0].x + points.at(-1)!.x) / 2, y: (points[0].y + points.at(-1)!.y) / 2 }; const labelX = labelPoint.x; const labelY = labelPoint.y - 8; const labelWidth = Math.max(38, latencyLabel.length * 6 + 14); const countWidth = sharedCount > 1 ? Math.max(22, String(sharedCount).length * 6 + 14) : 0; const pillX = labelX - (labelWidth + (countWidth ? countWidth + 2 : 0)) / 2; return <g key={edge.id} data-topology-edge opacity={dimmed ? .18 : 1} onMouseEnter={() => setHoveredGraphEdgeId(edge.id)} onMouseLeave={() => setHoveredGraphEdgeId(null)}><path d={topologyRoutePath(points)} fill="none" stroke="transparent" strokeWidth="12" style={{ cursor: "pointer", pointerEvents: "stroke" }} onMouseEnter={(event) => showBlockTooltip(event.currentTarget, blockedIncident)} onMouseLeave={hideBlockTooltip} onClick={() => { const choice = edgePaths.find((path) => path.id === selectedPath?.id) || (edgePaths.length === 1 ? edgePaths[0] : null); if (choice) { selectPath(choice); setSelectedEdgeId(edge.id); } }} /><path d={topologyRoutePath(points)} fill="none" stroke={offline ? "var(--muted-foreground)" : blocked ? "var(--destructive)" : "var(--primary)"} strokeOpacity={offline || blocked || active ? 1 : .48} strokeWidth={blocked || active ? 2.4 : 1.5} strokeDasharray={offline ? "4 5" : undefined} style={{ pointerEvents: "none" }} markerEnd={`url(#${offline ? "topology-arrow-offline" : blocked ? "topology-arrow-blocked" : active ? "topology-arrow-active" : "topology-arrow"})`} className={(probing || active) && !offline && !blocked ? "edge-flow-active" : ""} /><rect x={pillX} y={labelY - 11} width={labelWidth} height="20" rx="6" fill="var(--card)" fillOpacity=".96" stroke={offline ? "var(--muted-foreground)" : blocked ? "var(--destructive)" : active ? "var(--primary)" : "var(--border)"} strokeOpacity={active ? .45 : 1} style={{ cursor: "pointer" }} onMouseEnter={(event) => showBlockTooltip(event.currentTarget, blockedIncident)} onMouseLeave={hideBlockTooltip} onClick={(event) => { event.stopPropagation(); const choice = edgePaths.find((path) => path.id === selectedPath?.id) || (edgePaths.length === 1 ? edgePaths[0] : null); if (choice?.ruleId) void requestSegmentProbe(choice, edge); }}>{!blockedIncident && <title>{sharedCount > 1 ? `共 ${sharedCount} 条路径；点击节点选择路径后可重测此段` : "点击重测此段链路"}</title>}</rect><text pointerEvents="none" x={pillX + labelWidth / 2} y={labelY + 3} textAnchor="middle" fontSize="10" fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace" fontWeight={offline || blocked || active ? "600" : "500"} fill={offline ? "var(--muted-foreground)" : blocked ? "var(--destructive)" : active ? "var(--primary)" : "var(--muted-foreground)"}>{latencyLabel}</text>{countWidth > 0 && <><rect x={pillX + labelWidth + 2} y={labelY - 9} width={countWidth} height="16" rx="4" fill="var(--primary)" fillOpacity={active ? .95 : .13} pointerEvents="none" /><text pointerEvents="none" x={pillX + labelWidth + 2 + countWidth / 2} y={labelY + 2.5} textAnchor="middle" fontSize="9" fontWeight="700" fill={active ? "var(--primary-foreground)" : "var(--primary)"}>×{sharedCount}</text></>}</g>; })}</svg>{graph.nodes.map(node => { const pos = graph.positions.get(node.id); if (!pos) return null; const active = highlightedNodes.has(node.id); const hostId = physicalNodeHostId(node); const metric = hostMetricsById.get(hostId); const traffic = hostTrafficById.get(hostId); const host = hostById.get(hostId); const inBytes = traffic?.bytesIn; const outBytes = traffic?.bytesOut; const used = host?.trafficMeasureMode === "outbound" ? outBytes : host?.trafficMeasureMode === "max" ? inBytes != null && outBytes != null ? Math.max(inBytes, outBytes) : null : inBytes != null && outBytes != null ? inBytes + outBytes : null; return <div key={node.id} data-topology-node data-topology-node-id={node.id} className="absolute" style={{ left: pos.x, top: pos.y }}><TopologyGraphNodeCard node={node} icon={nodeIcon(node)} width={pos.width} height={pos.height} density={density} telemetry={{ cpu: metric?.cpuUsage, speedIn: metric?.networkSpeedIn, speedOut: metric?.networkSpeedOut, trafficUsed: used, trafficLimit: host?.trafficLimit }} sharedCount={graphNodeCounts.get(node.id) || 0} highlighted={active} selected={selectedNodeId === node.id} dimmed={focused.count > 0 && !active} copied={copied === (node.subtitle || node.label)} onSelect={(element) => selectGraphNode(node, element)} onHover={(hover) => setHoveredGraphNodeId(hover ? node.id : null)} onCopy={() => copy(node.subtitle || node.label)} /></div>; })}</div></div></div></section>}
+          <div className={selectedPath ? "mt-20 sm:mt-14" : undefined} style={{ width: graph.width * zoom, height: graph.height * zoom, marginLeft: "auto", marginRight: "auto" }}><div className="relative origin-top-left" style={{ width: graph.width, height: graph.height, transform: `scale(${zoom})` }}><svg className="absolute inset-0 h-full w-full" width={graph.width} height={graph.height}><defs><marker id="topology-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--primary)" fillOpacity=".48" /></marker><marker id="topology-arrow-active" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--primary)" /></marker><marker id="topology-arrow-blocked" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--destructive)" /></marker><marker id="topology-arrow-offline" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 8 4 L 0 8 z" fill="var(--muted-foreground)" /></marker></defs>{graph.edges.map(edge => { const points = graph.edgeRoutes.get(edge.id); if (!points) return null; const active = highlightedEdges.has(edge.id); const edgePaths = visiblePaths.filter((path) => topologyPathEdgeIds([path.entry, ...path.relays, path.landing].map((node) => node.id)).includes(edge.id)); const sharedCount = graphEdgeCounts.get(edge.id) || 0; const dimmed = focused.count > 0 && !active; const latencyLabel = physicalEdgeMeasurementLabel(edge, edgePaths); const probing = latencyLabel === "探测中"; const blocked = latencyLabel === "阻断"; const offline = latencyLabel === "离线"; const blockedIncident = blocked ? edgePaths.map((path) => blockIncidentForSegment(automaticEdgeMeasurement(edge, path))).find(Boolean) || null : null; const labelPoint = points.length === 4 ? { x: (points[0].x + 3 * points[1].x + 3 * points[2].x + points[3].x) / 8, y: (points[0].y + 3 * points[1].y + 3 * points[2].y + points[3].y) / 8 } : points.length === 6 ? { x: (points[2].x + points[3].x) / 2, y: points[2].y } : { x: (points[0].x + points.at(-1)!.x) / 2, y: (points[0].y + points.at(-1)!.y) / 2 }; const labelX = labelPoint.x; const labelY = labelPoint.y - 8; const labelWidth = Math.max(38, latencyLabel.length * 6 + 14); const countWidth = sharedCount > 1 ? Math.max(22, String(sharedCount).length * 6 + 14) : 0; const pillX = labelX - (labelWidth + (countWidth ? countWidth + 2 : 0)) / 2; return <g key={edge.id} data-topology-edge opacity={dimmed ? .18 : 1} onMouseEnter={() => setHoveredGraphEdgeId(edge.id)} onMouseLeave={() => setHoveredGraphEdgeId(null)}><path d={topologyRoutePath(points)} fill="none" stroke="transparent" strokeWidth="12" style={{ cursor: "pointer", pointerEvents: "stroke" }} onMouseEnter={(event) => showBlockTooltip(event.currentTarget, blockedIncident)} onMouseLeave={hideBlockTooltip} onClick={() => { const choice = chooseEdgePath(edgePaths); if (choice) { if (!selectedPath) selectPath(choice); setSelectedEdgeId(edge.id); } }} /><path d={topologyRoutePath(points)} fill="none" stroke={offline ? "var(--muted-foreground)" : blocked ? "var(--destructive)" : "var(--primary)"} strokeOpacity={offline || blocked || active ? 1 : .48} strokeWidth={blocked || active ? 2.4 : 1.5} strokeDasharray={offline ? "4 5" : undefined} style={{ pointerEvents: "none" }} markerEnd={`url(#${offline ? "topology-arrow-offline" : blocked ? "topology-arrow-blocked" : active ? "topology-arrow-active" : "topology-arrow"})`} className={(probing || active) && !offline && !blocked ? "edge-flow-active" : ""} /><rect x={pillX} y={labelY - 11} width={labelWidth} height="20" rx="6" fill="var(--card)" fillOpacity=".96" stroke={offline ? "var(--muted-foreground)" : blocked ? "var(--destructive)" : active ? "var(--primary)" : "var(--border)"} strokeOpacity={active ? .45 : 1} style={{ cursor: "pointer" }} onMouseEnter={(event) => showBlockTooltip(event.currentTarget, blockedIncident)} onMouseLeave={hideBlockTooltip} onClick={(event) => { event.stopPropagation(); const choice = chooseEdgePath(edgePaths); if (choice?.ruleId) void requestSegmentProbe(choice, edge); }}>{!blockedIncident && <title>{sharedCount > 1 ? `共 ${sharedCount} 条路径；点击节点选择路径后可重测此段` : "点击重测此段链路"}</title>}</rect><text pointerEvents="none" x={pillX + labelWidth / 2} y={labelY + 3} textAnchor="middle" fontSize="10" fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace" fontWeight={offline || blocked || active ? "600" : "500"} fill={offline ? "var(--muted-foreground)" : blocked ? "var(--destructive)" : active ? "var(--primary)" : "var(--muted-foreground)"}>{latencyLabel}</text>{countWidth > 0 && <><rect x={pillX + labelWidth + 2} y={labelY - 9} width={countWidth} height="16" rx="4" fill="var(--primary)" fillOpacity={active ? .95 : .13} pointerEvents="none" /><text pointerEvents="none" x={pillX + labelWidth + 2 + countWidth / 2} y={labelY + 2.5} textAnchor="middle" fontSize="9" fontWeight="700" fill={active ? "var(--primary-foreground)" : "var(--primary)"}>×{sharedCount}</text></>}</g>; })}</svg>{graph.nodes.map(node => { const pos = graph.positions.get(node.id); if (!pos) return null; const active = highlightedNodes.has(node.id); const hostId = physicalNodeHostId(node); const metric = hostMetricsById.get(hostId); const traffic = hostTrafficById.get(hostId); const host = hostById.get(hostId); const inBytes = traffic?.bytesIn; const outBytes = traffic?.bytesOut; const used = host?.trafficMeasureMode === "outbound" ? outBytes : host?.trafficMeasureMode === "max" ? inBytes != null && outBytes != null ? Math.max(inBytes, outBytes) : null : inBytes != null && outBytes != null ? inBytes + outBytes : null; return <div key={node.id} data-topology-node data-topology-node-id={node.id} className="absolute" style={{ left: pos.x, top: pos.y }}><TopologyGraphNodeCard node={node} icon={nodeIcon(node)} width={pos.width} height={pos.height} density={density} telemetry={{ cpu: metric?.cpuUsage, ...nodeNetworkTelemetry(hostId), trafficUsed: used, trafficLimit: host?.trafficLimit }} sharedCount={graphNodeCounts.get(node.id) || 0} highlighted={active} selected={!selectedPath && selectedNodeId === node.id} dimmed={focused.count > 0 && !active} copied={copied === (node.subtitle || node.label)} onSelect={(element) => selectGraphNode(node, element)} onHover={(hover) => setHoveredGraphNodeId(hover ? node.id : null)} onCopy={() => copy(node.subtitle || node.label)} /></div>; })}</div></div></div></section>}
       </>}
       <section className="overflow-hidden rounded-xl border border-border/60 bg-card/80 shadow-sm backdrop-blur-md">
         <div className="flex items-center justify-between border-b border-border/40 px-5 py-3.5">
@@ -2051,7 +2096,7 @@ function NetworkTopologyContent() {
         </div>}
       </section>
 
-      {nodePathSelection && <section ref={nodePathPopupRef} className="absolute z-50 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl" style={{ width: nodePopupWidth, left: nodePopupLeft, top: nodePathSelection.anchor.top, transform: "translate(-50%, -100%)" }}>
+      {nodePathSelection && <section ref={nodePathPopupRef} className="topology-node-popup absolute z-50 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-border bg-popover text-popover-foreground shadow-xl" style={{ width: nodePopupWidth, left: nodePopupLeft, top: nodePathSelection.anchor.top, transform: "translate(-50%, -100%)" }}>
         <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2"><div className="min-w-0"><h3 className="text-xs font-bold">选择经过此节点的路径 <span className="text-primary">{nodePathCandidates.length}条</span></h3><p className="truncate text-[10px] text-muted-foreground">{graph.nodes.find((node) => node.id === nodePathSelection.nodeId)?.label}</p></div><button type="button" onClick={() => setNodePathSelection(null)} className="rounded px-1 text-muted-foreground hover:text-foreground" aria-label="关闭路径选择">×</button></div>
         <div className="max-h-64 space-y-1 overflow-y-auto p-2">{nodePathCandidates.map(({ path, entrances }) => <button type="button" key={path.id} onClick={() => selectPath(entrances.find((entry) => entry.entry.id === nodePathSelection.nodeId) || path)} className="w-full rounded-lg border border-border bg-muted/30 p-2 text-left hover:border-primary/50 hover:bg-primary/5"><span className="flex items-center justify-between gap-2 text-[11px] font-semibold"><span className="truncate">{path.name}</span><RouteTypeLabel category={path.category} /></span><span className="mt-1 block text-[10px] leading-4 text-muted-foreground">{[entrances.map((entry) => entry.entry.label).join(" / "), ...path.relays.map((node) => node.label), path.landing.label].join(" → ")}</span></button>)}</div>
         <span className="absolute -bottom-[6px] h-3 w-3 -translate-x-1/2 rotate-45 border-b border-r border-border bg-popover" style={{ left: Math.max(12, Math.min(nodePopupWidth - 12, nodePopupWidth / 2 + nodePathSelection.anchor.left - nodePopupLeft)) }} />
@@ -2060,13 +2105,13 @@ function NetworkTopologyContent() {
         const incident = blockTooltip.incident;
         const target = incident.targetAddress && incident.targetAddress !== incident.targetName ? `${incident.targetName}（${incident.targetAddress}）` : incident.targetName;
         const duration = topologyLogNow - new Date(incident.failureStartedAt).getTime();
-        return <div className="pointer-events-none fixed z-[1000] w-80 rounded-xl border border-destructive/35 bg-popover p-3.5 text-popover-foreground shadow-2xl" style={{ left: blockTooltip.left, top: blockTooltip.top, transform: blockTooltip.above ? "translateY(-100%)" : undefined }}>
+        return <div className="topology-block-tooltip pointer-events-none fixed z-[1000] w-80 rounded-xl border border-destructive/35 bg-popover p-3.5 text-popover-foreground shadow-2xl" style={{ left: blockTooltip.left, top: blockTooltip.top, transform: blockTooltip.above ? "translateY(-100%)" : undefined }}>
           <div className="mb-2 flex items-center justify-between gap-3"><span className="inline-flex rounded-md border border-destructive/35 bg-destructive/10 px-2 py-0.5 text-[11px] font-bold text-destructive">物理链路阻断</span><span className="text-[10px] text-muted-foreground">ICMP Ping</span></div>
           <div className="text-xs font-semibold text-foreground">{incident.sourceName} <span className="px-1 text-destructive">→</span> {target}</div>
           <div className="mt-2 rounded-lg bg-destructive/10 px-2.5 py-2 text-[11px] font-semibold leading-5 text-destructive"><span className="font-mono">{formatTopologyLogTime(incident.failureStartedAt)}</span> 开始阻断，已持续 <span className="font-mono">{formatTopologyDuration(duration)}</span>。</div>
           <div className="mt-2 grid grid-cols-[4.5rem_1fr] gap-y-1 text-[10px]"><span className="text-muted-foreground">确认阻断</span><span className="font-mono text-foreground/80">{formatTopologyLogTime(incident.blockedAt)}</span><span className="text-muted-foreground">探测频率</span><span className="text-foreground/80">每 5 秒持续探测，恢复后自动清除</span></div>
         </div>;
-      })(), document.body)}
+      })(), (canvasFullscreen && topologyRootRef.current) || document.body)}
       {probeMessage && <p className="text-xs text-muted-foreground">{probeMessage}</p>}
       <LinkQualityDialog target={qualityTarget} open={!!qualityTarget} onOpenChange={(open) => !open && setQualityTarget(null)} />
       {networkProfileTarget && <HostNetworkProfileDialog hostId={networkProfileTarget.hostId} hostName={networkProfileTarget.hostName} open onOpenChange={(open) => !open && setNetworkProfileTarget(null)} />}

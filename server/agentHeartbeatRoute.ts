@@ -2,6 +2,7 @@ import { Router, Request, Response } from "express";
 import * as db from "./db";
 import { AGENT_VERSION } from "./_core/systemRouter";
 import { clearHostTcpingRequest, hasHostTcpingRequest, isHostMetricsWatching, isHostTopologyTrafficWatching, pushAgentDesiredState } from "./agentEvents";
+import { TOPOLOGY_HOST_NETWORK_INTERVAL_MS } from "./hostNetworkTelemetry";
 import { AGENT_PLUGIN_TASK_VERSION, buildMetaAgentSelfTestPayload, buildRuleAgentSelfTestPayload, hasAgentVersionChanged, isAgentUpgradeTargetSatisfied, isAgentVersionAtLeast, isIptablesOnlyAgentVersion, parseSelfTestMeta, tunnelSecretSeed } from "./agentRouteUtils";
 import { resolveAgentAdvertisedPanelUrl } from "./agentPanelUrl";
 import { canDispatchAgentSelfTest } from "./topologyTcpAgentCapability";
@@ -1528,12 +1529,35 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     updateAgentPluginInventory(logHostId, req.body?.pluginVersions, req.body?.pluginSyncSignatures);
 
     const compactMetrics = Array.isArray(req.body?.m) ? req.body.m : [];
+    const heartbeatMetric = (key: string, index: number) => req.body?.[key] ?? compactMetrics[index];
+    const uptime = heartbeatMetric("uptime", 12);
+    const hostMetric = {
+      hostId: host.id,
+      cpuUsage: heartbeatMetric("cpuUsage", 0) ?? null,
+      memoryUsage: heartbeatMetric("memoryUsage", 1) ?? null,
+      memoryUsed: heartbeatMetric("memoryUsed", 2) ?? null,
+      swapUsage: heartbeatMetric("swapUsage", 4) ?? null,
+      swapUsed: heartbeatMetric("swapUsed", 5) ?? null,
+      swapTotal: heartbeatMetric("swapTotal", 6) ?? null,
+      networkIn: heartbeatMetric("networkIn", 7) ?? null,
+      networkOut: heartbeatMetric("networkOut", 8) ?? null,
+      diskUsage: heartbeatMetric("diskUsage", 9) ?? null,
+      diskUsed: heartbeatMetric("diskUsed", 10) ?? null,
+      diskTotal: heartbeatMetric("diskTotal", 11) ?? null,
+      uptime: uptime ?? null,
+    };
     const busyHeartbeat = req.body?.busy === true || String(req.body?.busy || "").toLowerCase() === "true";
     const forceReconcile = req.body?.forceReconcile === true || String(req.body?.forceReconcile || "").toLowerCase() === "true";
     if (!busyHeartbeat) {
       releaseHeartbeatReconciliation = agentHeartbeatGate.tryAcquire(logHostId, { force: forceReconcile });
       if (!releaseHeartbeatReconciliation) {
         await db.touchHostHeartbeat(logHostId);
+        const topologyTrafficWatching = isHostTopologyTrafficWatching(logHostId);
+        const nextInterval = topologyTrafficWatching ? 1 : 5;
+        // The gate throttles configuration reconciliation, not live telemetry.
+        if (topologyTrafficWatching && hostMetric.networkIn != null && hostMetric.networkOut != null) {
+          await db.insertHostMetric(hostMetric);
+        }
         if (!wasOnline) {
           await resetAgentRuntimeStateForRecovery(logHostId, "agent-reconnected-heartbeat-coalesced");
           void notifyHostOnlineIfNeeded({ ...host, isOnline: true, lastHeartbeat: new Date() }).catch((error) => {
@@ -1555,36 +1579,24 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           requestLocalState: coalescedRequestLocalState,
           coalesced: true,
           stable: false,
-          nextInterval: 5,
+          nextInterval,
         });
         res.json({
           success: true,
           actions: [],
           selfTests: [],
-          nextInterval: 5,
+          nextInterval,
           requestLocalState: coalescedRequestLocalState,
           compactReports: true,
           presenceSupported: true,
           reconciliationCoalesced: true,
+          hostNetworkIntervalMs: topologyTrafficWatching ? TOPOLOGY_HOST_NETWORK_INTERVAL_MS : undefined,
           panelMigration,
         });
         return;
       }
     }
-    const heartbeatMetric = (key: string, index: number) => req.body?.[key] ?? compactMetrics[index];
-    const cpuUsage = heartbeatMetric("cpuUsage", 0);
-    const memoryUsage = heartbeatMetric("memoryUsage", 1);
-    const memoryUsed = heartbeatMetric("memoryUsed", 2);
     const memoryTotal = heartbeatMetric("memoryTotal", 3);
-    const swapUsage = heartbeatMetric("swapUsage", 4);
-    const swapUsed = heartbeatMetric("swapUsed", 5);
-    const swapTotal = heartbeatMetric("swapTotal", 6);
-    const networkIn = heartbeatMetric("networkIn", 7);
-    const networkOut = heartbeatMetric("networkOut", 8);
-    const diskUsage = heartbeatMetric("diskUsage", 9);
-    const diskUsed = heartbeatMetric("diskUsed", 10);
-    const diskTotal = heartbeatMetric("diskTotal", 11);
-    const uptime = heartbeatMetric("uptime", 12);
     const { cpuInfo, agentVersion } = req.body;
     const nextCpuInfo = normalizeAgentText(cpuInfo, 256);
     const nextAgentVersion = normalizeAgentText(agentVersion, 64);
@@ -1848,21 +1860,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       appendPanelLog("info", `[AgentDNS] host=${host.id} reported DNS change for ${dnsChangedReports.length} watched name(s); rule-specific refresh only`);
     }
 
-    await db.insertHostMetric({
-      hostId: host.id,
-      cpuUsage: cpuUsage ?? null,
-      memoryUsage: memoryUsage ?? null,
-      memoryUsed: memoryUsed ?? null,
-      swapUsage: swapUsage ?? null,
-      swapUsed: swapUsed ?? null,
-      swapTotal: swapTotal ?? null,
-      networkIn: networkIn ?? null,
-      networkOut: networkOut ?? null,
-      diskUsage: diskUsage ?? null,
-      diskUsed: diskUsed ?? null,
-      diskTotal: diskTotal ?? null,
-      uptime: uptime ?? null,
-    });
+    await db.insertHostMetric(hostMetric);
 
     if (busyHeartbeat) {
       const panelUrl = await resolveAgentAdvertisedPanelUrl();
@@ -1892,7 +1890,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         metricsWatching,
         nextInterval: response.nextInterval,
       });
-      res.json(response);
+      res.json({ ...response, hostNetworkIntervalMs: topologyTrafficWatching ? TOPOLOGY_HOST_NETWORK_INTERVAL_MS : undefined });
       return;
     }
 
@@ -1975,6 +1973,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         compactReports: true,
         presenceSupported: true,
         metricsOnly: metricsWatching,
+        hostNetworkIntervalMs: topologyTrafficWatching ? TOPOLOGY_HOST_NETWORK_INTERVAL_MS : undefined,
         ...(metricsWatching ? { trafficReportInterval: 1, trafficReportIntervalMs: topologyTrafficWatching ? 500 : 1_000 } : {}),
       });
       return;
@@ -6992,6 +6991,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         && !hasInteractiveTasks
         && !localRuntimeState.requestLocalState
         && activeWorkActions.length === 0,
+      hostNetworkIntervalMs: topologyTrafficWatching ? TOPOLOGY_HOST_NETWORK_INTERVAL_MS : undefined,
       ...(metricsWatching ? { trafficReportInterval: 1, trafficReportIntervalMs: topologyTrafficWatching ? 500 : 1_000 } : {}),
     });
   } catch (error) {

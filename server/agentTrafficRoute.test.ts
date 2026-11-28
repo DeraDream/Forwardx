@@ -20,6 +20,8 @@ test("SQLite Agent traffic route is atomic, idempotent, and follows the current 
     const schema = await import(url("server/dbSchema.ts"));
     const reports = await import(url("server/agentReportRoutes.ts"));
     const metrics = await import(url("server/repositories/metricsRepository.ts"));
+    const agentEvents = await import(url("server/agentEvents.ts"));
+    const hostTelemetry = (await import(url("server/hostNetworkTelemetry.ts"))).hostNetworkTelemetry;
 
     const hostIds = [
       1,
@@ -167,6 +169,20 @@ test("SQLite Agent traffic route is atomic, idempotent, and follows the current 
       const address = server.address();
       assert.ok(address && typeof address === "object");
       const baseUrl = "http://127.0.0.1:" + address.port;
+
+      const postNetwork = (token, sample) => fetch(baseUrl + "/api/agent/host-network-metrics", {
+        method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify(sample),
+      });
+      const networkFrame = { producer: "route-test", sequence: 1, elapsedMs: 1100, ageMs: 0, speedIn: 32_000_000, speedOut: 31_000_000 };
+      assert.equal((await postNetwork("wrong-token", networkFrame)).status, 401);
+      assert.equal((await postNetwork(tokenForHost(1), networkFrame)).status, 200);
+      assert.equal(hostTelemetry.latest(1), null, "unwatched hosts do not store snapshots");
+      agentEvents.markHostTopologyTrafficWatching([1]);
+      assert.equal((await postNetwork(tokenForHost(1), { ...networkFrame, speedIn: -1 })).status, 400);
+      assert.equal((await postNetwork(tokenForHost(1), networkFrame)).status, 200);
+      assert.equal(hostTelemetry.latest(1)?.speedIn, 32_000_000);
+      assert.equal(hostTelemetry.latest(1)?.elapsedMs, 1100);
 
       const first = await postTraffic(baseUrl, 1, "local-idempotent", 100, 100, 200);
       const duplicate = await postTraffic(baseUrl, 1, "local-idempotent", 100, 100, 200);

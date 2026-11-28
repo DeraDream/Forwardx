@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.251"
+var Version = "2.2.252"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -883,6 +883,7 @@ type heartbeatResp struct {
 	FullHeartbeatRequired   bool                     `json:"fullHeartbeatRequired,omitempty"`
 	TrafficReportInterval   int                      `json:"trafficReportInterval,omitempty"`
 	TrafficReportIntervalMs int                      `json:"trafficReportIntervalMs,omitempty"`
+	HostNetworkIntervalMs   int                      `json:"hostNetworkIntervalMs,omitempty"`
 }
 
 type heartbeatResult struct {
@@ -2890,6 +2891,7 @@ func main() {
 	go agentEventStream(cfg)
 	go agentPresenceLoop(cfg)
 	go agentMetricsScheduler(cfg)
+	startHostNetworkTelemetry(cfg)
 	go agentDNSWatchScheduler()
 	go func() {
 		if !iptablesOnlyBuild {
@@ -2974,7 +2976,8 @@ func main() {
 			} else if err != nil {
 				nextInterval = cfg.Interval
 			} else if result.ReconciliationCoalesced {
-				nextInterval = 5
+				// The panel may defer reconciliation while continuing live metrics.
+				nextInterval = successfulKeepaliveDelaySeconds(nextInterval, 5)
 			} else {
 				nextInterval = successfulHeartbeatDelaySeconds(
 					nextInterval,
@@ -4012,6 +4015,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 		}
 		return heartbeatResult{NextInterval: cfg.Interval}, err
 	}
+	hostNetworkTelemetry.configure(currentPanelURL(cfg), resp.HostNetworkIntervalMs)
 	logHeartbeatResponse("full", &resp, time.Since(startedAt))
 	if resp.TrafficReportIntervalMs == 500 {
 		topologyInteractiveUntil.Store(time.Now().Add(4 * time.Second).UnixNano())
@@ -4241,6 +4245,7 @@ func heartbeatKeepalive(cfg Config) (heartbeatResult, error) {
 		return heartbeatResult{NextInterval: cfg.Interval}, err
 	}
 	logHeartbeatResponse("keepalive", &resp, time.Since(startedAt))
+	hostNetworkTelemetry.configure(currentPanelURL(cfg), resp.HostNetworkIntervalMs)
 	if resp.TrafficReportIntervalMs == 500 {
 		topologyInteractiveUntil.Store(time.Now().Add(4 * time.Second).UnixNano())
 	}

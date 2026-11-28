@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import * as db from "../db";
 import { appendPanelLog } from "../_core/panelLogger";
 import { markHostMetricsWatching, pushAgentRefresh, pushAgentUpgrade } from "../agentEvents";
+import { hostNetworkTelemetry } from "../hostNetworkTelemetry";
 import { AGENT_ASSET_NAMES, getMissingBundledAgentAssets } from "../agentAssets";
 import { pushTunnelEndpointRefresh, requireHostAccess } from "./helpers";
 import { AGENT_VERSION, APP_VERSION, REPO_URL } from "../_core/systemRouter";
@@ -1414,7 +1415,7 @@ export const hostsRouter = router({
         );
       }),
     latestMetricsSummary: protectedProcedure
-      .input(z.object({ hostIds: z.array(z.number()).max(500).optional() }).optional())
+      .input(z.object({ hostIds: z.array(z.number()).max(500).optional(), liveNetwork: z.boolean().optional() }).optional())
       .query(async ({ input, ctx }) => {
         const hostIds = Array.from(new Set((input?.hostIds || [])
           .map((id) => Number(id))
@@ -1422,7 +1423,12 @@ export const hostsRouter = router({
         if (hostIds.length === 0) return [];
         for (const hostId of hostIds) await requireHostAccess(ctx, hostId);
         const rows = await db.getLatestHostMetricRows(hostIds);
-        return (rows as any[]).map(compactHostMetricSummary).filter((row) => row.hostId > 0);
+        const metrics = new Map((rows as any[]).map(compactHostMetricSummary).filter((row) => row.hostId > 0).map((row) => [row.hostId, row]));
+        return hostIds.flatMap((hostId) => {
+          const row = metrics.get(hostId);
+          const liveNetwork = input?.liveNetwork ? hostNetworkTelemetry.latest(hostId) : null;
+          return row || liveNetwork ? [{ ...(row ?? compactHostMetricSummary({ hostId })), liveNetwork }] : [];
+        });
       }),
     traffic: protectedProcedure
       .input(z.object({ hostId: z.number() }))

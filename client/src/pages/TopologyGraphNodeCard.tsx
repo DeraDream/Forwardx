@@ -13,6 +13,9 @@ export type TopologyNodeTelemetry = {
   cpu?: number | null;
   speedIn?: number | null;
   speedOut?: number | null;
+  networkSampleAt?: Date | string | null;
+  networkSampleWindowMs?: number;
+  networkSampleStale?: boolean;
   trafficUsed?: number | null;
   trafficLimit?: number | null;
 };
@@ -68,9 +71,10 @@ export function TopologyGraphNodeCard({ node, icon, width, height, density, tele
         <span className="min-w-0 flex-1 truncate font-mono" title={ip || "暂无 IP"}>{ip || "暂无 IP"}</span>
         {ip && <button type="button" className="shrink-0 rounded p-0.5 hover:bg-muted" title="复制节点 IP" aria-label={`复制 ${node.label} 的 IP`} onClick={(event) => { event.stopPropagation(); onCopy(); }}>{copied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}</button>}
       </div>
-      <div className="flex min-w-0 items-center gap-2 font-mono text-[10px] leading-none">
-        <span className="flex min-w-0 items-center gap-0.5 truncate text-emerald-600 dark:text-emerald-400"><ArrowDown className="h-2.5 w-2.5 shrink-0" />{speed(telemetry?.speedIn)}</span>
-        <span className="flex min-w-0 items-center gap-0.5 truncate text-amber-600 dark:text-amber-400"><ArrowUp className="h-2.5 w-2.5 shrink-0" />{speed(telemetry?.speedOut)}</span>
+      <div className="flex min-w-0 items-center gap-2 font-mono text-[10px] leading-none" title={`整机网卡接收 / 发送速率，不是单条链路速率${telemetry?.networkSampleAt ? ` · 采样时间 ${new Date(telemetry.networkSampleAt).toLocaleTimeString()}` : ""}${telemetry?.networkSampleWindowMs ? ` · 采样窗口 ${(telemetry.networkSampleWindowMs / 1_000).toFixed(2)} 秒` : ""}`}>
+        <span className="flex min-w-0 items-center gap-0.5 truncate text-emerald-600 dark:text-emerald-400"><ArrowDown className="h-2.5 w-2.5 shrink-0" />{speed(telemetry?.networkSampleStale ? null : telemetry?.speedIn)}</span>
+        <span className="flex min-w-0 items-center gap-0.5 truncate text-amber-600 dark:text-amber-400"><ArrowUp className="h-2.5 w-2.5 shrink-0" />{speed(telemetry?.networkSampleStale ? null : telemetry?.speedOut)}</span>
+        {telemetry?.networkSampleStale && node.online !== false && <span className="shrink-0 text-muted-foreground">数据滞后</span>}
       </div>
       <div className="flex items-center gap-1 text-[10px] leading-none text-primary" title="经过此节点的逻辑路径数，点击选择完整路径">
         <GitFork className="h-2.5 w-2.5" /><span>{sharedCount > 1 ? `${sharedCount} 条路径经过` : sharedCount === 1 ? "独立路径" : "暂无路径"}</span>
