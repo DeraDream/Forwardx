@@ -5,6 +5,17 @@ export type TopologyLatencyValue = {
   latestLatencySource?: "rule" | "manual";
 };
 
+export type TopologyEntryLatency = { entryHostId: number; latencyMs: number | null; isTimeout: boolean; recordedAt: Date | string };
+
+export function topologyEntryLatency<T extends TopologyLatencyValue>(base: T, entryHostId: number, samples: readonly TopologyEntryLatency[] | undefined): T {
+  const sample = samples?.find(row => row.entryHostId === entryHostId);
+  return { ...base,
+    latestLatencyMs: sample?.latencyMs ?? null,
+    latestLatencyIsTimeout: sample?.isTimeout ?? false,
+    latestLatencyAt: sample ? new Date(sample.recordedAt).getTime() : undefined,
+  };
+}
+
 export type ManualTopologyLatency = {
   recordedAt: number;
   status: string;

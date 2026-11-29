@@ -124,8 +124,9 @@ test("latency series resolve direct rules, active forward-group children, tunnel
     const chainSeries = await metrics.getForwardGroupLatencySeries(20, { since });
     assert.deepEqual(chainSeries.map((item) => item.latencyMs), [66]);
 
-    // Without a separate entry group, child tcping paths overlap. The card
-    // must show the same hop aggregate as the chart, not 70 + 36 + 5.
+    // Without a separate entry group, only the first child connects through
+    // the full kernel forwarding path. Shared group samples are not rule data.
+    await insert("forward_group_members", ["id", "groupId", "memberType", "hostId", "priority", "isEnabled"], [201, 20, "host", 1, 0, 1]);
     await insert("forward_rules", ruleColumns, [150, 1, "chain template", "iptables", "tcp", 20, null, null, 1, 31287, "example.test", 443, 1, 1, 1]);
     for (const [id, hostId, latency] of [[151, 1, 70], [152, 2, 36], [153, 3, 5]]) {
       await insert("forward_rules", ruleColumns, [id, hostId, "chain child", "iptables", "tcp", 20, 150, id, 0, 31287, "example.test", 443, 1, 1, 1]);
@@ -133,13 +134,16 @@ test("latency series resolve direct rules, active forward-group children, tunnel
     }
     await insert("traffic_stats", ["ruleId", "hostId", "recordedAt"], [150, 1, now - 10]);
     const chainCard = await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [150], since });
-    assert.equal(chainCard.find((row) => row.ruleId === 150)?.latestLatencyMs, 66,
-      "card latency must match the completed-hop chart rather than summed child tcping");
+    assert.equal(chainCard.find((row) => row.ruleId === 150)?.latestLatencyMs, 70,
+      "card latency must use the rule's entry, not shared group latency or summed relay samples");
+    assert.deepEqual((await metrics.getTcpingSeriesByRule(150, { since })).map(row => row.latencyMs), [70]);
     await insert("forward_group_latency_stats", ["groupId", "latencyMs", "isTimeout", "recordedAt"], [20, null, 1, now - 5]);
+    const unaffectedCard = await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [150], since });
+    assert.equal(unaffectedCard.find((row) => row.ruleId === 150)?.latestLatencyIsTimeout, false, "the shared group timeout must not affect rules");
+    await insert("tcping_stats", ["ruleId", "hostId", "latencyMs", "isTimeout", "recordedAt"], [151, 1, null, 1, now - 3]);
     const timedOutCard = await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [150], since });
-    assert.equal(timedOutCard.find((row) => row.ruleId === 150)?.latestLatencyIsTimeout, true,
-      "the most recent chart timeout must also appear on the card");
-    await runtime.executeRaw('DELETE FROM "forward_group_latency_stats" WHERE "groupId" = 20');
+    assert.equal(timedOutCard.find((row) => row.ruleId === 150)?.latestLatencyIsTimeout, true);
+    await runtime.executeRaw('DELETE FROM "tcping_stats" WHERE "ruleId" = 151');
     const unmeasuredCard = await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [150], since });
     assert.equal(unmeasuredCard.find((row) => row.ruleId === 150)?.latestLatencyMs, null,
       "without a complete-path sample, do not display a sum of overlapping child probes");
@@ -160,6 +164,25 @@ test("latency series resolve direct rules, active forward-group children, tunnel
     const multiEntrySummary = await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [131], since });
     assert.equal(multiEntrySummary.find((row) => row.ruleId === 131)?.latestLatencyMs, 43,
       "an older or newer aggregate self-test must not overwrite the lower entry path");
+    // Same route resource, different landing addresses and port. Neither the
+    // shared 51 ms nor another rule's entry child may leak to either rule.
+    await insert("forward_group_latency_stats", ["groupId", "latencyMs", "isTimeout", "recordedAt"], [21, 51, 0, now - 1]);
+    await insert("forward_rules", ruleColumns, [137, 13, "second template", "iptables", "tcp", 21, null, null, 1, 40298, "other.example.test", 8443, 1, 1, 1]);
+    await insert("forward_rules", ruleColumns, [138, 13, "second entry", "iptables", "tcp", 21, 137, 201, 0, 40298, "other.example.test", 8443, 1, 1, 1]);
+    await insert("tcping_stats", ["ruleId", "hostId", "latencyMs", "isTimeout", "recordedAt"], [138, 13, 108, 0, now - 10]);
+    await insert("forward_rules", ruleColumns, [139, 13, "unmeasured template", "iptables", "tcp", 21, null, null, 1, 40299, "third.example.test", 443, 1, 1, 1]);
+    const cards = await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [131, 137, 139], since });
+    assert.deepEqual(cards.find(row => row.ruleId === 131)?.entryLatencies?.map(row => [row.entryHostId, row.latencyMs]).sort(), [[13, 44], [14, 43]]);
+    assert.deepEqual(cards.find(row => row.ruleId === 137)?.entryLatencies?.map(row => [row.entryHostId, row.latencyMs]), [[13, 108]]);
+    assert.deepEqual(cards.find(row => row.ruleId === 139)?.entryLatencies, []);
+    for (const [id, latency] of [[131, 43], [137, 108], [139, null]]) {
+      assert.equal(cards.find(row => row.ruleId === id)?.latestLatencyMs, latency);
+      assert.deepEqual((await metrics.getTcpingSeriesByRule(id, { since })).map(row => row.latencyMs), latency == null ? [] : [latency]);
+    }
+    await insert("forward_tests", ["ruleId", "hostId", "userId", "status", "latencyMs", "updatedAt", "message"], [139, 13, 1, "success", 77, now - 5, JSON.stringify({kind:"forward-chain-hop-summary"})]);
+    await insert("forward_tests", ["ruleId", "hostId", "userId", "status", "latencyMs", "updatedAt", "message"], [139, 13, 1, "success", 2, now - 1, "an individual hop, not a full result"]);
+    assert.equal((await metrics.getTrafficSummaryByRule({ userId: 1, ruleIds: [139], since }))[0]?.latestLatencyMs, 77);
+    assert.deepEqual((await metrics.getTcpingSeriesByRule(139, { since })).map(row => row.latencyMs), [77]);
 
     const serviceSeries = await probes.getHostProbeServiceSeries({ serviceIds: [40], hostId: 1, hours: 1 });
     assert.deepEqual(serviceSeries.map((item) => item.latencyMs), [77]);
