@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-test("forward self-test leases recover lost deliveries and give claimed work a fresh timeout", () => {
+test("forward self-test leases recover lost deliveries without extending the absolute deadline", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-selftest-dispatch-"));
   const databasePath = path.join(directory, "dispatch.db");
   const script = String.raw`
@@ -52,7 +52,7 @@ test("forward self-test leases recover lost deliveries and give claimed work a f
 
       await runtime.executeRaw(
         'INSERT INTO "forward_tests" ("id", "ruleId", "hostId", "userId", "status", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [2, 0, 11, 1, "running", now - 60, now],
+        [2, 0, 11, 1, "running", now - 40, now],
       );
       assert.equal(await tests.hasActiveForwardTests(), true);
       assert.deepEqual(await metrics.timeoutStaleForwardTests(30), []);
@@ -73,8 +73,8 @@ test("forward self-test leases recover lost deliveries and give claimed work a f
       await runtime.executeRaw(
         'INSERT INTO "forward_tests" ("id", "ruleId", "hostId", "userId", "status", "message", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)',
         [
-          4, 4, 14, 1, "running", JSON.stringify({ kind: "direct" }), now - 60, now - 10,
-          5, 0, 15, 1, "running", JSON.stringify({ kind: "tunnel", tunnelId: 5 }), now - 60, now - 10,
+          4, 4, 14, 1, "running", JSON.stringify({ kind: "direct" }), now - 40, now - 10,
+          5, 0, 15, 1, "running", JSON.stringify({ kind: "tunnel", tunnelId: 5 }), now - 40, now - 10,
         ],
       );
       const timeoutForTest = (row) => {
@@ -131,6 +131,16 @@ test("forward self-test leases recover lost deliveries and give claimed work a f
       assert.equal(Number(storedTopology.get("20:20")?.id), 11, "show persisted TCP even while another test is pending");
       assert.equal(Number(storedTopology.get("20:21")?.id), 10);
       assert.equal(storedTopology.has("20:22"), false);
+      const chainProbe = JSON.stringify({ kind: "forward-chain", batchId: "chain-batch", runtimeDependent: true });
+      await runtime.executeRaw(
+        'INSERT INTO "forward_tests" ("id", "ruleId", "hostId", "userId", "status", "message", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [16, 22, 22, 1, "running", chainProbe, now - 46, now - 9],
+      );
+      assert.equal(await tests.markForwardTestRunning(16), true, "simulate just re-leasing work whose report never arrived");
+      const hardTimeouts = await metrics.timeoutStaleForwardTests(8, row => row.message === chainProbe ? 45 : 8);
+      assert.deepEqual(hardTimeouts.map(row => [Number(row.id), row.timeoutSeconds, row.message]), [[16, 45, chainProbe]]);
+      assert.equal(await tests.completeForwardTestIfActive(16, { status: "success", latencyMs: 9 }), false);
+
       const old = now - 100 * 3600;
       await runtime.executeRaw(
         'INSERT INTO "forward_tests" ("id", "ruleId", "hostId", "userId", "status", "message", "createdAt", "updatedAt") VALUES (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?, ?, ?)',

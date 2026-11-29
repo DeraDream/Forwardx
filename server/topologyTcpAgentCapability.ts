@@ -7,7 +7,11 @@ export function canRunTopologyTcpTest(version: string | null | undefined) {
   return compareVersions(String(version).split("-iptables-only.")[1], "1.0.9") >= 0;
 }
 
-export function canDispatchAgentSelfTest(version: string | null | undefined, kind: string | undefined) {
+export const LIGHTWEIGHT_CHAIN_TCP_VERSION = "1.0.12";
+
+export function canDispatchAgentSelfTest(version: string | null | undefined, kind: string | undefined, method?: string) {
   if (!isIptablesOnlyAgentVersion(version)) return true;
-  return canRunTopologyTcpTest(version) && kind === "topology-total";
+  if (kind === "topology-total") return canRunTopologyTcpTest(version);
+  return kind === "forward-chain" && method === "tcp"
+    && compareVersions(String(version).split("-iptables-only.")[1], LIGHTWEIGHT_CHAIN_TCP_VERSION) >= 0;
 }

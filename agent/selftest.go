@@ -75,13 +75,22 @@ func shouldPollSelfTests(eventStreamConnected bool) bool {
 	return !eventStreamConnected
 }
 
-// The standalone kernel-only Agent may dial one TCP topology target, but must
-// never execute rule actions, diagnostic jobs, tunnel or runtime self-tests.
+// The standalone Agent only dials the given TCP target. It must never run
+// rule actions, diagnostic jobs, tunnel probes or runtime readiness checks.
 func allowedIptablesOnlySelfTest(t selfTest) bool {
-	return t.TestID > 0 && t.RuleID > 0 && t.Kind == "topology-total" &&
-		t.ForwardType == "topology-total" && t.Method == "tcp" && t.Protocol == "tcp" &&
-		t.SourcePort == 0 && t.TargetIP != "" && t.TargetPort > 0 && t.TargetPort <= 65535 &&
-		t.TunnelID == 0 && t.WireGuardPeerID == ""
+	if t.TestID <= 0 || t.RuleID <= 0 || t.Method != "tcp" || t.Protocol != "tcp" ||
+		strings.TrimSpace(t.TargetIP) == "" || t.TargetPort <= 0 || t.TargetPort > 65535 ||
+		t.TunnelID != 0 || t.WireGuardPeerID != "" {
+		return false
+	}
+	switch t.Kind {
+	case "topology-total":
+		return t.ForwardType == "topology-total" && t.SourcePort == 0
+	case "forward-chain", "forward-chain-target":
+		return t.ForwardType == "forward-chain" && t.SourcePort == t.TargetPort
+	default:
+		return false
+	}
 }
 
 func enqueueSelfTest(cfg Config, t selfTest) {
@@ -315,14 +324,14 @@ func diagnosticPortInspection(t selfTest) map[string]any {
 func handleSelfTest(cfg Config, t selfTest) {
 	if iptablesOnlyBuild {
 		if allowedIptablesOnlySelfTest(t) {
-			handleIptablesOnlyTopologyTCPTest(cfg, t)
+			handleIptablesOnlyTCPTest(cfg, t)
 		}
 		return
 	}
 	handleStandardSelfTest(cfg, t)
 }
 
-func handleIptablesOnlyTopologyTCPTest(cfg Config, t selfTest) {
+func handleIptablesOnlyTCPTest(cfg Config, t selfTest) {
 	latency, reachable, _ := tcpLatencyResolved(t.TargetIP, t.TargetPort, selfTestTCPAttemptTimeout)
 	message := fmt.Sprintf("目标 %s TCP不可达或超时", net.JoinHostPort(t.TargetIP, strconv.Itoa(t.TargetPort)))
 	if reachable {

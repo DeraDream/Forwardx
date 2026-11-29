@@ -6353,7 +6353,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const pendingTests = await db.getPendingForwardTestsByHost(host.id);
       for (const t of pendingTests) {
         const meta = parseSelfTestMeta((t as any).message);
-        if (!canDispatchAgentSelfTest(effectiveAgentVersion, meta?.kind)) continue;
+        if (!canDispatchAgentSelfTest(effectiveAgentVersion, meta?.kind, meta && "method" in meta ? meta.method : undefined)) continue;
         const claimed = await db.markForwardTestRunning(t.id);
         if (!claimed) continue;
         const metaSelfTest = buildMetaAgentSelfTestPayload(t, meta);

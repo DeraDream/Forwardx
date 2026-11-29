@@ -657,10 +657,20 @@ agentRouter.post("/api/agent/selftest-pull", async (req: Request, res: Response)
       return;
     }
     const pendingTests = await db.getPendingForwardTestsByHost(host.id);
+    if (pendingTests.length === 0) {
+      res.json({ success: true, selfTests: [] });
+      return;
+    }
+    // The authentication identity contains no version; use the current host row.
+    const registeredHost = await db.getHostById(host.id);
+    if (!registeredHost) {
+      res.json({ success: true, selfTests: [] });
+      return;
+    }
     const selfTests: any[] = [];
     for (const t of pendingTests) {
       const meta = parseSelfTestMeta((t as any).message);
-      if (!canDispatchAgentSelfTest((host as any).agentVersion, meta?.kind)) continue;
+      if (!canDispatchAgentSelfTest(registeredHost.agentVersion, meta?.kind, meta && "method" in meta ? meta.method : undefined)) continue;
       const claimed = await db.markForwardTestRunning(t.id);
       if (!claimed) continue;
       const metaSelfTest = buildMetaAgentSelfTestPayload(t, meta);

@@ -9,7 +9,21 @@ import { createHopTestBatch, registerHopTest } from "../hopTestState";
 import { linkProbeMethodForRule } from "@shared/latencyProbe";
 import { ruleLatencySeriesQueryCache as selfTestQueryCache } from "../ruleLatencyQueryCache";
 import { selectTopologyTotalTarget } from "../topologyTotalTarget";
-import { canRunTopologyTcpTest } from "../topologyTcpAgentCapability";
+import { canDispatchAgentSelfTest, canRunTopologyTcpTest, LIGHTWEIGHT_CHAIN_TCP_VERSION } from "../topologyTcpAgentCapability";
+
+async function requireChainSelfTestAgents(probes: readonly { fromHostId: number; method: string }[]) {
+  const hostIds = [...new Set(probes.map(probe => probe.fromHostId))];
+  const hosts = await Promise.all(hostIds.map(id => db.getHostById(id)));
+  const incompatible = hosts.flatMap((host, index) => {
+    if (!host) return [];
+    const methods = probes.filter(probe => probe.fromHostId === hostIds[index]).map(probe => probe.method);
+    if (methods.every(method => canDispatchAgentSelfTest(host.agentVersion, "forward-chain", method))) return [];
+    return [methods.some(method => method !== "tcp")
+      ? `${host.name}（轻量 Agent 不支持逐跳 Ping）`
+      : `${host.name}（逐跳 TCP 需要轻量 Agent v${LIGHTWEIGHT_CHAIN_TCP_VERSION} 及以上）`];
+  });
+  if (incompatible.length > 0) throw new Error(`无法执行转发链逐跳探测：${incompatible.join("、")}`);
+}
 
 export const selfTestRulesRouter = router({
   // Network topology: one TCP handshake from the selected entrance through
@@ -90,6 +104,10 @@ export const selfTestRulesRouter = router({
           if (sourceHostIds.length === 0 || sourceHostIds.some((hostId) => hostId <= 0)) {
             throw new Error("当前端口转发没有可测试的入口主机");
           }
+          await requireChainSelfTestAgents([
+            ...sourceHostIds.map(fromHostId => ({ fromHostId, method: linkProbeMethodForRule(rule) })),
+            ...probes,
+          ]);
           const hopCount = probes.length + sourceHostIds.length;
           const baseLatencyMode = probes.some((probe) => probe.method === "tcp")
             && ["iptables", "nftables"].includes(String(savedChain.forwardType || "").trim().toLowerCase())
@@ -154,6 +172,7 @@ export const selfTestRulesRouter = router({
               : "remaining-path"
             : "sum";
           if (probes.length === 0) throw new Error("转发链没有可测试的有效链路");
+          await requireChainSelfTestAgents(probes);
           const batchId = createHopTestBatch("fgr", Number(group.id));
           const testHostIds = new Set<number>();
           let firstTestId = 0;

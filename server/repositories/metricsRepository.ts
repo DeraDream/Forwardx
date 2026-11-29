@@ -20,6 +20,7 @@ import { appendPanelLog } from "../_core/panelLogger";
 import { notifyTunnelLatencyRefresh } from "../tunnelLatencyRefresh";
 import { normalizeAgentProbeCounts } from "../../shared/agentDtos";
 import { chainRuleEntryChildren } from "../chainRuleLatency";
+import { RUNTIME_SELF_TEST_TIMEOUT_SECONDS } from "../selfTestTiming";
 
 const TRAFFIC_BUCKET_MINUTES = 30;
 const TRAFFIC_BUCKET_SECONDS = TRAFFIC_BUCKET_MINUTES * 60;
@@ -3317,17 +3318,20 @@ export async function timeoutStaleForwardTests(
   const nowMs = Date.now();
   const nowSec = Math.floor(nowMs / 1000);
   const baseCutoffSec = Math.floor((nowMs - baseTimeoutSeconds * 1000) / 1000);
+  // A delivery lease may be renewed, but it must not extend a job indefinitely.
+  const maxAgeSeconds = Math.max(baseTimeoutSeconds, RUNTIME_SELF_TEST_TIMEOUT_SECONDS);
+  const maxAgeCutoffSec = nowSec - maxAgeSeconds;
   const candidates = await queryRaw<ActiveForwardTestCandidate>(
     `SELECT ${quoteIdentifier("id")}, ${quoteIdentifier("ruleId")}, ${quoteIdentifier("hostId")}, ${quoteIdentifier("message")},
             ${quoteIdentifier("status")}, ${quoteIdentifier("createdAt")}, ${quoteIdentifier("updatedAt")}
      FROM ${quoteIdentifier("forward_tests")}
      WHERE (${quoteIdentifier("status")} = 'pending' AND ${quoteIdentifier("createdAt")} < ?)
-        OR (${quoteIdentifier("status")} = 'running' AND ${quoteIdentifier("updatedAt")} < ?)`,
-    [baseCutoffSec, baseCutoffSec],
+        OR (${quoteIdentifier("status")} = 'running' AND (${quoteIdentifier("updatedAt")} < ? OR ${quoteIdentifier("createdAt")} <= ?))`,
+    [baseCutoffSec, baseCutoffSec, maxAgeCutoffSec],
   );
   if (candidates.length === 0) return [];
 
-  const timeoutById = new Map<number, number>();
+  const timeoutById = new Map<number, { leaseSeconds: number; hardSeconds: number; elapsedLimit: number }>();
   for (const candidate of candidates) {
     const id = Number(candidate.id);
     if (!Number.isFinite(id) || id <= 0) continue;
@@ -3335,12 +3339,13 @@ export async function timeoutStaleForwardTests(
     const effectiveTimeout = Number.isFinite(requestedTimeout) && requestedTimeout > 0
       ? Math.max(baseTimeoutSeconds, Math.floor(requestedTimeout))
       : baseTimeoutSeconds;
-    const referenceSec = String(candidate.status) === "running"
-      ? Number(candidate.updatedAt)
-      : Number(candidate.createdAt);
+    const referenceSec = Number(candidate.status === "running" ? candidate.updatedAt : candidate.createdAt);
     const cutoffSec = Math.floor((nowMs - effectiveTimeout * 1000) / 1000);
-    if (!Number.isFinite(referenceSec) || referenceSec >= cutoffSec) continue;
-    timeoutById.set(id, effectiveTimeout);
+    const hardSeconds = Math.max(maxAgeSeconds, effectiveTimeout);
+    const hardExpired = Number(candidate.createdAt) <= nowSec - hardSeconds;
+    const leaseExpired = Number.isFinite(referenceSec) && referenceSec < cutoffSec;
+    if (!leaseExpired && !hardExpired) continue;
+    timeoutById.set(id, { leaseSeconds: effectiveTimeout, hardSeconds, elapsedLimit: hardExpired ? hardSeconds : effectiveTimeout });
   }
   if (timeoutById.size === 0) return [];
 
@@ -3349,8 +3354,8 @@ export async function timeoutStaleForwardTests(
     ? "CONCAT('自测超时：Agent 未在', ?, '秒内上报结果，请检查 Agent 是否在线或已升级到最新版本')"
     : "('自测超时：Agent 未在' || ? || '秒内上报结果，请检查 Agent 是否在线或已升级到最新版本')";
   const changedIds: number[] = [];
-  for (const [id, effectiveTimeout] of timeoutById.entries()) {
-    const cutoffSec = Math.floor((nowMs - effectiveTimeout * 1000) / 1000);
+  for (const [id, { leaseSeconds, hardSeconds, elapsedLimit }] of timeoutById) {
+    const cutoffSec = nowSec - leaseSeconds;
     const info: any = await executeRaw(
       `UPDATE ${quoteIdentifier("forward_tests")}
        SET ${quoteIdentifier("status")} = 'timeout',
@@ -3358,8 +3363,8 @@ export async function timeoutStaleForwardTests(
            ${quoteIdentifier("updatedAt")} = ?
        WHERE ${quoteIdentifier("id")} = ?
          AND ((${quoteIdentifier("status")} = 'pending' AND ${quoteIdentifier("createdAt")} < ?)
-           OR (${quoteIdentifier("status")} = 'running' AND ${quoteIdentifier("updatedAt")} < ?))`,
-      [effectiveTimeout, nowSec, id, cutoffSec, cutoffSec],
+           OR (${quoteIdentifier("status")} = 'running' AND (${quoteIdentifier("updatedAt")} < ? OR ${quoteIdentifier("createdAt")} <= ?)))`,
+      [elapsedLimit, nowSec, id, cutoffSec, cutoffSec, nowSec - hardSeconds],
     );
     if (rawAffectedRows(info) > 0) changedIds.push(id);
   }
@@ -3375,6 +3380,6 @@ export async function timeoutStaleForwardTests(
   );
   return timedOut.map((test) => ({
     ...test,
-    timeoutSeconds: timeoutById.get(Number(test.id)) || baseTimeoutSeconds,
+    timeoutSeconds: timeoutById.get(Number(test.id))?.elapsedLimit ?? baseTimeoutSeconds,
   }));
 }
