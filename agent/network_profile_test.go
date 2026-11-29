@@ -18,6 +18,17 @@ func TestProfileASNNumber(t *testing.T) {
 	}
 }
 
+func TestProfileNormalizeRiskSourceTypes(t *testing.T) {
+	source := profileRiskSource{NetworkType: "(DCH) Data Center", CompanyType: "(COM) Commercial"}
+	profileNormalizeRiskSourceTypes(&source)
+	if source.NetworkTypeLabel != "机房" || source.CompanyTypeLabel != "商业" {
+		t.Fatalf("unexpected risk type labels: %+v", source)
+	}
+	if label := profileIPTypeLabel(""); label != "" {
+		t.Fatalf("empty provider type should stay empty, got %q", label)
+	}
+}
+
 func TestProfileRiskLevel(t *testing.T) {
 	cases := []struct {
 		score float64

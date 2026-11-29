@@ -741,11 +741,13 @@ func profileMergeRiskSourceFallback(target *profileRiskSource, fallback profileR
 	return changed
 }
 
+var profileIPTypeCodePattern = regexp.MustCompile(`^\(([A-Za-z]+)\)`)
+
 func profileIPTypeLabel(raw string) string {
 	value := strings.TrimSpace(raw)
 	lower := strings.ToLower(value)
 	code := ""
-	if match := regexp.MustCompile(`^\\(([A-Za-z]+)`).FindStringSubmatch(value); len(match) > 1 {
+	if match := profileIPTypeCodePattern.FindStringSubmatch(value); len(match) > 1 {
 		code = strings.ToLower(match[1])
 	}
 	if code == "" {

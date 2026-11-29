@@ -23,6 +23,20 @@ export type HostNetworkProfileSnapshot = {
 };
 
 const active = new Map<string, HostNetworkProfileSnapshot>();
+export const HOST_NETWORK_PROFILE_IDLE_TIMEOUT_MS = 10 * 60_000;
+
+function expireIdleProfile(snapshot: HostNetworkProfileSnapshot, now: number) {
+  if (snapshot.status !== "running" || now - Date.parse(snapshot.updatedAt) < HOST_NETWORK_PROFILE_IDLE_TIMEOUT_MS) return;
+  const message = "10 分钟未收到 Agent 检测进度，任务已超时，请重新检测";
+  const timestamp = new Date(now).toISOString();
+  snapshot.status = "error";
+  snapshot.error = message;
+  snapshot.completedAt = timestamp;
+  for (const [stage, step] of Object.entries(snapshot.steps)) {
+    if (step.status === "running") snapshot.steps[stage] = { status: "error", message, updatedAt: timestamp };
+  }
+  // Keep the last actual report time and do not overwrite the persisted profile.
+}
 
 function profileKey(hostId: number, family: NetworkProfileFamily) {
   return `host-network-profile:${hostId}:${family}`;
@@ -47,9 +61,11 @@ export async function getPersistedHostNetworkProfile(hostId: number, family: Net
   }
 }
 
-export function getActiveHostNetworkProfile(hostId: number, family: NetworkProfileFamily) {
+export function getActiveHostNetworkProfile(hostId: number, family: NetworkProfileFamily, now = Date.now()) {
   const value = active.get(activeKey(hostId, family));
-  return value ? clone(value) : null;
+  if (!value) return null;
+  expireIdleProfile(value, now);
+  return clone(value);
 }
 
 export function startHostNetworkProfileTask(input: {
@@ -97,6 +113,8 @@ export async function reportHostNetworkProfile(input: {
   const key = activeKey(input.hostId, input.family);
   const current = active.get(key);
   if (!current || current.taskId !== input.taskId) return false;
+  expireIdleProfile(current, Date.now());
+  if (current.status !== "running") return false;
 
   const now = nowIso();
   current.updatedAt = now;

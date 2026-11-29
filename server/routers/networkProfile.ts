@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { isAgentVersionAtLeast } from "../agentRouteUtils";
+import { isAgentVersionAtLeast, isIptablesOnlyAgentVersion } from "../agentRouteUtils";
 import { pushAgentNetworkProfile } from "../agentEvents";
 import {
   hostNetworkProfileView,
@@ -11,7 +11,7 @@ import {
   type NetworkProfileFamily,
 } from "../hostNetworkProfileState";
 
-export const NETWORK_PROFILE_AGENT_VERSION = "2.2.229";
+export const NETWORK_PROFILE_AGENT_VERSION = "2.2.253";
 
 const BGP_GRAPH_CACHE_MS = 6 * 60 * 60_000;
 const BGP_GRAPH_CACHE_LIMIT = 128;
@@ -236,6 +236,7 @@ export const networkProfileRouter = router({
     .mutation(async ({ input, ctx }) => {
       const host = await requireHost(input.hostId, ctx.user);
       if (!host.isOnline) throw new Error("Agent 离线，无法执行网络画像检测");
+      if (isIptablesOnlyAgentVersion(host.agentVersion)) throw new Error("iptables-only 轻量 Agent 不支持网络画像检测");
       if (!isAgentVersionAtLeast(host.agentVersion, NETWORK_PROFILE_AGENT_VERSION)) {
         throw new Error(`Agent 版本过旧，需要升级至 ${NETWORK_PROFILE_AGENT_VERSION} 或更高版本`);
       }
