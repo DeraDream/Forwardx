@@ -385,6 +385,7 @@ export const landingServices = table("landing_services", {
   password: text("password").notNull(),
   port: int("port").notNull(),
   previousPort: int("previousPort"),
+  migrationSourceId: int("migrationSourceId"),
   recreatePending: boolean("recreatePending").notNull().default(false),
   endpoint: text("endpoint"),
   latencyTargetHost: text("latencyTargetHost").notNull().default("www.gstatic.com"),

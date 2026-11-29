@@ -9,6 +9,7 @@ import {
   recordTunnelRuntimeHostStatus,
 } from "./tunnelRuntimeStatus";
 import { getAgentHostFromRequest } from "./agentAuth";
+import { applyLandingMigrationStatus, withLandingServiceLock } from "./landingServiceMigration";
 import { notifyForwardRuleError } from "./forwardRuleErrorNotifier";
 import { mapWithConcurrency } from "./asyncPool";
 import { withKeyedTaskLock } from "./keyedTaskLock";
@@ -171,7 +172,16 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     }
     const landingServiceId = Number(payload?.landingServiceId || 0);
     if (runtimeType.startsWith("landing-ss-service-") && Number.isInteger(landingServiceId) && landingServiceId > 0) {
-      const service = await db.getLandingServiceById(landingServiceId, true) as any;
+      const current = await db.getLandingServiceById(landingServiceId);
+      if (!current || Number(current.hostId) !== Number(host.id)) {
+        return { status: 404, body: { error: "landing service not found" } };
+      }
+      if (current.migrationSourceId && current.status !== "removing") {
+        await applyLandingMigrationStatus(Number(current.migrationSourceId), landingServiceId, Number(host.id), !!isRunning, message);
+        return { status: 200, body: { success: true, migration: true } };
+      }
+      return withLandingServiceLock(Number(current.migrationSourceId || landingServiceId), async () => {
+      const service = await db.getLandingServiceById(landingServiceId);
       if (!service || Number(service.hostId) !== Number(host.id)) {
         return { status: 404, body: { error: "landing service not found" } };
       }
@@ -186,7 +196,9 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         return { status: 200, body: { success: true, removing: true } };
       }
       if (!service.isEnabled) {
-        await db.updateLandingService(landingServiceId, { status: "disabled", statusMessage: message || (isRunning ? "等待 Agent 停止服务" : "Agent 已停止服务") });
+        await db.updateLandingService(landingServiceId, { status: "disabled", statusMessage: message || (isRunning ? "等待 Agent 停止服务" : "Agent 已停止服务"),
+          ...(!isRunning && payload?.actionSucceeded === true && payload?.actionOp === "remove" ? { previousPort: null, recreatePending: false } : {}),
+        });
         return { status: 200, body: { success: true } };
       }
       await db.updateLandingService(landingServiceId, {
@@ -199,6 +211,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         appendPanelLog(isRunning ? "info" : "warn", `[Landing] service=${landingServiceId} host=${host.id} running=${!!isRunning}${logMessage !== "-" ? ` message=${logMessage}` : ""}`);
       }
       return { status: 200, body: { success: true } };
+      });
     }
     // Error details can contain dynamic errno/addresses. Use the runtime state
     // as the throttling signature so changing diagnostics do not bypass the

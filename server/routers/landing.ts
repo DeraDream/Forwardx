@@ -2,7 +2,6 @@ import { protectedProcedure, router } from "../_core/trpc";
 import { z } from "zod";
 import * as db from "../db";
 import { pushAgentRefresh, requestHostTcping } from "../agentEvents";
-import { pushTunnelEndpointRefresh } from "./helpers";
 import { reserveSpecificHostPort } from "../portReservations";
 import { getLandingPortCheck, requestLandingPortCheck } from "../landingPortChecks";
 import { assertPortNotSystemReserved, getSystemReservedPort } from "../systemReservedPorts";
@@ -10,14 +9,12 @@ import { supportsManagedLandingSS } from "../landingHostEligibility";
 import { getLandingGroup, listLandingGroups, removeLandingGroup, saveLandingGroup } from "../repositories/landingGroupRepository";
 import { resolveLandingGroupActiveService } from "../landingGroupTarget";
 import { landingGroupPathHealthAt } from "../landingGroupProbes";
-import { getDb } from "../dbRuntime";
+import { getDb, withDatabaseTransaction } from "../dbRuntime";
 import { forwardRules, landingServices, landingGroupProbeLatest } from "../../drizzle/schema";
+import { assertLandingSSCredentials, generateLandingSSPassword } from "../landingSSCredentials";
+import { LANDING_SS_METHODS as METHODS, landingSSCoreChanged } from "../../shared/landingSSMethods";
+import { assertLandingServiceNotMigrating, refreshLandingRuleAgents, updateLandingRuleReferences, withLandingServiceLock } from "../landingServiceMigration";
 
-const METHODS = [
-  "aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305",
-  "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305",
-] as const;
-const randomSecret = (length = 28) => Array.from(crypto.getRandomValues(new Uint8Array(length)), (v) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[v % 64]).join("");
 const isAdmin = (user: any) => String(user?.role) === "admin";
 const DEFAULT_LANDING_LATENCY_TARGET = "https://www.gstatic.com/generate_204";
 
@@ -146,7 +143,7 @@ export const landingRouter = router({
     return (hosts as any[]).filter(supportsManagedLandingSS).map((host) => ({
       hostId: Number(host.id),
       hostDisabled: disabledIds.has(Number(host.id)),
-      host: { id: Number(host.id), name: host.name, ip: publicEndpoint(host), exitIp: exitEndpoint(host), isOnline: !!host.isOnline },
+      host: { id: Number(host.id), userId: Number(host.userId), name: host.name, ip: publicEndpoint(host), exitIp: exitEndpoint(host), isOnline: !!host.isOnline },
     }));
   }),
   eligibleHosts: protectedProcedure.query(async ({ ctx }) => {
@@ -293,11 +290,10 @@ export const landingRouter = router({
     method: z.enum(METHODS), password: z.string().trim().min(8).max(256), port: z.number().int().min(1).max(65535),
     endpoint: z.string().trim().min(1).max(255), latencyTargetHost: z.string().trim().min(1).max(255).default(DEFAULT_LANDING_LATENCY_TARGET), latencyTargetPort: z.number().int().min(1).max(65535).default(443),
   })).mutation(async ({ input, ctx }) => {
+    assertLandingSSCredentials(input.protocol, input.method, input.password, !!input.hostId);
     const host = input.hostId ? await requireEligibleHost(ctx.user, input.hostId) : null;
     if (host && (await db.getLandingHostByHostId(input.hostId!))?.isEnabled === false) throw new Error("该主机的落地 SS 总开关已关闭，请先开启");
     if (host) await assertPortNotSystemReserved(input.hostId!, input.port);
-    const wants2022 = input.protocol === "ss2022";
-    if (wants2022 !== input.method.startsWith("2022-")) throw new Error("SS2022 必须使用 2022 加密方式，普通 SS 不能使用 2022 加密方式");
     const reservation = host ? await reserveSpecificHostPort({ hostId: input.hostId!, port: input.port, protocol: "both", isUsed: (port) => db.isPortUsedOnHost(input.hostId!, port, undefined, "both") }) : null;
     if (host && !reservation) throw new Error("端口已被转发、落地或待清理服务占用");
     try {
@@ -317,7 +313,7 @@ export const landingRouter = router({
   })).mutation(async ({ input, ctx }) => {
     const group = await getLandingGroup(input.groupId);
     if (!group || (!isAdmin(ctx.user) && group.userId !== Number(ctx.user.id))) throw new Error("无权使用该落地组");
-    if (input.protocol === "ss2022" !== input.method.startsWith("2022-")) throw new Error("协议和加密方式不匹配");
+    assertLandingSSCredentials(input.protocol, input.method, input.password, true);
     const results: Array<{ hostId: number; status: "created" | "existing" | "failed"; serviceId?: number; message?: string }> = [];
     for (const hostId of group.hostIds) {
       try {
@@ -349,49 +345,75 @@ export const landingRouter = router({
     return { results };
   }),
   update: protectedProcedure.input(z.object({
-    id: z.number().int().positive(), name: z.string().trim().min(1).max(80), protocol: z.enum(["ss", "ss2022"]), method: z.enum(METHODS), password: z.string().trim().min(8).max(256), port: z.number().int().min(1).max(65535), endpoint: z.string().trim().min(1).max(255), latencyTargetHost: z.string().trim().min(1).max(255), latencyTargetPort: z.number().int().min(1).max(65535),
-  })).mutation(async ({ input, ctx }) => {
-    const service = await db.getLandingServiceById(input.id, true) as any;
+    id: z.number().int().positive(), hostId: z.number().int().positive().optional(), name: z.string().trim().min(1).max(80), protocol: z.enum(["ss", "ss2022"]), method: z.enum(METHODS), password: z.string().trim().min(8).max(256), port: z.number().int().min(1).max(65535), endpoint: z.string().trim().min(1).max(255), latencyTargetHost: z.string().trim().min(1).max(255), latencyTargetPort: z.number().int().min(1).max(65535),
+  })).mutation(({ input, ctx }) => withLandingServiceLock(input.id, async () => {
+    const service = await db.getLandingServiceById(input.id, true);
     if (!service) throw new Error("落地服务不存在");
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权编辑该服务");
     if (service.status === "removing") throw new Error("落地服务正在删除，请等待清理完成");
-    if (service.landingGroupId && (input.port !== Number(service.port) || input.protocol !== service.protocol || input.method !== service.method || input.password !== service.password || input.endpoint !== service.endpoint)) {
-      throw new Error("落地组 SS 的地址、端口及认证配置不能单独修改成员；请先解绑主备");
+    await assertLandingServiceNotMigrating(service);
+    const targetHostId = input.hostId ?? Number(service.hostId);
+    const moving = targetHostId !== Number(service.hostId);
+    const coreChanged = landingSSCoreChanged(service, input);
+    const targetChanged = Number(service.port) !== input.port || service.endpoint !== input.endpoint;
+    if (service.landingGroupId && (moving || coreChanged || targetChanged)) {
+      throw new Error("落地组 SS 的主机、地址、端口及认证配置不能单独修改成员；请先解绑主备");
     }
-    const wants2022 = input.protocol === "ss2022";
-    if (wants2022 !== input.method.startsWith("2022-")) throw new Error("SS2022 必须使用 2022 加密方式，普通 SS 不能使用 2022 加密方式");
-    if (!service.isExternal) {
-      await assertPortNotSystemReserved(Number(service.hostId), input.port);
-      const peers = await db.getLandingServicesForHost(Number(service.hostId), true, true);
-      if (peers.some((item: any) => Number(item.id) !== input.id && Number(item.port) === input.port)) throw new Error("端口已被另一个落地服务使用");
-    }
-    const reservation = !service.isExternal ? await reserveSpecificHostPort({ hostId: Number(service.hostId), port: input.port, protocol: "both", isUsed: async (port) => {
-      const rules = await db.getForwardRules();
-      return rules.some((rule: any) => !rule.isForwardGroupTemplate && Number(rule.hostId) === Number(service.hostId) && Number(rule.sourcePort) === port && (rule.isEnabled || rule.pendingDelete)) || (port !== Number(service.port) && await db.isPortUsedOnHost(Number(service.hostId), port, undefined, "both"));
-    } }) : null;
-    if (!service.isExternal && !reservation) throw new Error("端口已被转发、落地或待清理服务占用");
-    try {
+    assertLandingSSCredentials(input.protocol, input.method, input.password, !service.isExternal || moving);
     const latencyTarget = parseLandingLatencyTarget(input.latencyTargetHost, input.latencyTargetPort);
-    await db.updateLandingService(input.id, { ...input, previousPort: service.isExternal ? null : Number(service.port), recreatePending: !service.isExternal, latencyTargetHost: latencyTarget.host, latencyTargetPort: latencyTarget.port, status: service.isExternal ? "external" : "pending", statusMessage: service.isExternal ? "外部 SS，未由本面板托管" : "等待 Agent 删除旧服务并创建新服务" });
-    const referencedRules = (await db.getForwardRules()).filter((rule: any) => Number(rule.targetLandingServiceId) === input.id && !rule.pendingDelete);
-    for (const rule of referencedRules as any[]) {
-      await db.updateForwardRule(Number(rule.id), { targetLandingServiceId: input.id, targetRuleId: null, targetIp: input.endpoint, targetPort: input.port, isRunning: false });
-      if (rule.tunnelId) {
-        const tunnel = await db.getTunnelById(Number(rule.tunnelId));
-        if (tunnel) await pushTunnelEndpointRefresh(tunnel, "landing-service-updated");
-      } else {
-        pushAgentRefresh(Number(rule.hostId), "landing-service-updated");
-      }
+    const { id, hostId: _requestedHost, ...fields } = input;
+    const patch = { ...fields, latencyTargetHost: latencyTarget.host, latencyTargetPort: latencyTarget.port };
+    if (moving) {
+      if (service.isExternal || service.isFullChainManaged || !service.isEnabled) throw new Error("仅可迁移已启用、非全链路托管的独立落地 SS");
+      const host = await requireEligibleHost(ctx.user, targetHostId);
+      if (Number(host.userId) !== Number(service.userId)) throw new Error("不能将落地 SS 迁移到不同用户的主机");
+      if ((await db.getLandingHostByHostId(targetHostId))?.isEnabled === false) throw new Error("目标主机的落地 SS 总开关已关闭");
     }
-    if (!service.isExternal) pushAgentRefresh(Number(service.hostId), "landing-service-update", { urgent: true });
-    return { success: true };
+    const needsPortReservation = !service.isExternal && (moving || Number(service.port) !== input.port);
+    if (needsPortReservation) await assertPortNotSystemReserved(targetHostId, input.port);
+    const reservation = needsPortReservation ? await reserveSpecificHostPort({
+      hostId: targetHostId, port: input.port, protocol: "both",
+      isUsed: (port) => db.isPortUsedOnHost(targetHostId, port, undefined, "both"),
+    }) : null;
+    if (needsPortReservation && !reservation) throw new Error("端口已被转发、落地或待清理服务占用");
+    try {
+      if (moving) {
+        await db.createLandingService({ ...patch, hostId: targetHostId, userId: service.userId,
+          migrationSourceId: id, isEnabled: true, status: "pending", statusMessage: "等待目标主机部署，旧服务仍保留" });
+        pushAgentRefresh(targetHostId, "landing-service-migration", { urgent: true });
+        return { success: true, action: "migration" as const };
+      }
+      const rebuild = !service.isExternal && coreChanged;
+      const rules = await withDatabaseTransaction(async () => {
+        await db.updateLandingService(id, { ...patch, ...(rebuild ? {
+          previousPort: Number(service.previousPort || service.port), recreatePending: !!service.isEnabled,
+          status: service.isEnabled ? "pending" : "disabled",
+          statusMessage: service.isEnabled ? "等待 Agent 重建服务" : "服务保持停用",
+        } : {}) });
+        return targetChanged ? updateLandingRuleReferences(id, { id, endpoint: input.endpoint, port: input.port }) : [];
+      });
+      await refreshLandingRuleAgents(rules);
+      if (!service.isExternal && (rebuild || latencyTarget.host !== service.latencyTargetHost || latencyTarget.port !== Number(service.latencyTargetPort))) {
+        pushAgentRefresh(Number(service.hostId), "landing-service-update", { urgent: true });
+      }
+      return { success: true, action: rebuild ? "rebuild" as const : "saved" as const };
     } finally { reservation?.release(); }
-  }),
-  toggle: protectedProcedure.input(z.object({ id: z.number().int().positive(), isEnabled: z.boolean() })).mutation(async ({ input, ctx }) => {
+  })),
+  cancelMigration: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ input, ctx }) => withLandingServiceLock(input.id, async () => {
+    const source = await db.getLandingServiceById(input.id);
+    if (!source || (!isAdmin(ctx.user) && Number(source.userId) !== Number(ctx.user.id))) throw new Error("无权管理该落地 SS");
+    const target = await db.getLandingMigrationTarget(input.id);
+    if (!target) throw new Error("没有可取消的迁移");
+    await db.updateLandingService(target.id, { isEnabled: false, status: "removing", statusMessage: "已取消迁移，等待清理目标服务" });
+    pushAgentRefresh(Number(target.hostId), "landing-service-migration-cancel", { urgent: true });
+    return { success: true };
+  })),
+  toggle: protectedProcedure.input(z.object({ id: z.number().int().positive(), isEnabled: z.boolean() })).mutation(({ input, ctx }) => withLandingServiceLock(input.id, async () => {
     const service = await db.getLandingServiceById(input.id, true) as any;
     if (!service) throw new Error("落地服务不存在");
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权操作此服务");
     if (service.status === "removing") throw new Error("落地服务正在删除，请等待清理完成");
+    await assertLandingServiceNotMigrating(service);
     await db.updateLandingService(input.id, {
       isEnabled: input.isEnabled,
       status: service.isExternal ? (input.isEnabled ? "external" : "disabled") : input.isEnabled ? "pending" : "disabled",
@@ -399,12 +421,15 @@ export const landingRouter = router({
     });
     if (!service.isExternal) pushAgentRefresh(Number(service.hostId), input.isEnabled ? "landing-service-enable" : "landing-service-disable", { urgent: true });
     return { success: true };
-  }),
-  random: protectedProcedure.query(() => ({ password: randomSecret(), port: Math.floor(20000 + Math.random() * 30000) })),
-  remove: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+  })),
+  random: protectedProcedure.input(z.object({ method: z.enum(METHODS) }).optional()).query(({ input }) => ({
+    password: generateLandingSSPassword(input?.method), port: Math.floor(20000 + Math.random() * 30000),
+  })),
+  remove: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ input, ctx }) => withLandingServiceLock(input.id, async () => {
     const service = await db.getLandingServiceById(input.id, true) as any;
     if (!service) return { success: true };
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权删除该服务");
+    await assertLandingServiceNotMigrating(service);
     const references = await activeLandingServiceReferences(input.id);
     if (references.length > 0) {
       throw new Error(`该落地 SS 仍被 ${references.length} 条端口转发/转发组/转发链规则引用，请先删除或解除对应规则`);
@@ -417,7 +442,7 @@ export const landingRouter = router({
     await db.updateLandingService(input.id, { isEnabled: false, status: "removing", statusMessage: "等待 Agent 清理" });
     pushAgentRefresh(Number(service.hostId), "landing-service-remove", { urgent: true });
     return { success: true };
-  }),
+  })),
   forceRemove: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
     const service = await db.getLandingServiceById(input.id, true) as any;
     if (!service) return { success: true };

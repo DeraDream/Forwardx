@@ -65,9 +65,12 @@ export async function getLandingServices(userId?: number, includeSecret = false,
   const rows = userId
     ? await db.select().from(landingServices).where(includeFullChainManaged ? eq(landingServices.userId, userId) : and(eq(landingServices.userId, userId), visible)).orderBy(asc(landingServices.hostId), asc(landingServices.port))
     : await db.select().from(landingServices).where(includeFullChainManaged ? undefined : visible).orderBy(asc(landingServices.hostId), asc(landingServices.port));
-  const mapped = rows.map((row: any) => mapLandingService(row, includeSecret));
+  const migrationBySource = new Map(rows.filter((row: any) => Number(row.migrationSourceId) > 0).map((row: any) => [Number(row.migrationSourceId), {
+    hostId: Number(row.hostId), status: String(row.status), message: row.statusMessage ?? null,
+  }]));
+  const mapped = rows.filter((row: any) => !row.migrationSourceId).map((row: any) => mapLandingService(row, includeSecret));
   const summaries = await getLandingServiceTrafficSummaries(mapped.map((row: any) => row.id));
-  return mapped.map((row: any) => ({ ...row, traffic: summaries.get(row.id) || { bytesIn24h: 0, bytesOut24h: 0, connections24h: 0, bytesInTotal: 0, bytesOutTotal: 0, connectionsTotal: 0 } }));
+  return mapped.map((row: any) => ({ ...row, migration: migrationBySource.get(row.id) ?? null, traffic: summaries.get(row.id) || { bytesIn24h: 0, bytesOut24h: 0, connections24h: 0, bytesInTotal: 0, bytesOutTotal: 0, connectionsTotal: 0 } }));
 }
 
 async function getLandingServiceTrafficSummaries(ids: number[]) {
@@ -90,6 +93,13 @@ export async function getLandingServiceById(id: number, includeSecret = false) {
   if (!db) return null;
   const rows = await db.select().from(landingServices).where(eq(landingServices.id, id)).limit(1);
   return rows[0] ? mapLandingService(rows[0], includeSecret) : null;
+}
+
+export async function getLandingMigrationTarget(sourceId: number) {
+  const db = await getDb();
+  if (!db) return null;
+  const [row] = await db.select().from(landingServices).where(eq(landingServices.migrationSourceId, sourceId)).limit(1);
+  return row ? mapLandingService(row) : null;
 }
 
 export async function getLandingServicesForHost(hostId: number, includeSecret = true, includeDisabled = false) {

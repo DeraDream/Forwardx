@@ -192,6 +192,7 @@ import { TcpingDetailDialog } from "@/components/rules/TcpingDetailDialog";
 import {
   LandingCreateForm,
   LandingManagement,
+  type LandingEditService,
 } from "@/components/LandingManagement";
 import {
   countryFeatureHasCode,
@@ -3031,6 +3032,7 @@ function RulesContent() {
     });
 
   const [showDialog, setShowDialog] = useState(false);
+  const [editingLanding, setEditingLanding] = useState<LandingEditService | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingOriginalProtocol, setEditingOriginalProtocol] =
     useState<RuleProtocol | null>(null);
@@ -9616,20 +9618,19 @@ function RulesContent() {
             minItemWidthRem={8.5}
           />
         </Tabs>
-        <LandingManagement viewMode={landingViewMode} />
+        <LandingManagement viewMode={landingViewMode} onEdit={(service) => { setEditingLanding(service); setShowDialog(true); }} />
         <Dialog
           open={showDialog}
           onOpenChange={(open) => {
-            if (!open) resetForm();
-            if (!open) setCreateDialogTab("local");
+            if (!open) { resetForm(); setCreateDialogTab("local"); setEditingLanding(null); }
             setShowDialog(open);
           }}
         >
           <DialogContent className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
             <DialogHeader>
-              <DialogTitle>新建落地服务</DialogTitle>
+              <DialogTitle>{editingLanding ? "编辑落地服务" : "新建落地服务"}</DialogTitle>
             </DialogHeader>
-            <Tabs
+            {!editingLanding && <Tabs
               value={createDialogTab}
               onValueChange={(value) => {
                 if (value === "landing") {
@@ -9648,10 +9649,12 @@ function RulesContent() {
                 ariaLabel="转发规则类型"
                 minItemWidthRem={5.75}
               />
-            </Tabs>
+            </Tabs>}
             <LandingCreateForm
-              onCancel={() => setShowDialog(false)}
-              onCreated={() => setShowDialog(false)}
+              key={editingLanding?.id ?? "create"}
+              service={editingLanding ?? undefined}
+              onCancel={() => { setShowDialog(false); setEditingLanding(null); }}
+              onCreated={() => { setShowDialog(false); setEditingLanding(null); }}
             />
           </DialogContent>
         </Dialog>
