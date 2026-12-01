@@ -670,7 +670,7 @@ agentRouter.post("/api/agent/selftest-pull", async (req: Request, res: Response)
     const selfTests: any[] = [];
     for (const t of pendingTests) {
       const meta = parseSelfTestMeta((t as any).message);
-      if (!canDispatchAgentSelfTest(registeredHost.agentVersion, meta?.kind, meta && "method" in meta ? meta.method : undefined)) continue;
+      if (!canDispatchAgentSelfTest(registeredHost.agentVersion, meta?.kind, meta && "method" in meta ? meta.method : "tcp", meta?.kind === "diagnostic-hop" && meta.quick === true)) continue;
       const claimed = await db.markForwardTestRunning(t.id);
       if (!claimed) continue;
       const metaSelfTest = buildMetaAgentSelfTestPayload(t, meta);

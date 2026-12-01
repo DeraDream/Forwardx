@@ -47,8 +47,13 @@ let hostStatusPrimePromise: Promise<void> | null = null;
 
 async function runFullChainLatencySweep() {
   for (const chain of await db.listFullChains()) {
-    if (String((chain as any).status) === "running")
+    if (String((chain as any).status) !== "running") continue;
+    try {
       await startFullChainLatencyCheck(Number((chain as any).id));
+    } catch (error) {
+      // One outdated Agent must not prevent other chains from being sampled.
+      appendPanelLog("warn", `[SelfTest] full-chain=${(chain as any).id} skipped: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   return true;
 }

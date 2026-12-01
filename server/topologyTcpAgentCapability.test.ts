@@ -15,6 +15,15 @@ test("standalone Agent supports topology TCP from v1.0.9", () => {
 
 test("standalone Agents from v1.0.12 receive only TCP chain probes in addition to topology TCP", () => {
   const newer = "2.2.253-iptables-only.1.0.12";
+  const latency = "2.2.253-iptables-only.1.0.13";
+  for (const kind of [undefined, "forward-chain", "full-chain"]) {
+    for (const method of ["tcp", "ping"]) assert.equal(canDispatchAgentSelfTest(latency, kind, method), true);
+  }
+  assert.equal(canDispatchAgentSelfTest(latency, "diagnostic-hop", "ping", true), true);
+  assert.equal(canDispatchAgentSelfTest(latency, "diagnostic-hop", "ping", false), false);
+  assert.equal(canDispatchAgentSelfTest(latency, "diagnostic-hop", "tcp", true), false);
+  assert.equal(canDispatchAgentSelfTest(latency, "tunnel", "tcp"), false);
+  assert.equal(canDispatchAgentSelfTest(latency, "forward-via-tunnel", "tcp"), false);
   assert.equal(canDispatchAgentSelfTest("2.2.252-iptables-only.1.0.11", "forward-chain", "tcp"), false);
   assert.equal(canDispatchAgentSelfTest(newer, "forward-chain", "tcp"), true);
   assert.equal(canDispatchAgentSelfTest(newer, "topology-total"), true);

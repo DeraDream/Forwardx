@@ -78,16 +78,22 @@ func shouldPollSelfTests(eventStreamConnected bool) bool {
 // The standalone Agent only dials the given TCP target. It must never run
 // rule actions, diagnostic jobs, tunnel probes or runtime readiness checks.
 func allowedIptablesOnlySelfTest(t selfTest) bool {
-	if t.TestID <= 0 || t.RuleID <= 0 || t.Method != "tcp" || t.Protocol != "tcp" ||
-		strings.TrimSpace(t.TargetIP) == "" || t.TargetPort <= 0 || t.TargetPort > 65535 ||
+	if t.TestID <= 0 || t.RuleID < 0 || (t.Method != "tcp" && t.Method != "ping") || t.Protocol != t.Method ||
+		strings.TrimSpace(t.TargetIP) == "" || (t.Method == "tcp" && (t.TargetPort <= 0 || t.TargetPort > 65535)) ||
 		t.TunnelID != 0 || t.WireGuardPeerID != "" {
 		return false
 	}
 	switch t.Kind {
 	case "topology-total":
-		return t.ForwardType == "topology-total" && t.SourcePort == 0
+		return t.RuleID > 0 && t.Method == "tcp" && t.ForwardType == "topology-total" && t.SourcePort == 0
 	case "forward-chain", "forward-chain-target":
 		return t.ForwardType == "forward-chain" && t.SourcePort == t.TargetPort
+	case "full-chain":
+		return t.ForwardType == "full-chain" && t.SourcePort == 0
+	case "diagnostic-hop":
+		return t.Quick && t.Method == "ping" && t.ForwardType == "diagnostic"
+	case "":
+		return t.RuleID > 0 && (t.ForwardType == "iptables" || t.ForwardType == "nftables")
 	default:
 		return false
 	}
@@ -332,13 +338,21 @@ func handleSelfTest(cfg Config, t selfTest) {
 }
 
 func handleIptablesOnlyTCPTest(cfg Config, t selfTest) {
-	latency, reachable, _ := tcpLatencyResolved(t.TargetIP, t.TargetPort, selfTestTCPAttemptTimeout)
+	latency, reachable, resolved := 0, false, ""
+	if t.Method == "ping" {
+		latency, reachable, _ = pingLatency(t.TargetIP, selfTestPingTimeout)
+	} else {
+		latency, reachable, resolved = tcpLatencyResolved(t.TargetIP, t.TargetPort, selfTestTCPAttemptTimeout)
+	}
 	message := fmt.Sprintf("目标 %s TCP不可达或超时", net.JoinHostPort(t.TargetIP, strconv.Itoa(t.TargetPort)))
 	if reachable {
 		message = fmt.Sprintf("目标 %s TCP可达，延迟 %dms", net.JoinHostPort(t.TargetIP, strconv.Itoa(t.TargetPort)), latency)
 	}
+	if t.Method == "ping" {
+		message = fmt.Sprintf("目标 %s Ping 可达=%t，延迟 %dms", t.TargetIP, reachable, latency)
+	}
 	if err := post(cfg, "/api/agent/selftest-result", map[string]any{
-		"testId": t.TestID, "targetReachable": reachable, "latencyMs": latency, "message": message,
+		"testId": t.TestID, "targetReachable": reachable, "latencyMs": latency, "message": message, "resolvedTargetIp": resolved,
 	}, &map[string]any{}); err != nil {
 		logSelfTestReportError(t.TestID, t.TargetIP, err)
 	}

@@ -9,20 +9,11 @@ import { createHopTestBatch, registerHopTest } from "../hopTestState";
 import { linkProbeMethodForRule } from "@shared/latencyProbe";
 import { ruleLatencySeriesQueryCache as selfTestQueryCache } from "../ruleLatencyQueryCache";
 import { selectTopologyTotalTarget } from "../topologyTotalTarget";
-import { canDispatchAgentSelfTest, canRunTopologyTcpTest, LIGHTWEIGHT_CHAIN_TCP_VERSION } from "../topologyTcpAgentCapability";
+import { canRunTopologyTcpTest } from "../topologyTcpAgentCapability";
+import { requireSelfTestCapability } from "../selfTestCapability";
 
 async function requireChainSelfTestAgents(probes: readonly { fromHostId: number; method: string }[]) {
-  const hostIds = [...new Set(probes.map(probe => probe.fromHostId))];
-  const hosts = await Promise.all(hostIds.map(id => db.getHostById(id)));
-  const incompatible = hosts.flatMap((host, index) => {
-    if (!host) return [];
-    const methods = probes.filter(probe => probe.fromHostId === hostIds[index]).map(probe => probe.method);
-    if (methods.every(method => canDispatchAgentSelfTest(host.agentVersion, "forward-chain", method))) return [];
-    return [methods.some(method => method !== "tcp")
-      ? `${host.name}（轻量 Agent 不支持逐跳 Ping）`
-      : `${host.name}（逐跳 TCP 需要轻量 Agent v${LIGHTWEIGHT_CHAIN_TCP_VERSION} 及以上）`];
-  });
-  if (incompatible.length > 0) throw new Error(`无法执行转发链逐跳探测：${incompatible.join("、")}`);
+  for (const probe of probes) await requireSelfTestCapability(probe.fromHostId, "forward-chain", probe.method);
 }
 
 export const selfTestRulesRouter = router({
@@ -93,7 +84,6 @@ export const selfTestRulesRouter = router({
         if (savedTargetRule && String(savedChain?.groupMode || "") === "chain") {
           const probes = await db.getForwardGroupChainProbes(Number(savedChain.id), { includeFinalTarget: true, templateRule: savedTargetRule });
           if (probes.length === 0) throw new Error("引用的转发链没有可测试的有效链路");
-          const batchId = createHopTestBatch("saved-forward", Number(rule.id));
           const testHostIds = new Set<number>();
           const sourceGroup = (rule as any).forwardGroupId
             ? await db.getForwardGroupById(Number((rule as any).forwardGroupId)) as any
@@ -108,6 +98,7 @@ export const selfTestRulesRouter = router({
             ...sourceHostIds.map(fromHostId => ({ fromHostId, method: linkProbeMethodForRule(rule) })),
             ...probes,
           ]);
+          const batchId = createHopTestBatch("saved-forward", Number(rule.id));
           const hopCount = probes.length + sourceHostIds.length;
           const baseLatencyMode = probes.some((probe) => probe.method === "tcp")
             && ["iptables", "nftables"].includes(String(savedChain.forwardType || "").trim().toLowerCase())
@@ -222,6 +213,7 @@ export const selfTestRulesRouter = router({
         const tunnel = await db.getTunnelById((rule as any).tunnelId);
         if (!tunnel) throw new Error("隧道不存在");
         hostId = tunnel.exitHostId;
+        await requireSelfTestCapability(hostId, "forward-via-tunnel", linkProbeMethodForRule(rule));
         const targetIp = rule.targetIp;
         if (!targetIp) throw new Error("目标地址不可用，请检查规则目标地址");
         const tunnelLatencyBaseline = await db.getLatestTunnelLatency(Number(tunnel.id));
@@ -242,6 +234,7 @@ export const selfTestRulesRouter = router({
         });
         appendPanelLog("info", `[SelfTest] rule=${rule.id} tunnel=${tunnel.id} queued tunnel+target test from exitHost=${tunnel.exitHostId} to target=${targetIp}:${rule.targetPort}`);
       }
+      await requireSelfTestCapability(hostId, (rule as any).tunnelId ? "forward-via-tunnel" : undefined, linkProbeMethodForRule(rule));
       const id = await db.createForwardTest({
         ruleId: rule.id,
         hostId,

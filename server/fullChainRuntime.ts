@@ -1,5 +1,6 @@
 import * as db from "./db";
-import { pushAgentRefresh } from "./agentEvents";
+import { pushAgentRefresh, pushAgentSelfTest } from "./agentEvents";
+import { requireSelfTestCapability } from "./selfTestCapability";
 import { supportsManagedLandingSS } from "./landingHostEligibility";
 import { createHopTestBatch, recordHopTestResult, registerHopTest } from "./hopTestState";
 
@@ -360,6 +361,18 @@ export async function startFullChainLatencyCheck(chainId: number) {
   const nodes = await db.getFullChainNodes(chainId);
   const hops = nodes.slice(0, -1);
   if (!hops.length) return false;
+  // Validate every actual probe source before mutating any batch state.
+  for (const node of hops) {
+    if (String(node.nodeType || "host") === "forward-chain" && Number(node.generatedRuleId) > 0) {
+      const templateRule = await db.getForwardRuleById(Number(node.generatedRuleId));
+      const probes = await db.getForwardGroupChainProbes(Number(node.forwardGroupId), { includeFinalTarget: true, templateRule });
+      if (probes.length) {
+        for (const probe of probes) await requireSelfTestCapability(Number(probe.fromHostId), "full-chain", probe.method);
+        continue;
+      }
+    }
+    await requireSelfTestCapability((await nodeEntry(node)).hostId, "full-chain", "tcp");
+  }
   const batchId = createHopTestBatch("full-chain", chainId);
   await db.updateFullChain(chainId, { latencyBatchId: batchId, latestLatencyMs: null });
   const unavailable: any[] = [];
@@ -399,6 +412,7 @@ export async function startFullChainLatencyCheck(chainId: number) {
           registerHopTest(detailBatchId, probeKey);
           await db.createForwardTest({ ruleId: 0, hostId: Number(probe.fromHostId), userId: Number(chain.userId), status: "pending", listenOk: false, targetReachable: false, forwardOk: false, message: JSON.stringify(probeMeta) } as any);
           pushAgentRefresh(Number(probe.fromHostId), "full-chain-latency-detail", { urgent: true });
+          pushAgentSelfTest(Number(probe.fromHostId), detailBatchId);
         }
         continue;
       }
@@ -409,6 +423,7 @@ export async function startFullChainLatencyCheck(chainId: number) {
     }
     await db.createForwardTest({ ruleId: 0, hostId: sourceEntry.hostId, userId: Number(chain.userId), status: "pending", listenOk: false, targetReachable: false, forwardOk: false, message: JSON.stringify(meta) } as any);
     pushAgentRefresh(sourceEntry.hostId, "full-chain-latency", { urgent: true });
+    pushAgentSelfTest(sourceEntry.hostId, batchId);
   }
   for (const meta of unavailable)
     await applyFullChainLatencyTestResult(meta, false, null, "下一跳没有可用入口 IP");

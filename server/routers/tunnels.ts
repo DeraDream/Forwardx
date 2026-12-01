@@ -3,7 +3,9 @@ import { z } from "zod";
 import crypto from "crypto";
 import * as db from "../db";
 import { appendPanelLog } from "../_core/panelLogger";
-import { pushAgentRefresh } from "../agentEvents";
+import { pushAgentRefresh, pushAgentSelfTest } from "../agentEvents";
+import { requireSelfTestCapability } from "../selfTestCapability";
+
 import { pushTunnelEndpointRefresh, requireHostAccess } from "./helpers";
 import { requireTunnelProtocolEnabled } from "../forwardProtocolSettings";
 import * as hopRepo from "../repositories/tunnelRepository";
@@ -52,6 +54,11 @@ import {
   type LinkAvailabilitySummaryIndex,
 } from "../linkAvailabilitySummary";
 import { assertPortNotSystemReserved } from "../systemReservedPorts";
+
+function notifyTunnelSelfTest(hostId: number, reason: string, options: { urgent: boolean }) {
+  pushAgentRefresh(hostId, reason, options);
+  pushAgentSelfTest(hostId, reason);
+}
 
 const tunnelNetworkTypeSchema = z.enum(["public", "private"]);
 const tunnelModeSchema = z.enum(["forwardx", "tls", "wss", "tcp", "mtls", "mwss", "mtcp", "nginx_stream"]);
@@ -1664,7 +1671,6 @@ export const tunnelsRouter = router({
         if (!tunnel) throw new Error("Tunnel not found");
         if (ctx.user.role !== "admin" && tunnel.userId !== ctx.user.id) throw new Error("No permission to test this tunnel");
         await requireTunnelProtocolEnabled(tunnel);
-        clearTunnelHopBatch(Number(tunnel.id));
         const entry = await db.getHostById(tunnel.entryHostId);
         const exit = await db.getHostById(tunnel.exitHostId);
         if (!entry) throw new Error("Entry Agent not found");
@@ -1679,6 +1685,10 @@ export const tunnelsRouter = router({
           .map((node: any) => Number(node.hostId))
           .filter((hostId: number) => Number.isFinite(hostId) && hostId > 0);
         const entryTestHostIds = await getTunnelEntryTestHostIds(tunnel);
+        for (const hostId of new Set([...entryTestHostIds, ...tunnelHopHostIds, ...tunnelExtraExitHostIds, Number(tunnel.exitHostId)])) {
+          await requireSelfTestCapability(hostId, "tunnel");
+        }
+        clearTunnelHopBatch(Number(tunnel.id));
         const hasEntryGroupTest = entryTestHostIds.length > 1;
         const runtimeRefreshMode = planManualTunnelTestRefresh({
           isRunning: dbBool(tunnel.isRunning),
@@ -1794,7 +1804,7 @@ export const tunnelsRouter = router({
           const message = structuredLinkTestMessage({ kind: "tunnel-branched-pending", tunnelId: tunnel.id, batchId,
             message: `多出口逐跳探测中：${entries.length} 个入口、${endpoints.length} 个出口，共 ${planned.length} 段`, details: pendingDetails, totalLatencyMs: null });
           await db.updateTunnelTestResult(tunnel.id, { status: "pending", latencyMs: null, message });
-          for (const hostId of testHostIds) pushAgentRefresh(hostId, "tunnel-branched-selftest", { urgent: true });
+          for (const hostId of testHostIds) notifyTunnelSelfTest(hostId, "tunnel-branched-selftest", { urgent: true });
           return { success: false, latencyMs: null, message, pending: true };
         }
         if (!hasEntryGroupTest && Array.isArray(tunnelHops) && tunnelHops.length >= 3) {
@@ -1858,7 +1868,7 @@ export const tunnelsRouter = router({
           });
           await db.updateTunnelTestResult(tunnel.id, { status: "pending", latencyMs: null, message });
           for (const hostId of testHostIds) {
-            pushAgentRefresh(hostId, "tunnel-hop-selftest", { urgent: true });
+            notifyTunnelSelfTest(hostId, "tunnel-hop-selftest", { urgent: true });
           }
           return { success: false, latencyMs: null, message, pending: true };
         }
@@ -1974,7 +1984,7 @@ export const tunnelsRouter = router({
           });
           await db.updateTunnelTestResult(tunnel.id, { status: "pending", latencyMs: null, message });
           for (const hostId of testHostIds) {
-            pushAgentRefresh(hostId, "tunnel-entry-group-selftest", { urgent: true });
+            notifyTunnelSelfTest(hostId, "tunnel-entry-group-selftest", { urgent: true });
           }
           appendPanelLog("info", `[TunnelTest] tunnel=${tunnel.id} queued entry-group TCPing entries=${entryTestHostIds.length} segments=${queued}`);
           return { success: false, latencyMs: null, message, pending: true };
@@ -2085,7 +2095,7 @@ export const tunnelsRouter = router({
             totalLatencyMs: null,
           });
           await db.updateTunnelTestResult(tunnel.id, { status: "pending", latencyMs: null, message });
-          pushAgentRefresh(tunnel.entryHostId, "tunnel-selftest", { urgent: true });
+          notifyTunnelSelfTest(tunnel.entryHostId, "tunnel-selftest", { urgent: true });
           appendPanelLog("info", `[TunnelTest] tunnel=${tunnel.id} queued load-balance TCPing exits=${queued}`);
           return { success: false, latencyMs: null, message, pending: true };
         }
@@ -2105,7 +2115,7 @@ export const tunnelsRouter = router({
         } as any);
         const message = `TUNNEL_LINK_TEST_PENDING ${target}:${targetPort}`;
         await db.updateTunnelTestResult(tunnel.id, { status: "pending", latencyMs: null, message });
-        pushAgentRefresh(tunnel.entryHostId, "tunnel-selftest", { urgent: true });
+        notifyTunnelSelfTest(tunnel.entryHostId, "tunnel-selftest", { urgent: true });
         appendPanelLog("info", `[TunnelTest] tunnel=${tunnel.id} queued entry-agent TCPing from entryHost=${entry.id} to exit ${target}:${targetPort}`);
         return { success: false, latencyMs: null, message, pending: true };
       })),

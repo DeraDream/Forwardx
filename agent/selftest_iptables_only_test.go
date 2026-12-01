@@ -24,8 +24,18 @@ func TestStandaloneAllowsOnlySupportedTCPDials(t *testing.T) {
 		}
 		invalid := chain
 		invalid.Method, invalid.Protocol = "ping", "ping"
-		if allowedIptablesOnlySelfTest(invalid) {
-			t.Fatalf("chain Ping is not a TCP job: %+v", invalid)
+		if !allowedIptablesOnlySelfTest(invalid) {
+			t.Fatalf("chain Ping must be supported: %+v", invalid)
+		}
+	}
+	for _, job := range []selfTest{
+		{TestID: 2, Kind: "forward-chain", ForwardType: "forward-chain", Method: "ping", Protocol: "ping", TargetIP: "127.0.0.1"},
+		{TestID: 3, Kind: "full-chain", ForwardType: "full-chain", Method: "tcp", Protocol: "tcp", TargetIP: "127.0.0.1", TargetPort: 443},
+		{TestID: 4, Kind: "diagnostic-hop", ForwardType: "diagnostic", Quick: true, Method: "ping", Protocol: "ping", TargetIP: "127.0.0.1"},
+		{TestID: 5, RuleID: 7, ForwardType: "iptables", Method: "tcp", Protocol: "tcp", SourcePort: 1234, TargetIP: "127.0.0.1", TargetPort: 443},
+	} {
+		if !allowedIptablesOnlySelfTest(job) {
+			t.Fatalf("latency job rejected: %+v", job)
 		}
 	}
 	for _, mutate := range []func(*selfTest){
@@ -46,7 +56,7 @@ func TestStandaloneAllowsOnlySupportedTCPDials(t *testing.T) {
 	}
 }
 
-func TestStandaloneChainProbeDialsAndReportsOriginalTestID(t *testing.T) {
+func TestStandaloneLatencyProbeDialsAndReportsOriginalTestID(t *testing.T) {
 	const token = "local-chain-probe-test"
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -83,19 +93,26 @@ func TestStandaloneChainProbeDialsAndReportsOriginalTestID(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(response)
 	}))
 	defer panel.Close()
-	for i, kind := range []string{"forward-chain", "forward-chain-target"} {
+	jobs := []selfTest{
+		{RuleID: 184, Kind: "forward-chain", ForwardType: "forward-chain", SourcePort: port},
+		{RuleID: 184, Kind: "forward-chain-target", ForwardType: "forward-chain", SourcePort: port},
+		{Kind: "forward-chain", ForwardType: "forward-chain", SourcePort: port},
+		{Kind: "full-chain", ForwardType: "full-chain"},
+		{RuleID: 184, ForwardType: "iptables", SourcePort: 12345},
+		{RuleID: 184, ForwardType: "nftables", SourcePort: 12345},
+	}
+	for i, job := range jobs {
 		testID := i + 10
-		handleSelfTest(Config{PanelURL: panel.URL, Token: token}, selfTest{
-			TestID: testID, RuleID: 184, Kind: kind, ForwardType: "forward-chain", Method: "tcp", Protocol: "tcp",
-			TargetIP: "127.0.0.1", TargetPort: port, SourcePort: port,
-		})
+		job.TestID, job.Method, job.Protocol = testID, "tcp", "tcp"
+		job.TargetIP, job.TargetPort = "127.0.0.1", port
+		handleSelfTest(Config{PanelURL: panel.URL, Token: token}, job)
 		select {
 		case got := <-reports:
 			if got.TestID != testID || !got.TargetReachable {
-				t.Fatalf("unexpected %s result: %+v", kind, got)
+				t.Fatalf("unexpected %s result: %+v", job.Kind, got)
 			}
 		default:
-			t.Fatalf("no result for %s", kind)
+			t.Fatalf("no result for %s", job.Kind)
 		}
 	}
 }

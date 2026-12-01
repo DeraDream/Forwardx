@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { requireSelfTestCapability } from "../selfTestCapability";
+import { canDispatchAgentSelfTest } from "../topologyTcpAgentCapability";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
 import { pushAgentSelfTest, requestTopologyHostTcping } from "../agentEvents";
@@ -163,12 +165,15 @@ function agentChecks(nodes: DiagnosticNode[]) {
     .filter((node) => node.hostId)
     .map((node) => {
       const versionReady = isAgentVersionAtLeast(node.agentVersion, DIAGNOSTIC_AGENT_VERSION);
-      const status: DiagnosticStatus = !node.online || !versionReady ? "fail" : "pass";
+      const supportsDiagnostics = canDispatchAgentSelfTest(node.agentVersion, "diagnostic-hop", "tcp");
+      const status: DiagnosticStatus = !node.online || !versionReady || !supportsDiagnostics ? "fail" : "pass";
       const message = !node.online
         ? "离线"
-        : !versionReady
-          ? `Agent 版本过低，需要 ${DIAGNOSTIC_AGENT_VERSION}+`
-          : "在线，可执行无侵入诊断";
+        : !supportsDiagnostics
+          ? "轻量 Agent 仅支持延迟探测，完整诊断需要标准 Agent"
+          : !versionReady
+            ? `Agent 版本过低，需要 ${DIAGNOSTIC_AGENT_VERSION}+`
+            : "在线，可执行无侵入诊断";
       return check(
         `agent-${node.hostId}`,
         `Agent · ${node.name}`,
@@ -950,6 +955,7 @@ export const diagnosticsRouter = router({
       const host = await db.getHostById(segment.fromHostId) as any;
       if (!host?.isOnline) throw new Error(`${host?.name || "源主机"} Agent 离线，无法探测此链路`);
       if (!isAgentVersionAtLeast(host?.agentVersion, DIAGNOSTIC_AGENT_VERSION)) throw new Error(`${host?.name || "源主机"} Agent 版本过低，无法探测此链路`);
+      await requireSelfTestCapability(segment.fromHostId, "diagnostic-hop", "ping", true);
       const diagnosticId = `topology-segment-${input.ruleId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       // A topology edge always represents physical RTT. Use ICMP for managed
       // hosts, external IPs and domains alike; forwarding ports are irrelevant.
@@ -981,6 +987,7 @@ export const diagnosticsRouter = router({
       const latencyMode = await diagnosticLatencyMode(input.scope, resource, segments);
       const sourceHostIds = Array.from(new Set(segments.map((segment) => Number(segment.fromHostId)).filter((id) => id > 0)));
       for (const hostId of sourceHostIds) {
+        await requireSelfTestCapability(hostId, "diagnostic-hop");
         const host = await db.getHostById(hostId) as any;
         if (!host?.isOnline) throw new Error(`${host?.name || "主机 #" + hostId} Agent 离线，无法执行实时诊断`);
         if (!isAgentVersionAtLeast(host?.agentVersion, DIAGNOSTIC_AGENT_VERSION)) {

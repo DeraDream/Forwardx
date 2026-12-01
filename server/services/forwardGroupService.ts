@@ -1,7 +1,8 @@
 import * as db from "../db";
 import { getDdnsSettings } from "../ddns";
 import { appendPanelLog } from "../_core/panelLogger";
-import { pushAgentRefresh } from "../agentEvents";
+import { pushAgentRefresh, pushAgentSelfTest } from "../agentEvents";
+import { requireSelfTestCapability } from "../selfTestCapability";
 import { createHopTestBatch, registerHopTest } from "../hopTestState";
 import { ENV } from "../env";
 import { normalizeTrafficMultiplier } from "../../shared/trafficMultiplier";
@@ -369,6 +370,7 @@ export async function runForwardGroupChainSelfTest(groupId: number) {
   const probes = await db.getForwardGroupChainProbes(groupId, { includeFinalTarget: false, method: "ping" });
   if (probes.length === 0) throw new Error("转发链没有可测试的有效链路");
 
+  for (const probe of probes) await requireSelfTestCapability(probe.fromHostId, "forward-chain", probe.method);
   const batchId = createHopTestBatch("fg", groupId);
   const testHostIds = new Set<number>();
   let queued = 0;
@@ -407,6 +409,7 @@ export async function runForwardGroupChainSelfTest(groupId: number) {
   }
   for (const hostId of testHostIds) {
     pushAgentRefresh(hostId, "forward-chain-selftest", { urgent: true });
+    pushAgentSelfTest(hostId, batchId);
   }
   return { success: false, pending: true, queued };
 }

@@ -20,6 +20,35 @@ test("forward self-test leases recover lost deliveries without extending the abs
       await schema.ensureDatabaseSchema();
       const tests = await import(url("server/repositories/forwardTestRepository.ts"));
       const metrics = await import(url("server/repositories/metricsRepository.ts"));
+      const { requireSelfTestCapability } = await import(url("server/selfTestCapability.ts"));
+      await runtime.executeRaw('INSERT INTO "hosts" ("id", "name", "ip", "agentVersion", "userId") VALUES (?, ?, ?, ?, 1), (?, ?, ?, ?, 1), (?, ?, ?, ?, 1)', [
+        101, "old-lightweight", "192.0.2.101", "2.2.253-iptables-only.1.0.12",
+        102, "latency-lightweight", "192.0.2.102", "2.2.253-iptables-only.1.0.13",
+        103, "standard", "192.0.2.103", "2.2.253",
+      ]);
+      await assert.rejects(requireSelfTestCapability(101, "forward-chain", "ping"), /old-lightweight/);
+      for (const kind of [undefined, "forward-chain", "full-chain"]) {
+        for (const method of ["tcp", "ping"]) await requireSelfTestCapability(102, kind, method);
+      }
+      await requireSelfTestCapability(102, "diagnostic-hop", "ping", true);
+      await assert.rejects(requireSelfTestCapability(102, "diagnostic-hop", "ping"), /完整诊断和隧道/);
+      await assert.rejects(requireSelfTestCapability(102, "tunnel"), /完整诊断和隧道/);
+      await assert.rejects(requireSelfTestCapability(999, "forward-chain"), /不存在/);
+      await requireSelfTestCapability(103, "diagnostic-hop", "ping");
+      await requireSelfTestCapability(103, "tunnel");
+      assert.deepEqual(await runtime.queryRaw('SELECT id FROM "forward_tests"'), [], "capability validation must not enqueue work");
+      const groupService = await import(url("server/services/forwardGroupService.ts"));
+      await runtime.executeRaw('INSERT INTO "forward_groups" ("id", "name", "groupType", "groupMode", "targetIp", "userId", "isEnabled") VALUES (90, ?, ?, ?, ?, 1, 1)', ["latency-chain", "host", "chain", "0.0.0.0"]);
+      await runtime.executeRaw('INSERT INTO "forward_group_members" ("id", "groupId", "memberType", "hostId", "priority", "isEnabled") VALUES (901, 90, ?, 101, 0, 1), (902, 90, ?, 103, 1, 1)', ["host", "host"]);
+      await assert.rejects(groupService.runForwardGroupChainSelfTest(90), /old-lightweight/);
+      assert.deepEqual(await runtime.queryRaw('SELECT id FROM "forward_tests"'), [], "unsupported resource tests must fail before enqueueing");
+      await runtime.executeRaw('UPDATE "forward_group_members" SET "hostId" = 102 WHERE "id" = 901');
+      assert.equal((await groupService.runForwardGroupChainSelfTest(90)).queued, 1);
+      const resourceTest = (await runtime.queryRaw('SELECT * FROM "forward_tests"'))[0];
+      assert.equal(Number(resourceTest.ruleId), 0);
+      assert.equal(Number(resourceTest.hostId), 102);
+      assert.equal(JSON.parse(resourceTest.message).method, "ping", "resource RTT must not become an arbitrary forwarding-port TCP sample");
+      await runtime.executeRaw('DELETE FROM "forward_tests"');
       const indexes = await runtime.queryRaw('PRAGMA index_list("forward_tests")');
       const indexColumns = await Promise.all(indexes.map(async (index) => (
         (await runtime.queryRaw('PRAGMA index_info("' + String(index.name).replaceAll('"', '""') + '")'))
