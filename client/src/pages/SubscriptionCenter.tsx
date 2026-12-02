@@ -18,8 +18,9 @@ import { TemplateImportDialog } from "@/components/subscriptions/TemplateImportD
 import { TemplateVisualEditorDialog } from "@/components/subscriptions/TemplateVisualEditorDialog";
 import { parseDocument as parseYamlDocument } from "yaml";
 import { cn } from "@/lib/utils";
+import { clashSubscriptionImportUrl, loonSubscriptionImportUrl, shadowrocketSubscriptionImportUrl, stashSubscriptionImportUrl } from "@/lib/subscriptionAppImport";
 import { toast } from "sonner";
-import { Activity, Clock3, Copy, Database, Ellipsis, FileCode2, FileText, FolderPlus, LayoutGrid, Link2, List, Loader2, MonitorSmartphone, Network, Pencil, Plus, Power, RefreshCw, Search, Server, Trash2, Upload, UsersRound } from "lucide-react";
+import { Activity, Clock3, Copy, Database, Ellipsis, ExternalLink, FileCode2, FileText, FolderPlus, LayoutGrid, Link2, List, Loader2, MonitorSmartphone, Network, Pencil, Plus, Power, RefreshCw, Search, Server, Trash2, Upload, UsersRound } from "lucide-react";
 
 type SubscriptionSection = "subscriptions" | "node-subscriptions" | "nodes" | "templates";
 type SubscriptionViewMode = "card" | "table";
@@ -587,6 +588,15 @@ export default function SubscriptionCenterPage() {
     }
   };
 
+  const openEgernWithCopiedUrl = (subscription: SubscriptionRecord) => {
+    // Egern exposes an app URL scheme, but we have no verified subscription
+    // import scheme. Copy the real URL and open the app; do not claim import.
+    void navigator.clipboard.writeText(subscriptionUrl(subscription, "egern"))
+      .then(() => toast.info("订阅地址已复制，请在 Egern 中粘贴导入"))
+      .catch(() => toast.error("复制失败，请使用上方的复制按钮"));
+    window.location.href = "egern://";
+  };
+
   const copyNodeSubscriptionUrl = async (subscription: NodeSubscriptionRecord) => {
     try {
       const url = new URL("/n/", window.location.origin);
@@ -1101,20 +1111,47 @@ export default function SubscriptionCenterPage() {
           </DialogContent>
         </Dialog>}
         <Dialog open={!!clientSubscription} onOpenChange={(open) => { if (!open) setClientSubscription(null); }}>
-          <DialogContent className="max-w-xl">
-            <DialogHeader>
-              <DialogTitle>{clientSubscription?.Name || "订阅"} · 客户端地址</DialogTitle>
-              <DialogDescription>选择客户端专用地址并复制到对应客户端中。</DialogDescription>
+          <DialogContent className="relative flex min-h-0 flex-col self-end gap-0 rounded-2xl border-border/70 p-0 sm:max-w-[500px] sm:self-center">
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-sky-500/10 via-indigo-500/10 to-violet-500/10 dark:from-sky-500/15 dark:via-indigo-500/15 dark:to-violet-500/15" />
+            <div aria-hidden="true" className="relative flex justify-center pb-0.5 pt-2.5 sm:hidden"><div className="h-1 w-9 rounded-full bg-slate-300 dark:bg-slate-700" /></div>
+            <DialogHeader className="relative flex-row items-start gap-3 space-y-0 px-4 pb-3.5 pt-3 text-left sm:px-5 sm:pt-5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 via-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25"><Link2 className="h-4 w-4" /></div>
+              <div className="min-w-0 space-y-1 pr-7">
+                <DialogTitle className="break-words text-base tracking-tight">{clientSubscription?.Name || "订阅"} · 客户端地址</DialogTitle>
+                <DialogDescription className="text-xs">选择客户端专用地址并复制到对应客户端中。</DialogDescription>
+              </div>
             </DialogHeader>
-            <div className="space-y-3 overflow-y-auto py-1">
-              {clientSubscription && (outputTypeOf(clientSubscription) === "clash" ? ["clash", "v2ray"] : [outputTypeOf(clientSubscription)]).map((client) => (
-                <div key={client} className="rounded-lg border border-border/60 bg-muted/20 p-3">
-                  <div className="mb-2 flex items-center justify-between gap-3"><span className="font-medium uppercase">{client}</span><Button size="sm" variant="outline" className="gap-2" onClick={() => void copySubscriptionUrl(clientSubscription, client)}><Copy className="h-3.5 w-3.5" />复制</Button></div>
-                  <Input readOnly value={subscriptionUrl(clientSubscription, client)} className="font-mono text-xs" onFocus={(event) => event.currentTarget.select()} />
-                </div>
-              ))}
+            <div className="relative min-h-0 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5">
+              {clientSubscription && (outputTypeOf(clientSubscription) === "clash" ? ["clash", "v2ray"] : [outputTypeOf(clientSubscription)]).map((client) => {
+                const tone = client === "clash" ? "border-sky-200 bg-gradient-to-br from-sky-50/70 via-white to-indigo-50/40 dark:border-sky-500/30 dark:from-sky-950/35 dark:via-slate-900 dark:to-indigo-950/25"
+                  : client === "egern" ? "border-violet-200 bg-gradient-to-br from-violet-50/70 via-white to-fuchsia-50/40 dark:border-violet-500/30 dark:from-violet-950/35 dark:via-slate-900 dark:to-fuchsia-950/25"
+                  : client === "loon" ? "border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-teal-50/40 dark:border-emerald-500/30 dark:from-emerald-950/35 dark:via-slate-900 dark:to-teal-950/25"
+                  : "border-amber-200 bg-gradient-to-br from-amber-50/70 via-white to-orange-50/40 dark:border-amber-500/30 dark:from-amber-950/30 dark:via-slate-900 dark:to-orange-950/25";
+                const dot = client === "clash" ? "bg-sky-500" : client === "egern" ? "bg-violet-500" : client === "loon" ? "bg-emerald-500" : "bg-amber-500";
+                const launchers = client === "clash" ? [
+                  { name: "Clash", href: clashSubscriptionImportUrl(subscriptionUrl(clientSubscription, "clash")), className: "border-sky-200 bg-sky-50/80 text-sky-800 dark:border-sky-500/35 dark:bg-sky-500/10 dark:text-sky-200" },
+                  { name: "Stash", href: stashSubscriptionImportUrl(subscriptionUrl(clientSubscription, "clash")), className: "border-indigo-200 bg-indigo-50/80 text-indigo-800 dark:border-indigo-500/35 dark:bg-indigo-500/10 dark:text-indigo-200" },
+                  { name: "小火箭", href: shadowrocketSubscriptionImportUrl(subscriptionUrl(clientSubscription, "v2ray")), className: "border-orange-200 bg-orange-50/80 text-orange-800 dark:border-orange-500/35 dark:bg-orange-500/10 dark:text-orange-200" },
+                ] : client === "loon" ? [
+                  { name: "导入 Loon", href: loonSubscriptionImportUrl(subscriptionUrl(clientSubscription, client)), className: "border-emerald-300 bg-emerald-500/10 text-emerald-800 dark:border-emerald-500/40 dark:text-emerald-200" },
+                ] : [];
+                return <div key={client} className={cn("rounded-xl border p-3.5", tone)}>
+                  <div className="mb-2.5 flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2"><span className={cn("h-2 w-2 shrink-0 rounded-full", dot)} /><span className="text-sm font-semibold uppercase">{client}</span></div>
+                    <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 rounded-lg bg-background/95 px-2.5 text-xs" onClick={() => void copySubscriptionUrl(clientSubscription, client)}><Copy className="h-3.5 w-3.5" />复制</Button>
+                  </div>
+                  <Input readOnly value={subscriptionUrl(clientSubscription, client)} className="h-9 bg-background/95 font-mono text-xs dark:bg-slate-950/85" onFocus={(event) => event.currentTarget.select()} />
+                  {(launchers.length > 0 || client === "egern") && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                    <span className="text-[11px] font-medium text-muted-foreground">{client === "egern" ? "复制后在 App 内导入" : "一键导入"}</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {launchers.map((launcher) => <Button key={launcher.name} size="sm" variant="outline" className={cn("h-8 gap-1 rounded-lg px-2.5 text-xs sm:h-7", launcher.className)} asChild><a href={launcher.href}>{launcher.name}<ExternalLink className="h-2.5 w-2.5 opacity-60" /></a></Button>)}
+                      {client === "egern" && <Button size="sm" variant="outline" className="h-8 gap-1 rounded-lg border-violet-300 bg-violet-500/10 px-2.5 text-xs text-violet-800 dark:border-violet-500/40 dark:text-violet-200" onClick={() => openEgernWithCopiedUrl(clientSubscription)}>打开 Egern<ExternalLink className="h-2.5 w-2.5 opacity-60" /></Button>}
+                    </div>
+                  </div>}
+                </div>;
+              })}
             </div>
-            <DialogFooter><Button variant="outline" onClick={() => setClientSubscription(null)}>关闭</Button></DialogFooter>
+            <DialogFooter className="relative border-t border-border/60 bg-muted/25 px-4 py-3 sm:px-5 sm:py-3.5"><Button variant="outline" className="w-full rounded-xl bg-background sm:w-auto" onClick={() => setClientSubscription(null)}>关闭</Button></DialogFooter>
           </DialogContent>
         </Dialog>
         <Dialog open={!!logSubscription} onOpenChange={(open) => { if (!open) { ++logsRequestId.current; setLogSubscription(null); } }}>
