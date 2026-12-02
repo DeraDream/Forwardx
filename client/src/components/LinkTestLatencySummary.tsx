@@ -890,7 +890,7 @@ export function LinkTestProbeView({
           </span>
           <span className="mt-0.5 block truncate font-mono text-[11px] text-slate-500">{address || region || "—"}</span>
         </span>
-        <span className="shrink-0 text-[10px] font-medium text-slate-400">{timelineRoleLabel(role)}</span>
+        <span className="link-probe-timeline-role shrink-0 text-[10px] font-medium text-slate-400">{timelineRoleLabel(role)}</span>
         {offline ? (
           <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-slate-900/55 text-[11px] font-bold tracking-wide text-white backdrop-blur-[1px]">
             <span className="rounded-md border border-white/30 bg-red-600/90 px-2.5 py-1 shadow-sm">节点离线</span>

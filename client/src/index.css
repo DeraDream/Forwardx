@@ -984,41 +984,35 @@
       max-height: calc(100dvh - max(0.75rem, var(--forwardx-safe-area-top)) - max(0.75rem, var(--forwardx-safe-area-bottom))) !important;
     }
 
-    /* Reflow the same probe nodes and status badges instead of requiring a
-       horizontally clipped multi-entry diagram on a narrow screen. */
+    /* Keep the desktop fork/merge diagram on phones. Two entrances share the
+       available width rather than turning into vertically stacked paths. */
     .link-probe-converged-graph {
+      width: 100%;
       min-width: 0 !important;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 0.5rem;
     }
 
     .link-probe-converged-graph > :first-child {
-      grid-column: 1;
-      grid-template-columns: minmax(0, 1fr) !important;
-      gap: 0.5rem;
+      min-width: 0;
     }
 
-    .link-probe-converged-graph > :nth-child(2) {
-      grid-column: 2;
-      height: auto !important;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-around;
+    .link-probe-converged-graph > :first-child > div {
+      min-width: 0;
+      padding-inline: 0.125rem;
     }
 
-    .link-probe-converged-graph > :nth-child(2) svg {
+    .link-probe-converged-graph > :first-child > div > div {
+      min-width: 0;
+      padding: 0.25rem;
+    }
+
+    .link-probe-converged-graph > :first-child button {
+      min-width: 0;
+      gap: 0.375rem;
+      padding-inline: 0.375rem;
+    }
+
+    .link-probe-converged-graph > :first-child .link-probe-timeline-role {
       display: none;
-    }
-
-    .link-probe-converged-graph > :nth-child(2) > span {
-      position: static !important;
-      transform: none !important;
-      white-space: nowrap;
-    }
-
-    .link-probe-converged-graph > :nth-child(n + 3) {
-      grid-column: 1 / -1;
     }
   }
 

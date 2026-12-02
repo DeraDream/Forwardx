@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { handoffManualTestResult, hasQuerySnapshotAfter } from "@/lib/manualTestCache";
@@ -561,6 +562,10 @@ test("multi-entry chain converges once and shows independent entry totals", () =
   const html = renderToStaticMarkup(<LinkTestProbeView parsed={parsed} isSuccess isTesting={false} />);
   assert.equal(html.match(/入口节点/g)?.length, 2);
   assert.match(html, /grid-template-columns:repeat\(2, minmax\(0, 1fr\)\)/);
+  const mobileStyles = readFileSync(new URL("../index.css", import.meta.url), "utf8");
+  assert.match(mobileStyles, /\.link-probe-converged-graph\s*\{\s*width: 100%;\s*min-width: 0 !important;/);
+  assert.doesNotMatch(mobileStyles, /\.link-probe-converged-graph > :first-child\s*\{[^}]*grid-template-columns:/);
+  assert.match(html, /link-probe-timeline-role/);
   assert.match(html, /M 250 0 C 250 52, 500 40, 500 92/);
   assert.match(html, /M 750 0 C 750 52, 500 40, 500 92/);
   assert.equal(html.match(/data-entry-branch=/g)?.length, 2);
