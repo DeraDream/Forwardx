@@ -8,10 +8,11 @@ test("Loon import encodes the entire subscription URL, including its token and c
   assert.throws(() => loonSubscriptionImportUrl("javascript:alert(1)"), /HTTP\(S\)/);
 });
 
-test("Egern imports the real profile URL and encoded display name", () => {
+test("Egern Universal Link carries the profile URL and encoded display name", () => {
   const source = "https://example.test/c/?token=secret&client=egern";
-  assert.equal(egernProfileImportUrl(source, "香港 & 新加坡"),
-    `egern:/profiles/new?name=${encodeURIComponent("香港 & 新加坡")}&url=${encodeURIComponent(source)}`);
+  const link = egernProfileImportUrl(source, "香港 & 新加坡");
+  assert.equal(link, `https://egernapp.com/profiles/new?name=${encodeURIComponent("香港 & 新加坡")}&url=${encodeURIComponent(source)}`);
+  assert.deepEqual(new URL(link).searchParams.get("url"), source);
   assert.throws(() => egernProfileImportUrl("javascript:alert(1)", "test"), /HTTP\(S\)/);
 });
 

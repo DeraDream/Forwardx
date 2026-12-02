@@ -1134,6 +1134,7 @@ export default function SubscriptionCenterPage() {
                     <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 rounded-lg bg-background/95 px-2.5 text-xs" onClick={() => void copySubscriptionUrl(clientSubscription, client)}><Copy className="h-3.5 w-3.5" />复制</Button>
                   </div>
                   <Input readOnly value={subscriptionUrl(clientSubscription, client)} className="h-9 bg-background/95 font-mono text-xs dark:bg-slate-950/85" onFocus={(event) => event.currentTarget.select()} />
+                  {client === "egern" && <p className="mt-2 text-[11px] text-muted-foreground">通过 Egern 官方链接导入；如未跳转 App，会打开官方网页。订阅地址含访问凭证。</p>}
                   {launchers.length > 0 && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
                     <span className="text-[11px] font-medium text-muted-foreground">一键导入</span>
                     <div className="flex flex-wrap items-center gap-1.5">

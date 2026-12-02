@@ -6,8 +6,10 @@ function checkedSubscriptionUrl(subscriptionUrl: string) {
 }
 
 export function egernProfileImportUrl(subscriptionUrl: string, name: string) {
-  // https://egernapp.com/docs/url-scheme — configuration profile import.
-  return `egern:/profiles/new?name=${encodeURIComponent(name)}&url=${encodeURIComponent(checkedSubscriptionUrl(subscriptionUrl))}`;
+  // Egern associates /profiles/new with its iOS Universal Link. Unlike the
+  // custom scheme, it also has an official web page with a manual-open button
+  // if a home-screen web app is not allowed to hand off directly to Egern.
+  return `https://egernapp.com/profiles/new?name=${encodeURIComponent(name)}&url=${encodeURIComponent(checkedSubscriptionUrl(subscriptionUrl))}`;
 }
 
 export function loonSubscriptionImportUrl(subscriptionUrl: string) {
