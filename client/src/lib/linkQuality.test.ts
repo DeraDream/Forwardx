@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateLinkQuality, filterLinkQualitySamples } from "./linkQuality";
+import { calculateLinkQuality, calculateProbeDetails, filterLinkQualitySamples } from "./linkQuality";
 
 test("calculateLinkQuality summarizes successful samples and percentiles", () => {
   const base = Date.parse("2026-09-30T00:00:00Z");
@@ -52,6 +52,32 @@ test("filterLinkQualitySamples keeps only requested time window", () => {
 
   assert.equal(rows.length, 1);
   assert.equal(Number(rows[0].latencyMs), 20);
+});
+
+test("probe details count attempts, including partial failures, while quality counts records", () => {
+  const rows = [
+    { recordedAt: 1_000_000_000_000, latencyMs: 136, isTimeout: false, probeCount: 3, probeSuccesses: 2 },
+    { recordedAt: 1_000_000_001_000, latencyMs: 135, isTimeout: false, probeCount: 3, probeSuccesses: 3 },
+  ];
+  const quality = calculateLinkQuality(rows);
+  const details = calculateProbeDetails(rows);
+  assert.equal(quality.total, 2);
+  assert.equal(quality.availability, 100);
+  assert.equal(details.total, 6);
+  assert.equal(details.timeout, 1);
+  assert.ok(Math.abs(details.lossRate - 100 / 6) < 1e-10);
+  assert.ok(details.score !== null && details.score < 100);
+});
+
+test("probe details handle legacy rows and empty data", () => {
+  const details = calculateProbeDetails([
+    { latencyMs: 42, isTimeout: false, probeCount: 0, probeSuccesses: 0 },
+    { latencyMs: null, isTimeout: true },
+  ]);
+  assert.equal(details.total, 2);
+  assert.equal(details.timeout, 1);
+  assert.equal(details.valid, 1);
+  assert.equal(calculateProbeDetails([]).score, null);
 });
 
 test("calculateLinkQuality reports no-data for an empty series", () => {

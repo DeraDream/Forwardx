@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle2, Clock3, Gauge, RefreshCw, TimerOff, Waves } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 import { trpc } from "@/lib/trpc";
-import { calculateLinkQuality, filterLinkQualitySamples, linkQualitySampleTime, linkQualityStatusLabel, type LinkQualitySample } from "@/lib/linkQuality";
+import { calculateLinkQuality, calculateProbeDetails, filterLinkQualitySamples, linkQualitySampleTime, linkQualityStatusLabel, type LinkQualitySample } from "@/lib/linkQuality";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
@@ -33,11 +33,11 @@ function formatAgo(value: number | null) {
   return `${Math.floor(seconds / 86400)} 天前`;
 }
 
-function CompactStat({ label, value, hint, icon: Icon }: { label: string; value: string; hint?: string; icon: typeof Activity }) {
+function CompactStat({ label, value, hint, hintClassName, icon: Icon }: { label: string; value: string; hint?: string; hintClassName?: string; icon: typeof Activity }) {
   return <div className="rounded-lg border border-border/55 bg-card/75 px-2.5 py-2 transition-colors hover:border-border">
     <div className="flex items-center justify-between gap-2 text-[11px] font-medium leading-none text-muted-foreground"><span>{label}</span><Icon className="h-3 w-3 shrink-0 text-muted-foreground/75" /></div>
     <div className="mt-1.5 truncate font-mono text-[15px] font-bold leading-tight tracking-tight text-foreground">{value}</div>
-    {hint && <div className="mt-1 truncate text-[10px] leading-none text-muted-foreground">{hint}</div>}
+    {hint && <div className={`mt-1 truncate text-[10px] leading-none ${hintClassName || "text-muted-foreground"}`}>{hint}</div>}
   </div>;
 }
 
@@ -53,6 +53,7 @@ export function LinkQualityDialog({ target, open, onOpenChange }: { target: Link
   const rawSeries = (activeQuery.data || []) as LinkQualitySample[];
   const rangedSeries = useMemo(() => filterLinkQualitySamples(rawSeries, rangeHours), [rawSeries, rangeHours]);
   const stats = useMemo(() => calculateLinkQuality(rangedSeries), [rangedSeries]);
+  const probeDetails = useMemo(() => calculateProbeDetails(rangedSeries), [rangedSeries]);
   const chartData = useMemo(() => rangedSeries.map((sample) => {
     const at = new Date(linkQualitySampleTime(sample.recordedAt));
     const timeout = sample.isTimeout === true || Number(sample.isTimeout) === 1;
@@ -94,6 +95,16 @@ export function LinkQualityDialog({ target, open, onOpenChange }: { target: Link
         </section>
 
         <section className="grid grid-cols-2 gap-2 sm:grid-cols-4"><CompactStat label="最低延迟" value={formatLatency(stats.min)} icon={Activity} /><CompactStat label="平均延迟" value={formatLatency(stats.average)} icon={Gauge} /><CompactStat label="P50" value={formatLatency(stats.p50)} icon={Clock3} /><CompactStat label="最高延迟" value={formatLatency(stats.max)} icon={AlertTriangle} /></section>
+        {target?.scope === "rule" && <section className="rounded-xl border border-border/55 bg-card/65 p-3" aria-label="探测详情">
+          <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1"><h2 className="text-[13px] font-bold">探测详情</h2><span className="text-[11px] text-muted-foreground">{windowLabel} · 按尝试次数统计；评分不受削峰影响</span></div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            <CompactStat label="尝试次数" value={String(probeDetails.total)} icon={Activity} />
+            <CompactStat label="成功次数" value={String(probeDetails.total - probeDetails.timeout)} icon={CheckCircle2} />
+            <CompactStat label="失败次数" value={String(probeDetails.timeout)} icon={TimerOff} />
+            <CompactStat label="失败率" value={probeDetails.total ? `${probeDetails.lossRate.toFixed(2)}%` : "—"} icon={AlertTriangle} />
+            <CompactStat label="探测稳定性" value={probeDetails.score == null ? "—" : `${probeDetails.score}/100`} hint={probeDetails.score == null ? "暂无数据" : probeDetails.rating.label} hintClassName={probeDetails.rating.className} icon={Gauge} />
+          </div>
+        </section>}
         <div className="rounded-lg border border-border/45 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground"><div className="flex flex-wrap items-center gap-x-4 gap-y-1"><span>统计窗口：{windowLabel}</span><span>成功：{stats.success}</span><span>超时：{stats.timeout}</span><span>最近异常：{formatDateTime(stats.lastFailureAt)}</span></div></div>
       </div>
     </DialogContent>

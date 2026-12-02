@@ -1,8 +1,22 @@
+import { getLatencyStabilityStats, type LatencyStabilityStats } from "./latencyChart";
+
 export type LinkQualitySample = {
   recordedAt?: string | Date | number | null;
   latencyMs?: number | string | null;
   isTimeout?: boolean | number | null;
+  probeCount?: number | null;
+  probeSuccesses?: number | null;
 };
+
+/** Attempt-weighted probe details; latency and rating use the original series, never the peak-cut chart. */
+export function calculateProbeDetails(samples: LinkQualitySample[]): LatencyStabilityStats {
+  return getLatencyStabilityStats(samples.map((sample) => ({
+    latency: Number(sample.latencyMs) || 0,
+    isTimeout: sample.isTimeout === true || Number(sample.isTimeout) === 1,
+    probeCount: sample.probeCount,
+    probeSuccesses: sample.probeSuccesses,
+  })));
+}
 
 export type LinkQualityStats = {
   total: number;
