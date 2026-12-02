@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clashSubscriptionImportUrl, loonSubscriptionImportUrl, shadowrocketSubscriptionImportUrl, stashSubscriptionImportUrl } from "./subscriptionAppImport";
+import { clashSubscriptionImportUrl, egernProfileImportUrl, loonSubscriptionImportUrl, shadowrocketSubscriptionImportUrl, stashSubscriptionImportUrl } from "./subscriptionAppImport";
 
 test("Loon import encodes the entire subscription URL, including its token and client type", () => {
   const source = "https://example.test/c/?token=secret&client=loon";
   assert.equal(loonSubscriptionImportUrl(source), `loon://import?sub=${encodeURIComponent(source)}`);
   assert.throws(() => loonSubscriptionImportUrl("javascript:alert(1)"), /HTTP\(S\)/);
+});
+
+test("Egern imports the real profile URL and encoded display name", () => {
+  const source = "https://example.test/c/?token=secret&client=egern";
+  assert.equal(egernProfileImportUrl(source, "香港 & 新加坡"),
+    `egern:/profiles/new?name=${encodeURIComponent("香港 & 新加坡")}&url=${encodeURIComponent(source)}`);
+  assert.throws(() => egernProfileImportUrl("javascript:alert(1)", "test"), /HTTP\(S\)/);
 });
 
 test("iOS client links preserve the selected subscription format and token", () => {

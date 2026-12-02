@@ -1,9 +1,13 @@
-// Loon documents the import URL in the legacy SublinkX client dialog as well.
-// No Egern subscription-import URL scheme is verified; do not fabricate one.
+// Build app import links only for documented client URL schemes.
 function checkedSubscriptionUrl(subscriptionUrl: string) {
   const url = new URL(subscriptionUrl);
   if (!(["http:", "https:"].includes(url.protocol))) throw new Error("订阅地址必须是 HTTP(S)");
   return url.toString();
+}
+
+export function egernProfileImportUrl(subscriptionUrl: string, name: string) {
+  // https://egernapp.com/docs/url-scheme — configuration profile import.
+  return `egern:/profiles/new?name=${encodeURIComponent(name)}&url=${encodeURIComponent(checkedSubscriptionUrl(subscriptionUrl))}`;
 }
 
 export function loonSubscriptionImportUrl(subscriptionUrl: string) {
