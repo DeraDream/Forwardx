@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { calculateLinkQuality, calculateProbeDetails, filterLinkQualitySamples } from "./linkQuality";
+import { calculateLinkQuality, calculateProbeDetails, filterLinkQualitySamples, linkQualityTooltipValues } from "./linkQuality";
 
 test("calculateLinkQuality summarizes successful samples and percentiles", () => {
   const base = Date.parse("2026-09-30T00:00:00Z");
@@ -78,6 +78,15 @@ test("probe details handle legacy rows and empty data", () => {
   assert.equal(details.timeout, 1);
   assert.equal(details.valid, 1);
   assert.equal(calculateProbeDetails([]).score, null);
+});
+
+test("peak-cut tooltip retains the raw spike and identifies displayed values", () => {
+  assert.deepEqual(linkQualityTooltipValues({ latency: 471, chartLatency: 135, timeout: false }, true), {
+    original: 471, displayed: 135, wasSmoothed: true,
+  });
+  assert.equal(linkQualityTooltipValues({ latency: 135, chartLatency: 135, timeout: false }, true).wasSmoothed, false);
+  assert.equal(linkQualityTooltipValues({ latency: 471, chartLatency: 471, timeout: false }, false).wasSmoothed, false);
+  assert.equal(linkQualityTooltipValues({ latency: null, chartLatency: 0, timeout: true }, true).wasSmoothed, false);
 });
 
 test("calculateLinkQuality reports no-data for an empty series", () => {

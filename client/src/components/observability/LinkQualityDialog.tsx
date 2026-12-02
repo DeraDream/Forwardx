@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle2, Clock3, Gauge, RefreshCw, TimerOff, Waves } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 import { trpc } from "@/lib/trpc";
-import { calculateLinkQuality, calculateProbeDetails, filterLinkQualitySamples, linkQualitySampleTime, linkQualityStatusLabel, type LinkQualitySample } from "@/lib/linkQuality";
+import { calculateLinkQuality, calculateProbeDetails, filterLinkQualitySamples, linkQualitySampleTime, linkQualityStatusLabel, linkQualityTooltipValues, type LinkQualitySample } from "@/lib/linkQuality";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
@@ -38,6 +38,20 @@ function CompactStat({ label, value, hint, hintClassName, icon: Icon }: { label:
     <div className="flex items-center justify-between gap-2 text-[11px] font-medium leading-none text-muted-foreground"><span>{label}</span><Icon className="h-3 w-3 shrink-0 text-muted-foreground/75" /></div>
     <div className="mt-1.5 truncate font-mono text-[15px] font-bold leading-tight tracking-tight text-foreground">{value}</div>
     {hint && <div className={`mt-1 truncate text-[10px] leading-none ${hintClassName || "text-muted-foreground"}`}>{hint}</div>}
+  </div>;
+}
+
+function LinkQualityTooltip({ active, payload, label, peakCut }: { active?: boolean; payload?: any[]; label?: string; peakCut: boolean }) {
+  if (!active || !payload?.length) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+  const { original, displayed, wasSmoothed } = linkQualityTooltipValues(point, peakCut);
+  return <div className="rounded-lg border border-border bg-card px-3 py-2 text-[11px] shadow-md">
+    <div className="mb-1 text-muted-foreground">{label}</div>
+    {point.timeout ? <div>延迟：超时</div> : wasSmoothed ? <>
+      <div>原始延迟：{original} ms</div>
+      <div className="text-muted-foreground">曲线显示：{displayed} ms（已削峰）</div>
+    </> : <div>延迟：{displayed} ms</div>}
   </div>;
 }
 
@@ -91,7 +105,7 @@ export function LinkQualityDialog({ target, open, onOpenChange }: { target: Link
 
         <section className="rounded-xl border border-border/55 bg-card/65 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-[13px] font-bold leading-none text-foreground">延迟趋势</h2></div><div className="flex items-center gap-2.5"><span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">{stats.total} 个样本</span><span className="border-l border-border/60 pl-2 text-[11px] font-medium text-foreground">削峰</span><Switch checked={peakCut} onCheckedChange={setPeakCut} aria-label="削峰延迟趋势" className="scale-75 origin-right" /></div></div>
-          <div className="h-[155px] w-full text-primary">{chartData.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={displayedChartData} margin={{ top: 6, right: 8, left: -12, bottom: 0 }}><defs><linearGradient id="linkQualityGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="var(--color-chart-2)" stopOpacity={peakCut ? .30 : .14} /><stop offset="95%" stopColor="var(--color-chart-2)" stopOpacity="0" /></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} /><XAxis dataKey="label" minTickGap={48} tick={{ fontSize: 9 }} interval="preserveStartEnd" /><YAxis width={44} tick={{ fontSize: 9 }} tickFormatter={(value) => `${value}ms`} /><RechartsTooltip contentStyle={{ borderRadius: 8, fontSize: 11 }} formatter={(value: any, _name: any, item: any) => [item?.payload?.timeout ? "超时" : `${Math.round(Number(value))} ms`, "延迟"]} /><Area type={peakCut ? "monotone" : "linear"} dataKey="chartLatency" stroke="var(--color-chart-2)" strokeWidth={peakCut ? 1.6 : 1.25} strokeLinecap="round" strokeLinejoin="round" fill="url(#linkQualityGradient)" fillOpacity={peakCut ? 1 : .35} connectNulls={false} dot={false} activeDot={{ r: 3.5, fill: "var(--color-chart-2)", stroke: "var(--color-background)", strokeWidth: 2 }} isAnimationActive={false} /></AreaChart></ResponsiveContainer> : <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border/60 text-sm text-muted-foreground">当前时间范围暂无历史探测数据</div>}</div>
+          <div className="h-[155px] w-full text-primary">{chartData.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={displayedChartData} margin={{ top: 6, right: 8, left: 16, bottom: 0 }}><defs><linearGradient id="linkQualityGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="var(--color-chart-2)" stopOpacity={peakCut ? .30 : .14} /><stop offset="95%" stopColor="var(--color-chart-2)" stopOpacity="0" /></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} /><XAxis dataKey="label" minTickGap={48} tick={{ fontSize: 9 }} interval="preserveStartEnd" /><YAxis width={48} tick={{ fontSize: 9 }} tickFormatter={(value) => `${value}ms`} /><RechartsTooltip content={<LinkQualityTooltip peakCut={peakCut} />} /><Area type={peakCut ? "monotone" : "linear"} dataKey="chartLatency" stroke="var(--color-chart-2)" strokeWidth={peakCut ? 1.6 : 1.25} strokeLinecap="round" strokeLinejoin="round" fill="url(#linkQualityGradient)" fillOpacity={peakCut ? 1 : .35} connectNulls={false} dot={false} activeDot={{ r: 3.5, fill: "var(--color-chart-2)", stroke: "var(--color-background)", strokeWidth: 2 }} isAnimationActive={false} /></AreaChart></ResponsiveContainer> : <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border/60 text-sm text-muted-foreground">当前时间范围暂无历史探测数据</div>}</div>
         </section>
 
         <section className="grid grid-cols-2 gap-2 sm:grid-cols-4"><CompactStat label="最低延迟" value={formatLatency(stats.min)} icon={Activity} /><CompactStat label="平均延迟" value={formatLatency(stats.average)} icon={Gauge} /><CompactStat label="P50" value={formatLatency(stats.p50)} icon={Clock3} /><CompactStat label="最高延迟" value={formatLatency(stats.max)} icon={AlertTriangle} /></section>

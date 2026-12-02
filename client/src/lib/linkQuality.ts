@@ -18,6 +18,19 @@ export function calculateProbeDetails(samples: LinkQualitySample[]): LatencyStab
   })));
 }
 
+export function linkQualityTooltipValues(
+  point: { latency: number | null; chartLatency: number; timeout: boolean },
+  peakCut: boolean,
+) {
+  const original = Math.round(Number(point.latency));
+  const displayed = Math.round(Number(point.chartLatency));
+  return {
+    original,
+    displayed,
+    wasSmoothed: peakCut && !point.timeout && Number.isFinite(original) && Number.isFinite(displayed) && original !== displayed,
+  };
+}
+
 export type LinkQualityStats = {
   total: number;
   success: number;
