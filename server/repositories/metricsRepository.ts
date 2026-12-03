@@ -3076,6 +3076,12 @@ export async function insertForwardGroupLatencyStat(stat: InsertForwardGroupLate
   await db.insert(forwardGroupLatencyStats).values(withProbeCounts(stat) as InsertForwardGroupLatencyStat);
 }
 
+// Allow up to two samples per minute over the requested window, including the 7D view.
+function latencyHistoryLimit(since: Date, requestedLimit?: number) {
+  const hours = Math.max(1, Math.ceil((Date.now() - since.getTime()) / 3_600_000));
+  return clampPositiveInt(requestedLimit, Math.min(20_160, Math.max(2880, hours * 120)), 20_160);
+}
+
 export async function getForwardGroupLatencySeries(
   groupId: number,
   opts: { since?: Date; limit?: number } = {}
@@ -3083,7 +3089,7 @@ export async function getForwardGroupLatencySeries(
   const db = await getDb();
   if (!db) return [] as Array<{ latencyMs: number | null; isTimeout: boolean; probeCount: number; probeSuccesses: number; recordedAt: Date }>;
   const since = opts.since ?? new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const limit = clampPositiveInt(opts.limit, 2880, 10_000);
+  const limit = latencyHistoryLimit(since, opts.limit);
   const q = quoteIdentifier;
   const startedAt = Date.now();
   const page = limitOffset(limit);
@@ -3114,7 +3120,7 @@ export async function getTcpingSeriesByRule(
   const db = await getDb();
   if (!db) return [] as Array<{ latencyMs: number | null; isTimeout: boolean; probeCount: number; probeSuccesses: number; recordedAt: Date }>;
   const since = opts.since ?? new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const limit = clampPositiveInt(opts.limit, 2880, 10_000); // 24h * 120 per hour max
+  const limit = latencyHistoryLimit(since, opts.limit);
   const q = quoteIdentifier;
   let seriesRuleId = ruleId;
   const chain = await getChainRuleInfo(ruleId);
@@ -3279,7 +3285,7 @@ export async function getGlobalTcpingSeries(opts: { bucketMinutes?: number; sinc
 }
 
 /** Clean expired TCPing data, keeping the most recent N hours. */
-export async function cleanOldTcpingStats(retainHours: number = 72) {
+export async function cleanOldTcpingStats(retainHours: number = 7 * 24) {
   const db = await getDb();
   if (!db) return;
   const cutoff = retentionCutoffSeconds(retainHours);
@@ -3287,7 +3293,13 @@ export async function cleanOldTcpingStats(retainHours: number = 72) {
   await deleteExpiredHistoryRows("forward_group_latency_stats", "recordedAt", cutoff);
 }
 
-export async function cleanOldTunnelLatencyStats(retainHours: number = 72) {
+export async function cleanOldFullChainLatencyStats(retainHours: number = 7 * 24) {
+  const db = await getDb();
+  if (!db) return;
+  await deleteExpiredHistoryRows("full_chain_latency_stats", "recordedAt", retentionCutoffSeconds(retainHours));
+}
+
+export async function cleanOldTunnelLatencyStats(retainHours: number = 7 * 24) {
   const db = await getDb();
   if (!db) return;
   const cutoff = retentionCutoffSeconds(retainHours);
