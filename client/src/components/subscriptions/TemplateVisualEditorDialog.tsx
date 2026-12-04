@@ -48,6 +48,7 @@ import { EgernVisualEditor } from "@/components/subscriptions/EgernVisualEditor"
 import { LoonVisualEditor } from "@/components/subscriptions/LoonVisualEditor";
 import { RuleSetVisualEditor } from "@/components/subscriptions/RuleSetVisualEditor";
 import { ModuleVisualEditor } from "@/components/subscriptions/ModuleVisualEditor";
+import { useTemplatePhone } from "./templatePhone";
 import { usePointerListSort } from "@/components/subscriptions/usePointerListSort";
 import { RenameConfirmationDialog } from "@/components/subscriptions/RenameConfirmationDialog";
 import { DeletePolicyGroupDialog } from "@/components/subscriptions/DeletePolicyGroupDialog";
@@ -455,7 +456,7 @@ function RuleVisualWorkspace({
       {count("orphan") > 0 && filter !== "direct" && filter !== "reject" && <div className="m-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">检测到 {count("orphan")} 条未归属 / 目标策略组缺失规则。它们会保留在 YAML 中，请重新定向到可用策略组。</div>}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]" onPointerMove={pointerSort.move} onPointerUp={pointerSort.end} onPointerCancel={pointerSort.end}><div className="grid grid-cols-12 gap-2 border-b border-border bg-muted/50 px-3 py-2 text-[10px] font-medium text-muted-foreground"><span className="col-span-1">#</span><span className="col-span-3">规则类型</span><span className="col-span-3">匹配载荷</span><span className="col-span-3">路由目标</span><span className="col-span-2 text-right">操作</span></div>{visible.map(renderRow)}{pointerSort.overlay}{!visible.length && <div className="grid min-h-48 place-items-center text-sm text-muted-foreground">没有匹配的规则</div>}</div>
     </section>
-    <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background"><header className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-3"><div><p className="text-sm font-semibold">实时 YAML 生成 <span className="ml-1 rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">双向同步</span></p><p className="mt-0.5 text-xs text-muted-foreground">规则分类、启用状态与目标会即时写入模板。</p></div></header><CodeSurface value={rulesYaml} language="clash" readOnly focusLine={yamlFocus?.line} focusNonce={yamlFocus?.nonce} /></section>
+    <section className="template-phone-hide flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background"><header className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-3"><div><p className="text-sm font-semibold">实时 YAML 生成 <span className="ml-1 rounded bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300">双向同步</span></p><p className="mt-0.5 text-xs text-muted-foreground">规则分类、启用状态与目标会即时写入模板。</p></div></header><CodeSurface value={rulesYaml} language="clash" readOnly focusLine={yamlFocus?.line} focusNonce={yamlFocus?.nonce} /></section>
   </div>;
 }
 
@@ -772,6 +773,7 @@ export function TemplateVisualEditorDialog({
   onClose,
   onSave,
 }: Props) {
+  const phone = useTemplatePhone();
   const [filename, setFilename] = useState(initialFilename);
   const [source, setSource] = useState(initialText);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -1156,8 +1158,13 @@ export function TemplateVisualEditorDialog({
           if (!next) requestClose();
         }}
       >
-        <DialogContent onOpenAutoFocus={(event) => event.preventDefault()} onEscapeKeyDown={event => event.preventDefault()} onPointerDownOutside={event => event.preventDefault()} className="flex h-[calc(100svh-50px)] max-h-[calc(100svh-50px)] w-[calc(100vw-1.5rem)] max-w-[1560px] flex-col gap-0 overflow-hidden border border-border bg-card p-0 text-card-foreground shadow-2xl [&>button]:hidden sm:w-[calc(100vw-3rem)] sm:p-0">
-          <DialogHeader className="relative shrink-0 border-b border-border bg-muted/30 px-6 py-4 pr-20">
+        <DialogContent onOpenAutoFocus={(event) => event.preventDefault()} onEscapeKeyDown={event => event.preventDefault()} onPointerDownOutside={event => event.preventDefault()} className="template-phone-panel flex h-[calc(100svh-50px)] max-h-[calc(100svh-50px)] w-[calc(100vw-1.5rem)] max-w-[1560px] flex-col gap-0 overflow-hidden border border-border bg-card p-0 text-card-foreground shadow-2xl [&>button]:hidden sm:w-[calc(100vw-3rem)] sm:p-0">
+          {phone ? <DialogHeader className="flex-row items-center gap-2 space-y-0 border-b p-2">
+            <Button variant="ghost" onClick={requestClose}>返回</Button>
+            <DialogTitle className="sr-only">编辑模板 {filename}</DialogTitle>
+            <Input aria-label="模板文件名" value={filename} onChange={(event) => setFilename(event.target.value)} className="min-w-0 flex-1 font-mono" />
+            <Button disabled={saving || !filename.trim()} onClick={() => void save()}>{saving ? "保存中…" : "保存"}</Button>
+          </DialogHeader> : <DialogHeader className="relative shrink-0 border-b border-border bg-muted/30 px-6 py-4 pr-20">
             <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
               <div className="grid size-10 shrink-0 place-items-center rounded-lg border border-border bg-primary/10 text-primary"><Code2 className="size-5" /></div>
               <div className="min-w-0"><DialogTitle className="flex items-center gap-2 truncate text-lg font-bold text-foreground">{filename || "编辑模板"}<span className="rounded bg-primary/10 px-2 py-0.5 font-mono text-[10px] font-medium text-primary">{templateKind === "clash" ? "Mihomo Template" : templateKind.toUpperCase()}</span></DialogTitle><DialogDescription className="mt-0.5 text-xs text-muted-foreground">编辑代理分流与规则集模板配置</DialogDescription></div>
@@ -1165,9 +1172,9 @@ export function TemplateVisualEditorDialog({
               <div className="ml-auto flex items-center gap-2"><Button disabled={saving || !filename.trim()} onClick={() => void save()} className="h-9 bg-primary px-4 text-primary-foreground shadow-sm hover:bg-primary/90"><Save className="mr-1.5 size-4" />{saving ? "保存中…" : "保存模板"}</Button></div>
             </div>
             <Button variant="ghost" size="icon" onClick={requestClose} className="absolute right-2 top-4 size-9 text-muted-foreground hover:bg-muted hover:text-foreground"><X className="size-5" /></Button>
-          </DialogHeader>
+          </DialogHeader>}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div className="flex items-center justify-between border-b border-border bg-muted/15 px-6 py-2.5"><div className="flex gap-6">{editorTabs}</div><div className="hidden items-center gap-5 font-mono text-[11px] text-muted-foreground md:flex"><span className={`inline-flex items-center gap-2 ${validation.valid ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}><i className={`size-2 rounded-full ${validation.valid ? "bg-emerald-500" : "bg-destructive"}`} />{validation.valid ? "语法校验通过" : validation.message}</span><span>UTF-8</span></div></div>
+            <div className="template-phone-tabs flex items-center justify-between border-b border-border bg-muted/15 px-6 py-2.5"><div className="flex gap-6">{editorTabs}</div><div className="hidden items-center gap-5 font-mono text-[11px] text-muted-foreground md:flex"><span className={`inline-flex items-center gap-2 ${validation.valid ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}><i className={`size-2 rounded-full ${validation.valid ? "bg-emerald-500" : "bg-destructive"}`} />{validation.valid ? "语法校验通过" : validation.message}</span><span>UTF-8</span></div></div>
             {mode === "modules" && (templateKind === "egern" || templateKind === "loon") ? (
               <div className="grid min-h-0 flex-1 overflow-hidden bg-muted/20 lg:grid-cols-[minmax(420px,1fr)_minmax(420px,.95fr)]">
                 <ModuleVisualEditor
@@ -1187,10 +1194,10 @@ export function TemplateVisualEditorDialog({
                 </section>
               </div>
             ) : mode === "code" ? (
-              <div className="grid min-h-0 flex-1 gap-4 overflow-hidden bg-muted/20 p-4 lg:grid-cols-[minmax(0,1.05fr)_minmax(420px,.95fr)]">
+              <div className="template-phone-code grid min-h-0 flex-1 gap-4 overflow-hidden bg-muted/20 p-4 lg:grid-cols-[minmax(0,1.05fr)_minmax(420px,.95fr)]">
                 <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-sm">
                   <header className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-3 text-sm font-semibold text-foreground">
-                    <span className="font-mono"><i className="mr-2 inline-block size-2 rounded-full bg-primary" />{codeFormatLabel} 全量编辑器</span><div className="flex items-center gap-2"><Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-primary hover:text-primary" onClick={formatSource}>格式化</Button><span className="font-mono text-[11px] font-normal text-muted-foreground">语法高亮 · 实时编辑</span></div>
+                    <span className="font-mono"><i className="mr-2 inline-block size-2 rounded-full bg-primary" />{codeFormatLabel} 全量编辑器</span><div className="flex items-center gap-2"><Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-primary hover:text-primary" onClick={formatSource}>格式化</Button>{phone ? <Button variant="ghost" size="sm" onClick={async () => { try { await navigator.clipboard.writeText(source); toast.success("已复制源码"); } catch { toast.error("复制失败"); } }}>复制</Button> : <span className="font-mono text-[11px] font-normal text-muted-foreground">语法高亮 · 实时编辑</span>}</div>
                   </header>
                   <CodeSurface
                     value={source}
@@ -1204,7 +1211,7 @@ export function TemplateVisualEditorDialog({
                     onSearchNext={() => setCodeSearchNonce((nonce) => nonce + 1)}
                   />
                 </section>
-                <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background">
+                {!phone && <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background">
                   <header className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-3">
                     <div>
                       <p className="text-sm font-semibold text-foreground">配置代码预览 <span className="ml-1 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary">{codeFormatLabel}</span></p>
@@ -1229,7 +1236,7 @@ export function TemplateVisualEditorDialog({
                     </Button>
                   </header>
                   <CodeSurface value={templateKind === "clash" ? (codePreview || "# 暂无代理组配置") : source} language={codeLanguage} readOnly />
-                </section>
+                </section>}
               </div>
             ) : mode === "ruleSets" && templateKind !== "unknown" ? (
               <div className="grid min-h-0 flex-1 overflow-hidden bg-muted/20 lg:grid-cols-[minmax(420px,1fr)_minmax(420px,1fr)]">
@@ -1597,7 +1604,7 @@ export function TemplateVisualEditorDialog({
                     </div>
                   )}
                 </section>
-                <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background">
+                <section className="template-phone-hide flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background">
                   <header className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-3">
                     <div>
                       <p className="text-sm font-semibold text-foreground">代理组配置预览 <span className="ml-1 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary">YAML 实时同步</span></p>
@@ -1647,7 +1654,7 @@ export function TemplateVisualEditorDialog({
               </div>
             )}
           </div>
-          <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-muted/30 px-5 py-2.5 text-xs text-muted-foreground">
+          <footer className="template-phone-hide flex shrink-0 items-center justify-between gap-2 border-t border-border bg-muted/30 px-5 py-2.5 text-xs text-muted-foreground">
             <span className="font-mono"><i className="mr-2 inline-block size-2 rounded-full bg-primary" />已同步至内存 · {templateKind === "clash" ? "Clash 内核格式无警告" : `${templateKind.toUpperCase()} 模板`}</span>
             <div className="flex gap-2">
             <Button variant="outline" className="border-border bg-transparent text-foreground hover:bg-muted hover:text-foreground" onClick={requestClose}>

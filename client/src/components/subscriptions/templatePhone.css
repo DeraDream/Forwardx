@@ -1,0 +1,27 @@
+@media (max-width: 639px) and (pointer: coarse) {
+  /* Match the layer of the shared mobile dialog's important constraints. */
+  @layer components {
+    .dialog-positioner:has(> .template-phone-panel) {
+      padding: var(--forwardx-safe-area-top) 0 var(--forwardx-safe-area-bottom) !important;
+    }
+    .dialog-positioner > .dialog-panel.template-phone-panel {
+      max-height: none !important; overflow: hidden !important;
+    }
+  }
+  .dialog-panel.template-phone-panel {
+    width: 100%; max-width: none;
+    height: calc(100dvh - var(--forwardx-safe-area-top) - var(--forwardx-safe-area-bottom));
+    border-radius: 0;
+    display: flex; flex-direction: column; gap: 0;
+  }
+  .template-phone-panel > .template-phone-body {
+    flex: 1; min-height: 0; max-height: none; align-content: start;
+    overflow-y: auto; overscroll-behavior: contain; padding: 1rem;
+  }
+  .template-phone-panel > [data-forwardx-dialog-footer] { flex-direction: row; justify-content: flex-end; gap: .5rem; padding: .75rem 1rem; }
+  .template-phone-tabs { overflow-x: auto; flex-shrink: 0; padding: 0 .5rem; }
+  .template-phone-tabs button { white-space: nowrap; min-height: 44px; }
+  .template-phone-tabs svg, .template-phone-hide { display: none; }
+  .template-rule-fields > section:last-child { order: -1; }
+  .template-phone-code { padding: 0; gap: 0; }
+}
