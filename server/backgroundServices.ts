@@ -1,4 +1,5 @@
 import { startScheduler } from "./scheduler";
+import { startRulePublicationWorker } from "./rulePublication";
 import { startTelegramBot } from "./telegramBot";
 import { isDevPanelMode } from "./devPanel";
 
@@ -13,6 +14,7 @@ export function startBackgroundServices() {
   }
   backgroundServicesStarted = true;
   startScheduler();
+  startRulePublicationWorker();
   startTelegramBot().catch((error) => {
     console.warn(`[Telegram] Failed to start bot: ${error instanceof Error ? error.message : String(error)}`);
   });

@@ -75,6 +75,34 @@ function proxyToSublink(req: Request, res: Response, targetPath: string, options
   })();
 }
 
+export class SublinkSSIdentityConflict extends Error {
+  constructor(message: string, public readonly nodeIds: number[]) { super(message); }
+}
+
+/** Server-only bridge. Do not expose the internal JWT or raw service errors. */
+export async function requestSublinkPublication<T>(endpoint: "options" | "state" | "sync" | "create-subscription", body?: unknown, ruleId?: number, bindingId?: string): Promise<T> {
+  const query = ruleId ? `?ruleId=${ruleId}${bindingId ? `&bindingId=${encodeURIComponent(bindingId)}` : ""}` : "";
+  const response = await fetch(`http://${SUBLINK_HOST}:${SUBLINK_PORT}/api/v1/nodes/publications/${endpoint}${query}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Authorization: `Bearer ${issueSublinkToken()}`, "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null) as { code?: string; nodeIds?: unknown[]; bound?: boolean; reason?: string } | null;
+    if (response.status === 409 && failure?.code === "SS_NODE_CONFLICT") {
+      const nodeIds = (Array.isArray(failure.nodeIds) ? failure.nodeIds : []).filter(id => Number.isSafeInteger(id) && Number(id) > 0).slice(0, 20).map(Number);
+      const ids = nodeIds.map(id => `#${id}`).join("、");
+      if (failure.reason === "name_limit") throw new SublinkSSIdentityConflict(`历史节点 ${ids} 的名称超过 128 字符，请在发布区域填写较短的自定义名称后再关联`, nodeIds);
+      throw new SublinkSSIdentityConflict(failure.bound ? `相同 SS/SS2022 配置已关联其他转发（节点 ${ids}），不能重复发布或抢占关联` : `相同 SS/SS2022 配置存在重复或冲突（节点 ${ids}），请先整理已有节点后重试`, nodeIds);
+    }
+    throw new Error("订阅服务操作失败，请检查所选订阅或稍后重试");
+  }
+  const payload = await response.json() as { code?: string; data: T };
+  if (payload.code !== "00000") throw new Error("订阅服务返回无效结果");
+  return payload.data;
+}
+
 // Server-only access for Telegram administration. Never forward this JWT to a Telegram chat.
 export type TelegramSubscription = {
   ID: number;

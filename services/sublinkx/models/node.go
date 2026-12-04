@@ -5,6 +5,7 @@ import (
 	"log"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type GroupNode struct {
@@ -16,11 +17,19 @@ type GroupNode struct {
 
 type Node struct {
 	gorm.Model
-	ID                    int
-	Name                  string
-	Link                  string
-	Disabled              bool
-	GroupNodes            []GroupNode `gorm:"many2many:group_node_nodes"` // 反向关联字段
+	ID               int
+	Name             string
+	Link             string
+	Disabled         bool
+	SSFingerprint    *string `gorm:"index" json:"-"`
+	Reused           bool    `gorm:"-" json:"Reused,omitempty"`
+	ForwardAdopted   bool    `json:"-"`
+	ForwardRuleID    *int
+	ForwardBindingID *string `gorm:"uniqueIndex"`
+	ForwardRuleName  string
+	ForwardRuleKind  string
+	ForwardGroupName string
+	GroupNodes       []GroupNode `gorm:"many2many:group_node_nodes"` // 反向关联字段
 }
 
 // hook Node 写入创建删除修改 等写入权限
@@ -54,7 +63,11 @@ func (gn *GroupNode) Ass(n *Node) error {
 	if result.Error != nil {
 		log.Println(result.Error)
 	}
-	result = DB.Model(n).Where("name = ?", n.Name).First(n) // 查找节点
+	if n.ID > 0 {
+		result = DB.First(n, n.ID)
+	} else {
+		result = DB.Model(n).Where("name = ?", n.Name).First(n)
+	} // Prefer the resolved ID when reusing a node.
 	// log.Println("节点ID:", n.ID, "节点昵称:", n.Name, "错误信息:", result.Error)
 	if result.Error != nil {
 		log.Println(result.Error)
@@ -115,17 +128,31 @@ func GetGroupNodeList() ([]GroupNode, error) {
 
 // 添加节点的方法
 func (n *Node) Add() error {
-	// 检查节点是否已存在
-	var existingNode Node
-	result := DB.Model(n).Where("link = ? and name =?", n.Link, n.Name).First(&existingNode) // 查询数据库中是否存在同名同链接的节点
-	if result.Error != nil && !errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return result.Error // 如果查询出错，返回错误
-	}
-	if result.RowsAffected > 0 {
-		// log.Println("节点已经存在")
-		return nil // 如果节点已经存在就跳过
-	}
-	return DB.Model(n).Create(n).Error // 使用 GORM 创建新的节点记录
+	return DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		matches, err := FindSSNodeMatches(tx, n.Link, 0)
+		if err != nil {
+			return err
+		}
+		if len(matches) > 1 {
+			return SSConflict(matches, false)
+		}
+		if len(matches) == 1 {
+			*n = matches[0]
+			n.Reused = true
+			return nil
+		}
+		var existing Node
+		err = tx.Where("link = ? AND name = ?", n.Link, n.Name).First(&existing).Error
+		if err == nil {
+			*n = existing
+			n.Reused = true
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		return tx.Create(n).Error
+	})
 }
 
 // 删除节点
@@ -162,20 +189,30 @@ func (n *Node) Del() error {
 // 更新节点
 
 func (n *Node) UpdateNode(New *Node) error {
-	// 检查节点是否已存在
-	var n1 Node
-	result := DB.Model(n).Where("id = ?", New.ID).First(&n1) // 查询数据库中是否存在同名同链接的节点
-	if result.Error != nil && !errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		log.Println(result.Error)
-		return result.Error // 如果查询出错，返回错误
-
-	}
-	if result.RowsAffected > 0 {
-		log.Println("节点已经存在", result.Error)
-		return errors.New("节点已经存在") // 如果查询出错，返回错误
-	}
-	// 更新记录
-	return DB.Model(n).Where("id = ?", n.ID).Updates(New).Error
+	return DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		var current Node
+		if err := tx.First(&current, n.ID).Error; err != nil {
+			return err
+		}
+		if current.ForwardRuleID != nil {
+			return errors.New("此节点由关联转发维护，请前往源规则编辑")
+		}
+		previous, next := SSFingerprint(current.Link), SSFingerprint(New.Link)
+		if previous == nil || next == nil || *previous != *next {
+			matches, err := FindSSNodeMatches(tx, New.Link, n.ID)
+			if err != nil {
+				return err
+			}
+			if len(matches) > 0 {
+				return SSConflict(matches, false)
+			}
+		}
+		var fingerprint interface{}
+		if value := SSFingerprint(New.Link); value != nil {
+			fingerprint = *value
+		}
+		return tx.Model(&Node{}).Where("id = ?", n.ID).Updates(map[string]interface{}{"name": New.Name, "link": New.Link, "ss_fingerprint": fingerprint}).Error
+	})
 }
 
 // 检查分组无绑定则删除

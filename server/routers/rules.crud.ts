@@ -1,4 +1,6 @@
 import { protectedProcedure, router } from "../_core/trpc";
+import { rulePublicationSchema } from "../../shared/rulePublication";
+import { getRulePublication, saveRulePublication, validatePublicationInput, refreshConfiguredRulePublication } from "../rulePublication";
 import { z } from "zod";
 import { isIP } from "node:net";
 import * as db from "../db";
@@ -1118,6 +1120,7 @@ export async function createDirectForwardRuleForActor(
 export const crudRulesRouter = router({
   create: protectedProcedure
     .input(z.object({
+      publication: rulePublicationSchema.optional(),
       hostId: z.number().optional(),
       name: z.string().min(1).max(128),
       forwardType: forwardTypeSchema.default("iptables"),
@@ -1146,7 +1149,25 @@ export const crudRulesRouter = router({
       ...proxyProtocolInputShape,
       ...transportTuningInputShape,
     }))
-    .mutation(async ({ input, ctx }) => {
+    .use(async ({ input, ctx, next }) => {
+      if (input.publication) {
+        if (ctx.user.role !== "admin") throw new Error("仅管理员可发布订阅节点");
+        await validatePublicationInput(input.publication, input);
+      }
+      const result = await next();
+      if (!result.ok || !input.publication?.enabled) return result;
+      try {
+        const publication = await saveRulePublication(Number((result.data as { id: number }).id), input.publication);
+        return { ...result, data: { ...(result.data as object), publication } } as typeof result;
+      } catch {
+        // A rule was already committed. Never return a failed create response
+        // which invites a duplicate retry of the forwarding rule.
+        return { ...result, data: { ...(result.data as object), publication: { status: "error" } } } as typeof result;
+      }
+    })
+    .mutation(async ({ input: publicationInput, ctx }) => {
+      const { publication: _publication, ...runtimeInput } = publicationInput;
+      let input = runtimeInput;
       await requireRuleTelegramNotifyReady(input.telegramErrorNotifyEnabled);
       if (input.targetLandingGroupId && (input.forwardGroupId || input.tunnelId || input.targetRuleId || input.failoverEnabled)) throw new Error("落地组主备仅支持独立直达规则");
       if (input.targetLandingServiceId && !input.targetLandingGroupId) {
@@ -1353,6 +1374,7 @@ export const crudRulesRouter = router({
     }),
   update: protectedProcedure
     .input(z.object({
+      publication: rulePublicationSchema.optional(),
       id: z.number(),
       hostId: z.number().optional(),
       name: z.string().min(1).max(128).optional(),
@@ -1382,7 +1404,25 @@ export const crudRulesRouter = router({
       ...transportTuningInputShape,
       isEnabled: z.boolean().optional(),
     }))
-    .mutation(async ({ input, ctx }) => withKeyedTaskLock(`rule:${input.id}`, async () => {
+    .use(async ({ input, ctx, next }) => {
+      if (input.publication) {
+        if (ctx.user.role !== "admin") throw new Error("仅管理员可发布订阅节点");
+        const rule = await db.getForwardRuleById(input.id);
+        await validatePublicationInput(input.publication, { ...rule, ...input });
+      }
+      const result = await next();
+      if (!result.ok) return result;
+      if (!input.publication) { await refreshConfiguredRulePublication(input.id); return result; }
+      if (!input.publication.enabled && !await getRulePublication(input.id)) return result;
+      try {
+        const publication = await saveRulePublication(input.id, input.publication);
+        return { ...result, data: { ...(result.data as object), publication } } as typeof result;
+      } catch {
+        return { ...result, data: { ...(result.data as object), publication: { status: "error" } } } as typeof result;
+      }
+    })
+    .mutation(async ({ input: publicationInput, ctx }) => withKeyedTaskLock(`rule:${publicationInput.id}`, async () => {
+      const { publication: _publication, ...input } = publicationInput;
       const heldReservations: HostPortReservation[] = [];
       // Keep the primary tunnel-exit reservation separate from source-port
       // reservations. It is released immediately after the rule row is
@@ -1764,7 +1804,7 @@ export const crudRulesRouter = router({
         if (ctx.user.role !== "admin" && (input.isEnabled === true || dbBool((rule as any).isEnabled))) {
           await requireTrafficBillingBalanceForRule(ctx.user.id, groupAccess.isTrafficBillingResource);
         }
-        if (isForwardChain && Object.keys(input).every(key => key === "id" || key === "name" || key === "copySsHostMode")) {
+        if ((isForwardChain || isPortGroup) && Object.keys(input).every(key => key === "id" || key === "name" || key === "copySsHostMode" || key === "publication")) {
           // Both the card label and the copied URI are template metadata.
           // Do not reserve ports, rewrite children or request failover sync.
           const patch = {
@@ -2416,7 +2456,11 @@ export const crudRulesRouter = router({
     })),
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
-    .mutation(async ({ input, ctx }) => deleteForwardRuleForActor(ctx.user, input.id)),
+    .mutation(async ({ input, ctx }) => {
+      const result = await deleteForwardRuleForActor(ctx.user, input.id);
+      await refreshConfiguredRulePublication(input.id);
+      return result;
+    }),
   deleteBatch: protectedProcedure
     .input(z.object({ ids: z.array(z.number().int().positive()).min(1).max(500) }))
     .mutation(async ({ input, ctx }) => {
@@ -2424,6 +2468,7 @@ export const crudRulesRouter = router({
       const results = await mapWithConcurrency(ids, 8, async (id) => {
         try {
           await deleteForwardRuleForActor(ctx.user, id, { reasonPrefix: "batch-forward-rule" });
+          await refreshConfiguredRulePublication(id);
           return { id, success: true as const };
         } catch (error) {
           return {
@@ -2444,5 +2489,9 @@ export const crudRulesRouter = router({
     }),
   toggle: protectedProcedure
     .input(z.object({ id: z.number(), isEnabled: z.boolean() }))
-    .mutation(async ({ input, ctx }) => toggleForwardRuleForActor(ctx.user, input.id, input.isEnabled))
+    .mutation(async ({ input, ctx }) => {
+      const result = await toggleForwardRuleForActor(ctx.user, input.id, input.isEnabled);
+      await refreshConfiguredRulePublication(input.id);
+      return result;
+    })
 });

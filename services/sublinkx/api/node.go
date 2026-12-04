@@ -17,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 const (
@@ -108,6 +109,8 @@ func DocodeNodeName(nd *models.Node) (models.Node, error) { // 解码节点名�
 	return *nd, nil
 }
 func NodeUpdadte(c *gin.Context) {
+	nodeMutationMutex.Lock()
+	defer nodeMutationMutex.Unlock()
 	// var node models.Node
 	NewName := strings.TrimSpace(c.PostForm("name"))
 	Newlink := strings.TrimSpace(c.PostForm("link"))
@@ -124,6 +127,9 @@ func NodeUpdadte(c *gin.Context) {
 		Newlink = replacement.Link
 	}
 	id := c.PostForm("id")
+	if nodeID, err := strconv.Atoi(id); err == nil && rejectManagedNodeMutation(c, nodeID) {
+		return
+	}
 	subscriptionIDs, updateSubscriptions, err := nodeSubscriptionIDs(c)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"msg": err.Error()})
@@ -168,18 +174,17 @@ func NodeUpdadte(c *gin.Context) {
 		}
 
 	}
-	err = OldNode.UpdateGroup(gns) // 更新分组
-	if err != nil {
-		c.JSON(400, gin.H{
-			"msg": fmt.Sprintf("更新失败: %s", err.Error()),
-		})
-		return
-	}
 	err = OldNode.UpdateNode(NewNode)
 	if err != nil {
-		c.JSON(400, gin.H{
-			"msg": fmt.Sprintf("更新失败: %s", err.Error()),
-		})
+		if respondSSConflict(c, err) {
+			return
+		}
+		c.JSON(400, gin.H{"msg": fmt.Sprintf("更新失败: %s", err.Error())})
+		return
+	}
+	err = OldNode.UpdateGroup(gns)
+	if err != nil {
+		c.JSON(400, gin.H{"msg": fmt.Sprintf("更新失败: %s", err.Error())})
 		return
 	}
 	if updateSubscriptions {
@@ -271,6 +276,8 @@ func NodeExport(c *gin.Context) {
 // NodeImport restores nodes from a NodeExport JSON file. Invalid files are rejected
 // before data is written, and existing name/link pairs are left untouched.
 func NodeImport(c *gin.Context) {
+	nodeMutationMutex.Lock()
+	defer nodeMutationMutex.Unlock()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxNodeImportSize)
 	file, err := c.FormFile("file")
 	if err != nil {
@@ -327,10 +334,21 @@ func NodeImport(c *gin.Context) {
 
 	created := 0
 	skipped := 0
-	err = models.DB.Transaction(func(tx *gorm.DB) error {
+	err = models.DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		for _, item := range payload.Nodes {
+			matches, err := models.FindSSNodeMatches(tx, item.Link, 0)
+			if err != nil {
+				return err
+			}
+			if len(matches) > 1 {
+				return models.SSConflict(matches, false)
+			}
+			if len(matches) == 1 {
+				skipped++
+				continue
+			}
 			var existing models.Node
-			err := tx.Where("link = ? AND name = ?", item.Link, item.Name).First(&existing).Error
+			err = tx.Where("link = ? AND name = ?", item.Link, item.Name).First(&existing).Error
 			if err == nil {
 				skipped++
 				continue
@@ -363,6 +381,9 @@ func NodeImport(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		if respondSSConflict(c, err) {
+			return
+		}
 		log.Printf("node import failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"msg": "节点导入失败"})
 		return
@@ -518,6 +539,8 @@ func nodeSubscriptionIDs(c *gin.Context) ([]int, bool, error) {
 
 // 添加节点
 func NodeAdd(c *gin.Context) {
+	nodeMutationMutex.Lock()
+	defer nodeMutationMutex.Unlock()
 	var n models.Node
 	link := strings.TrimSpace(c.PostForm("link"))
 	name := strings.TrimSpace(c.PostForm("name"))
@@ -568,6 +591,9 @@ func NodeAdd(c *gin.Context) {
 	// 添加节点
 	err = n.Add()
 	if err != nil {
+		if respondSSConflict(c, err) {
+			return
+		}
 		log.Println("添加节点失败:", err)
 		c.JSON(400, gin.H{
 			"msg": err.Error(),
@@ -604,6 +630,16 @@ func NodeAdd(c *gin.Context) {
 	}
 	//关联分组结束
 	if updateSubscriptions {
+		if n.Reused {
+			var existing []models.Subcription
+			if err := models.DB.Joins("JOIN subcription_nodes ON subcription_nodes.subcription_id = subcriptions.id").Where("subcription_nodes.node_id = ?", n.ID).Find(&existing).Error; err != nil {
+				c.JSON(503, gin.H{"msg": "读取现有订阅关联失败"})
+				return
+			}
+			for _, sub := range existing {
+				subscriptionIDs = append(subscriptionIDs, sub.ID)
+			}
+		}
 		if err := models.SetNodeSubscriptions(n.ID, subscriptionIDs); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"msg": "关联订阅失败: " + err.Error()})
 			return
@@ -614,12 +650,14 @@ func NodeAdd(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"code": "00000",
 		"data": n,
-		"msg":  "添加成功",
+		"msg":  map[bool]string{true: "已存在相同配置，已复用原节点并保留已有订阅", false: "添加成功"}[n.Reused],
 	})
 }
 
 // 删除节点
 func NodeDel(c *gin.Context) {
+	nodeMutationMutex.Lock()
+	defer nodeMutationMutex.Unlock()
 	var n models.Node
 	id := c.Query("id")
 	if id == "" {
@@ -629,6 +667,9 @@ func NodeDel(c *gin.Context) {
 		return
 	}
 	x, _ := strconv.Atoi(id)
+	if rejectManagedNodeMutation(c, x) {
+		return
+	}
 	n.ID = x
 	err := n.Del()
 	if err != nil {
@@ -645,9 +686,14 @@ func NodeDel(c *gin.Context) {
 }
 
 func NodeSetDisabled(c *gin.Context) {
+	nodeMutationMutex.Lock()
+	defer nodeMutationMutex.Unlock()
 	id, err := strconv.Atoi(c.PostForm("id"))
 	if err != nil || id <= 0 {
 		c.JSON(400, gin.H{"msg": "id 不能为空"})
+		return
+	}
+	if rejectManagedNodeMutation(c, id) {
 		return
 	}
 	disabled := c.PostForm("disabled") == "true"

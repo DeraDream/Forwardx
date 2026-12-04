@@ -53,6 +53,8 @@ func InitSqlite() {
 	)
 	if err != nil {
 		log.Println("数据表迁移失败")
+	} else if err := BackfillSSNodeFingerprints(); err != nil {
+		log.Println("SS 节点去重索引回填未完成，将在使用时重试")
 	}
 	// 初始化用户数据
 	err = db.First(&User{}).Error

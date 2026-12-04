@@ -17,6 +17,7 @@ import { fullChainsRouter } from "./routers/fullChains";
 import { plansRouter } from "./routers/plans";
 import { pluginsRouter } from "./routers/plugins";
 import { rulesRouter } from "./routers/rules";
+import { rulePublicationsRouter } from "./routers/rulePublications";
 import { setupRouter } from "./routers/setup";
 import { telegramRouter } from "./routers/telegram";
 import { trafficBillingRouter } from "./routers/trafficBilling";
@@ -42,6 +43,7 @@ export const appRouter = router({
   landing: landingRouter,
   fullChains: fullChainsRouter,
   rules: rulesRouter,
+  rulePublications: rulePublicationsRouter,
   forwardGroups: forwardGroupsRouter,
   tunnels: tunnelsRouter,
   topologyAnnotations: topologyAnnotationsRouter,

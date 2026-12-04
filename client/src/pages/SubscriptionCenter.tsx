@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
+import { Link, useLocation, useSearch } from "wouter";
+import { topologyRuleHref } from "@/pages/topologyRuleLink";
+import { NodeSourceLink, type NodeForwardSource } from "@/components/subscriptions/NodeSourceLink";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +16,7 @@ import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SubscriptionWizard } from "@/components/subscriptions/SubscriptionWizard";
 import { NodeSubscriptionDialog } from "@/components/subscriptions/NodeSubscriptionDialog";
 import { NodeAddDialog } from "@/components/subscriptions/NodeAddDialog";
+import { splitNodeLinks } from "@/components/subscriptions/nodeNameSuggestion";
 import { IpLibraryDialog } from "@/components/subscriptions/IpLibraryDialog";
 import { TemplateImportDialog } from "@/components/subscriptions/TemplateImportDialog";
 import { TemplateVisualEditorDialog } from "@/components/subscriptions/TemplateVisualEditorDialog";
@@ -41,7 +45,7 @@ type SubscriptionRecord = {
   Nodes?: Array<{ ID: number; Name: string; Disabled?: boolean }>;
   SubLogs?: SubscriptionLog[];
 };
-type NodeRecord = { ID: number; Name: string; Link: string; Disabled?: boolean; CreatedAt?: string; GroupNodes?: Array<{ ID: number; Name: string }> };
+type NodeRecord = NodeForwardSource & { Reused?: boolean; ID: number; Name: string; Link: string; Disabled?: boolean; CreatedAt?: string; GroupNodes?: Array<{ ID: number; Name: string }> };
 type NodeSubscriptionRecord = Omit<SubscriptionRecord, "Config">;
 type TemplateRecord = { File: string; Text: string; CreateDate?: string };
 type TemplateApiRecord = TemplateRecord & { file?: string; text?: string; create_date?: string };
@@ -69,6 +73,8 @@ const sectionDescriptions: Record<SubscriptionSection, string> = {
 
 function getStoredSection(): SubscriptionSection {
   if (typeof window === "undefined") return "subscriptions";
+  const requested = new URLSearchParams(window.location.search).get("tab");
+  if (sections.some(section => section.value === requested)) return requested as SubscriptionSection;
   try {
     const value = window.localStorage.getItem(SUBSCRIPTION_SECTION_STORAGE_KEY);
     return sections.some((section) => section.value === value) ? value as SubscriptionSection : "subscriptions";
@@ -287,6 +293,10 @@ function templatePolicyGroups(text: string, outputType: string) {
 }
 
 export default function SubscriptionCenterPage() {
+  const search = useSearch();
+  const [, navigate] = useLocation();
+  const focusRaw = new URLSearchParams(search).get("focusNode") || "";
+  const focusNodeId = /^[1-9]\d*$/.test(focusRaw) && Number.isSafeInteger(Number(focusRaw)) ? Number(focusRaw) : 0;
   const [activeSection, setActiveSection] = useState<SubscriptionSection>(getStoredSection);
   const [viewMode, setViewMode] = useState<SubscriptionViewMode>(getStoredViewMode);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
@@ -488,10 +498,21 @@ export default function SubscriptionCenterPage() {
       const protocol = nodeProtocol(node.Link);
       const matchesProtocol = nodeProtocolFilter === "all" || protocol === nodeProtocolFilter;
       const matchesGroup = nodeGroupFilter === "all" || node.GroupNodes?.some((group) => group.Name === nodeGroupFilter);
-      const matchesSearch = !keyword || `${node.Name} ${node.Link} ${(node.GroupNodes || []).map((group) => group.Name).join(" ")}`.toLowerCase().includes(keyword);
+      const matchesSearch = !keyword || `${node.Name} #${node.ID} ${node.Link} ${node.ForwardRuleName || ""} ${node.ForwardGroupName || ""} ${(node.GroupNodes || []).map((group) => group.Name).join(" ")}`.toLowerCase().includes(keyword);
       return matchesProtocol && matchesGroup && matchesSearch;
     });
   }, [nodeGroupFilter, nodeProtocolFilter, nodeSearchQuery, nodes]);
+  useEffect(() => {
+    const params = new URLSearchParams(search);
+    const tab = params.get("tab");
+    if (focusNodeId) { setActiveSection("nodes"); setNodeSearchQuery(""); setNodeProtocolFilter("all"); setNodeGroupFilter("all"); }
+    else if (sections.some(section => section.value === tab)) setActiveSection(tab as SubscriptionSection);
+  }, [search, focusNodeId]);
+  useEffect(() => {
+    if (!focusNodeId || activeSection !== "nodes") return;
+    const frame = requestAnimationFrame(() => document.getElementById(`subscription-node-${focusNodeId}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
+    return () => cancelAnimationFrame(frame);
+  }, [focusNodeId, activeSection, nodes, viewMode]);
   const nodeProtocolCounts = useMemo(() => nodes.reduce((result, node) => {
     const protocol = nodeProtocol(node.Link);
     result[protocol] = (result[protocol] || 0) + 1;
@@ -717,6 +738,7 @@ export default function SubscriptionCenterPage() {
   };
 
   const openNodeEditor = async (node: NodeRecord) => {
+    if (node.ForwardRuleID) { navigate(topologyRuleHref(node.ForwardRuleID)); return; }
     if (!await openEditor("node")) return;
     setEditingNode(node); setEditorName(node.Name); setEditorLink(node.Link);
     setEditorGroups((node.GroupNodes || []).map((group) => group.Name));
@@ -752,9 +774,10 @@ export default function SubscriptionCenterPage() {
   const saveEditor = async () => {
     if (!editorMode) return;
     setIsSavingEditor(true);
+    let successMessage = "";
     try {
       if (editorMode === "node") {
-        const links = editorLink.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
+        const links = splitNodeLinks(editorLink);
         if (!links.length) throw new Error("请填写至少一个节点链接");
         if (links.length > 1 && editorName.trim()) throw new Error("批量添加时请留空节点名称，以链接注释作为名称");
         if (replaceIpEnabled && !replaceIpId) throw new Error("请选择节点库入口 IP");
@@ -762,7 +785,11 @@ export default function SubscriptionCenterPage() {
           if (links.length !== 1 || !editorName.trim()) throw new Error("编辑节点时请填写名称和一个节点链接");
           const body = new FormData(); body.set("id", String(editingNode.ID)); body.set("name", editorName.trim()); body.set("link", links[0]); body.set("group", editorGroups.join(",")); if (replaceIpEnabled) body.set("replace_ip_id", replaceIpId); await sublinkRequest("/api/v1/nodes/update", { method: "POST", body });
         } else {
-          for (const link of links) { const body = new FormData(); body.set("name", links.length === 1 ? editorName.trim() : ""); body.set("link", link); body.set("group", editorGroups.length ? editorGroups.join(",") : editorNewGroup.trim()); body.set("subscription_ids", editorSubscriptionIds.join(",")); if (replaceIpEnabled) body.set("replace_ip_id", replaceIpId); await sublinkRequest("/api/v1/nodes/add", { method: "POST", body }); }
+          // Suggestions are placeholders only. Leave an untouched name empty
+          // so the existing API validates the URI and extracts its own remark.
+          let reused = 0;
+          for (const link of links) { const body = new FormData(); body.set("name", links.length === 1 ? editorName.trim() : ""); body.set("link", link); body.set("group", editorGroups.length ? editorGroups.join(",") : editorNewGroup.trim()); body.set("subscription_ids", editorSubscriptionIds.join(",")); if (replaceIpEnabled) body.set("replace_ip_id", replaceIpId); const saved = await sublinkRequest<NodeRecord>("/api/v1/nodes/add", { method: "POST", body }); if (saved?.Reused) reused++; }
+          if (reused) successMessage = links.length === 1 ? "已复用已有节点，未重复新增；原名称和订阅关系已保留" : `新增 ${links.length - reused} 个节点，复用 ${reused} 个已有节点（未重复创建）`;
         }
       } else if (editorMode === "subscription" || editorMode === "node-subscription") {
         if (!editorName.trim() || !editorNodeIds.length) throw new Error("请填写名称并至少选择一个节点");
@@ -777,7 +804,7 @@ export default function SubscriptionCenterPage() {
         if (editorMode === "template-edit") { body.set("oldname", templateOriginalFilename); await sublinkRequest("/api/v1/template/update", { method: "POST", body }); }
         else await sublinkRequest("/api/v1/template/add", { method: "POST", body });
       }
-      toast.success(editorMode === "template-import" ? "模板已导入" : "保存成功");
+      toast.success(successMessage || (editorMode === "template-import" ? "模板已导入" : "保存成功"));
       setEditorMode(null); await loadSubscriptions();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "保存失败");
@@ -1047,18 +1074,20 @@ export default function SubscriptionCenterPage() {
                       <Button size="sm" variant="ghost" className="h-8 gap-1.5 text-primary" onClick={() => setCreateGroupOpen(true)}><FolderPlus className="size-3.5" />分组管理</Button>
                     </div>
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <div className="relative min-w-0 sm:w-60"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={nodeSearchQuery} onChange={(event) => setNodeSearchQuery(event.target.value)} placeholder="搜索别名 / IP / 端口…" className="h-8 pl-8 text-xs" /></div>
+                      <div className="relative min-w-0 sm:w-60"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={nodeSearchQuery} onChange={(event) => setNodeSearchQuery(event.target.value)} placeholder="搜索名称 / #ID / IP / 端口…" className="h-8 pl-8 text-xs" /></div>
                       <div className="flex rounded-md bg-muted/70 p-0.5" aria-label="按协议筛选">{(["all", "ss", "vless", "trojan"] as const).map((protocol) => <Button key={protocol} variant="ghost" size="sm" className={cn("h-7 px-2.5 text-[11px]", nodeProtocolFilter === protocol && "bg-background shadow-sm text-primary")} onClick={() => setNodeProtocolFilter(protocol)}>{protocol === "all" ? "全部协议" : nodeProtocolLabel(protocol)}{protocol !== "all" && nodeProtocolCounts[protocol] ? <span className="ml-1 font-mono text-[10px] text-muted-foreground">{nodeProtocolCounts[protocol]}</span> : null}</Button>)}</div>
                     </div>
                   </div>
+                  {focusNodeId > 0 && sectionStatus.nodes === "loaded" && !nodes.some(node => node.ID === focusNodeId) && <p className="mb-3 rounded-lg border border-amber-400/40 p-3 text-xs text-muted-foreground">关联节点不存在或已停止发布。<Link href="/subscription-center?tab=nodes" className="ml-2 text-primary">取消定位</Link></p>}
                   {viewMode === "card" ? <div className="grid grid-cols-[repeat(auto-fill,minmax(248px,1fr))] gap-4">{visibleNodes.map((node, index) => {
                     const protocol = nodeProtocol(node.Link); const endpoint = nodeEndpoint(node.Link);
-                    return <article key={node.ID} className={cn("flex min-h-72 flex-col overflow-hidden rounded-xl border bg-card/75 p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md", node.Disabled ? "border-border/50 opacity-70" : "border-border/70")}>
-                      <div className="flex items-start justify-between gap-2"><div className="min-w-0"><h2 className="truncate font-semibold tracking-tight">{node.Name}</h2><div className="mt-2 flex flex-wrap items-center gap-1.5"><Badge variant="outline" className={cn("rounded-md px-2 py-0 font-mono text-[10px] tracking-wide", nodeProtocolClass(protocol))}>{nodeProtocolLabel(protocol)}</Badge>{node.GroupNodes?.map((group) => <Badge key={group.ID} variant="secondary" className="rounded-md px-2 py-0 text-[10px] font-normal">● {group.Name}</Badge>)}</div></div><div className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"><span className="font-mono">#{String(index + 1).padStart(2, "0")}</span><Badge variant="outline" className={cn("gap-1 rounded-full px-2 py-0", node.Disabled ? "border-destructive/25 bg-destructive/10 text-destructive" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300")}><span className="size-1.5 rounded-full bg-current" />{node.Disabled ? "已停用" : "可用"}</Badge></div></div>
+                    return <article key={node.ID} id={`subscription-node-${node.ID}`} className={cn(focusNodeId === node.ID && "ring-2 ring-primary", "flex min-h-72 flex-col overflow-hidden rounded-xl border bg-card/75 p-4 shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md", node.Disabled ? "border-border/50 opacity-70" : "border-border/70")}>
+                      <div className="flex items-start justify-between gap-2"><div className="min-w-0"><h2 className="truncate font-semibold tracking-tight">{node.Name}</h2><div className="mt-2 flex flex-wrap items-center gap-1.5"><Badge variant="outline" className={cn("rounded-md px-2 py-0 font-mono text-[10px] tracking-wide", nodeProtocolClass(protocol))}>{nodeProtocolLabel(protocol)}</Badge>{node.GroupNodes?.map((group) => <Badge key={group.ID} variant="secondary" className="rounded-md px-2 py-0 text-[10px] font-normal">● {group.Name}</Badge>)}</div></div><div className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"><span className="font-mono" title={`节点 ID: ${node.ID}`}>#{String(node.ID).padStart(2, "0")}</span><Badge variant="outline" className={cn("gap-1 rounded-full px-2 py-0", node.Disabled ? "border-destructive/25 bg-destructive/10 text-destructive" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300")}><span className="size-1.5 rounded-full bg-current" />{node.Disabled ? "已停用" : "可用"}</Badge></div></div>
+                      <div className="mt-3"><NodeSourceLink node={node} /></div>
                       <div className="mt-4 rounded-lg border border-border/60 bg-muted/35 p-3 font-mono text-[11px]"><p className="text-[10px] text-muted-foreground">连接端点</p><div className="mt-1 flex items-baseline justify-between gap-2"><span className="truncate font-medium">{endpoint.host}</span><span className="shrink-0 text-muted-foreground">:{endpoint.port}</span></div><div className="mt-3 border-t border-border/55 pt-2"><p className="truncate text-muted-foreground">{node.Link}</p></div></div>
-                      <div className="mt-auto flex items-center justify-between border-t border-border/55 pt-3 text-xs text-muted-foreground"><span>{formatDate(node.CreatedAt)}</span><div className="flex items-center gap-0.5"><Button variant="ghost" size="icon" className="size-7" title="编辑节点" onClick={() => openNodeEditor(node)}><Pencil className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7" title="复制节点链接" onClick={() => void navigator.clipboard.writeText(node.Link).then(() => toast.success("节点链接已复制"))}><Copy className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7" title={node.Disabled ? "启用节点" : "停用节点"} onClick={() => void toggleNode(node)}><Power className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7 text-destructive hover:text-destructive" title="删除节点" onClick={() => void deleteResource("nodes", node.Name, node.ID)}><Trash2 className="size-3.5" /></Button></div></div>
+                      <div className="mt-auto flex items-center justify-between border-t border-border/55 pt-3 text-xs text-muted-foreground"><span>{formatDate(node.CreatedAt)}</span><div className="flex items-center gap-0.5"><Button variant="ghost" size="icon" className="size-7" title={node.ForwardRuleID ? "前往关联转发编辑" : "编辑节点"} onClick={() => openNodeEditor(node)}><Pencil className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7" title="复制节点链接" onClick={() => void navigator.clipboard.writeText(node.Link).then(() => toast.success("节点链接已复制"))}><Copy className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7" disabled={!!node.ForwardRuleID} title={node.ForwardRuleID ? "请在关联转发中修改启停状态" : node.Disabled ? "启用节点" : "停用节点"} onClick={() => void toggleNode(node)}><Power className="size-3.5" /></Button><Button variant="ghost" size="icon" className="size-7 text-destructive hover:text-destructive" disabled={!!node.ForwardRuleID} title={node.ForwardRuleID ? "请在关联转发中停止发布" : "删除节点"} onClick={() => void deleteResource("nodes", node.Name, node.ID)}><Trash2 className="size-3.5" /></Button></div></div>
                     </article>;
-                  })}{!visibleNodes.length && <p className="col-span-full rounded-xl border border-dashed border-border py-16 text-center text-sm text-muted-foreground">未找到匹配的节点</p>}</div> : <div className="overflow-x-auto rounded-xl border border-border/60 bg-card/70 shadow-sm"><Table><TableHeader><TableRow className="hover:bg-transparent"><TableHead className="w-14 text-center">#</TableHead><TableHead>节点名称</TableHead><TableHead>协议</TableHead><TableHead>节点链接（Token / URI）</TableHead><TableHead>连接端点</TableHead><TableHead>所属分组</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{visibleNodes.map((node, index) => { const protocol = nodeProtocol(node.Link); const endpoint = nodeEndpoint(node.Link); return <TableRow key={node.ID} className={cn("group", node.Disabled && "opacity-60")}><TableCell className="text-center font-mono text-xs text-muted-foreground">{String(index + 1).padStart(2, "0")}</TableCell><TableCell className="min-w-44"><div className="font-medium">{node.Name}</div><div className="mt-1 text-[11px] text-muted-foreground">创建于 {formatDate(node.CreatedAt)}</div></TableCell><TableCell><Badge variant="outline" className={cn("rounded-md px-2 py-0 font-mono text-[10px] tracking-wide", nodeProtocolClass(protocol))}>{nodeProtocolLabel(protocol)}</Badge></TableCell><TableCell className="max-w-64"><div className="flex items-center gap-1"><code className="block truncate text-xs text-muted-foreground">{node.Link}</code><Button variant="ghost" size="icon" className="size-7 shrink-0 opacity-60 group-hover:opacity-100" title="复制节点链接" onClick={() => void navigator.clipboard.writeText(node.Link).then(() => toast.success("节点链接已复制"))}><Copy className="size-3.5" /></Button></div></TableCell><TableCell className="font-mono text-xs"><span>{endpoint.host}</span><span className="mx-1.5 text-muted-foreground">:</span><span className="text-primary">{endpoint.port}</span></TableCell><TableCell><div className="flex max-w-40 flex-wrap gap-1">{node.GroupNodes?.map((group) => <Badge key={group.ID} variant="secondary" className="rounded-md text-[10px] font-normal">{group.Name}</Badge>) || <span className="text-muted-foreground">--</span>}</div></TableCell><TableCell><Badge variant="outline" className={cn("gap-1 rounded-full", node.Disabled ? "border-destructive/25 bg-destructive/10 text-destructive" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300")}><span className="size-1.5 rounded-full bg-current" />{node.Disabled ? "已停用" : "可用"}</Badge></TableCell><TableCell><div className="flex justify-end gap-0.5">{protocol === "ss" && <Button variant="ghost" size="icon" className="size-8" title="复制 SS 链接" aria-label={`复制 ${node.Name} 的 SS 链接`} onClick={() => void navigator.clipboard.writeText(node.Link).then(() => toast.success("SS 链接已复制")).catch(() => toast.error("复制失败，请检查剪贴板权限"))}><Copy className="size-4" /></Button>}<Button variant="ghost" size="icon" className="size-8" title="编辑节点" onClick={() => openNodeEditor(node)}><Pencil className="size-4" /></Button><Button variant="ghost" size="icon" className="size-8" title={node.Disabled ? "启用节点" : "停用节点"} onClick={() => void toggleNode(node)}><Power className="size-4" /></Button><Button variant="ghost" size="icon" className="size-8 text-destructive hover:text-destructive" title="删除节点" onClick={() => void deleteResource("nodes", node.Name, node.ID)}><Trash2 className="size-4" /></Button></div></TableCell></TableRow>; })}</TableBody></Table>{!visibleNodes.length && <p className="py-16 text-center text-sm text-muted-foreground">未找到匹配的节点</p>}</div>}
+                  })}{!visibleNodes.length && <p className="col-span-full rounded-xl border border-dashed border-border py-16 text-center text-sm text-muted-foreground">未找到匹配的节点</p>}</div> : <div className="overflow-x-auto rounded-xl border border-border/60 bg-card/70 shadow-sm"><Table><TableHeader><TableRow className="hover:bg-transparent"><TableHead className="w-14 text-center">#</TableHead><TableHead>节点名称</TableHead><TableHead>来源 / 关联转发</TableHead><TableHead>协议</TableHead><TableHead>节点链接（Token / URI）</TableHead><TableHead>连接端点</TableHead><TableHead>所属分组</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{visibleNodes.map((node, index) => { const protocol = nodeProtocol(node.Link); const endpoint = nodeEndpoint(node.Link); return <TableRow key={node.ID} id={`subscription-node-${node.ID}`} className={cn("group", node.Disabled && "opacity-60", focusNodeId === node.ID && "bg-primary/10 ring-1 ring-inset ring-primary")}><TableCell className="text-center font-mono text-xs text-muted-foreground">{String(node.ID).padStart(2, "0")}</TableCell><TableCell className="min-w-44"><div className="font-medium">{node.Name}</div><div className="mt-1 text-[11px] text-muted-foreground">创建于 {formatDate(node.CreatedAt)}</div></TableCell><TableCell className="max-w-64"><NodeSourceLink node={node} /></TableCell><TableCell><Badge variant="outline" className={cn("rounded-md px-2 py-0 font-mono text-[10px] tracking-wide", nodeProtocolClass(protocol))}>{nodeProtocolLabel(protocol)}</Badge></TableCell><TableCell className="max-w-64"><div className="flex items-center gap-1"><code className="block truncate text-xs text-muted-foreground">{node.Link}</code><Button variant="ghost" size="icon" className="size-7 shrink-0 opacity-60 group-hover:opacity-100" title="复制节点链接" onClick={() => void navigator.clipboard.writeText(node.Link).then(() => toast.success("节点链接已复制"))}><Copy className="size-3.5" /></Button></div></TableCell><TableCell className="font-mono text-xs"><span>{endpoint.host}</span><span className="mx-1.5 text-muted-foreground">:</span><span className="text-primary">{endpoint.port}</span></TableCell><TableCell><div className="flex max-w-40 flex-wrap gap-1">{node.GroupNodes?.map((group) => <Badge key={group.ID} variant="secondary" className="rounded-md text-[10px] font-normal">{group.Name}</Badge>) || <span className="text-muted-foreground">--</span>}</div></TableCell><TableCell><Badge variant="outline" className={cn("gap-1 rounded-full", node.Disabled ? "border-destructive/25 bg-destructive/10 text-destructive" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300")}><span className="size-1.5 rounded-full bg-current" />{node.Disabled ? "已停用" : "可用"}</Badge></TableCell><TableCell><div className="flex justify-end gap-0.5">{protocol === "ss" && <Button variant="ghost" size="icon" className="size-8" title="复制 SS 链接" aria-label={`复制 ${node.Name} 的 SS 链接`} onClick={() => void navigator.clipboard.writeText(node.Link).then(() => toast.success("SS 链接已复制")).catch(() => toast.error("复制失败，请检查剪贴板权限"))}><Copy className="size-4" /></Button>}<Button variant="ghost" size="icon" className="size-8" title={node.ForwardRuleID ? "前往关联转发编辑" : "编辑节点"} onClick={() => openNodeEditor(node)}><Pencil className="size-4" /></Button><Button variant="ghost" size="icon" className="size-8" disabled={!!node.ForwardRuleID} title={node.ForwardRuleID ? "请在关联转发中修改启停状态" : node.Disabled ? "启用节点" : "停用节点"} onClick={() => void toggleNode(node)}><Power className="size-4" /></Button><Button variant="ghost" size="icon" className="size-8 text-destructive hover:text-destructive" disabled={!!node.ForwardRuleID} title={node.ForwardRuleID ? "请在关联转发中停止发布" : "删除节点"} onClick={() => void deleteResource("nodes", node.Name, node.ID)}><Trash2 className="size-4" /></Button></div></TableCell></TableRow>; })}</TableBody></Table>{!visibleNodes.length && <p className="py-16 text-center text-sm text-muted-foreground">未找到匹配的节点</p>}</div>}
                 </div>
               ) : (
                 viewMode === "card" ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{templates.map((template) => <article key={template.File} className="flex min-h-52 flex-col rounded-xl border border-border/55 bg-background/45 p-4 shadow-sm transition-colors hover:border-primary/35 hover:bg-background/65"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate font-semibold">{template.File}</h2><p className="mt-1 text-xs text-muted-foreground">{templateFormat(template)} 模板</p></div><FileCode2 className="h-5 w-5 shrink-0 text-primary" /></div><pre className="mt-5 line-clamp-3 overflow-hidden rounded-lg bg-muted/35 p-3 font-mono text-xs leading-5 text-muted-foreground">{template.Text}</pre><div className="mt-auto flex items-center justify-between gap-2 pt-5 text-xs text-muted-foreground"><span>{formatDate(template.CreateDate)}</span><div className="flex gap-1"><Button variant="ghost" size="sm" onClick={() => openEditor("template-edit", template)}>编辑</Button><Button variant="outline" size="sm" onClick={() => setTemplatePreview(template)}>查看</Button></div></div></article>)}{!templates.length && <p className="col-span-full py-16 text-center text-sm text-muted-foreground">暂无订阅模板</p>}</div> : <div className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>模板文件</TableHead><TableHead>类型</TableHead><TableHead>更新时间</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{templates.map((template) => <TableRow key={template.File}><TableCell className="font-medium">{template.File}</TableCell><TableCell>{templateFormat(template)}</TableCell><TableCell className="text-xs text-muted-foreground">{formatDate(template.CreateDate)}</TableCell><TableCell className="text-right"><Button variant="ghost" size="sm" onClick={() => openEditor("template-edit", template)}>编辑</Button><Button variant="ghost" size="sm" onClick={() => setTemplatePreview(template)}>查看</Button></TableCell></TableRow>)}</TableBody></Table>{!templates.length && <p className="py-16 text-center text-sm text-muted-foreground">暂无订阅模板</p>}</div>

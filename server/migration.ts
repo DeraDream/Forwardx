@@ -1,4 +1,5 @@
 import { Request, Response, Router } from "express";
+import { remapRulePublicationSetting } from "../shared/rulePublication";
 import nodeCrypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -1637,6 +1638,11 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
         "lastPanelBackupImportResult",
       ]);
       if (skippedKeys.has(key)) return null;
+      if (key.startsWith("rulePublication:v1:")) {
+        const mapped = remapRulePublicationSetting(key, source.value == null ? null : String(source.value), id => mapId(maps, "forward_rules", id));
+        if (!mapped) return null;
+        return { row: { ...mapped, updatedAt: source.updatedAt || nowDate() }, existingWhere: { key: mapped.key } };
+      }
       if (key.startsWith("topologyAnnotations:")) {
         const mapped = remapTopologyAnnotationSetting(key, source.value == null ? null : String(source.value), (id) => mapId(maps, "users", id), (id) => mapId(maps, "hosts", id));
         if (!mapped) return null;

@@ -85,6 +85,8 @@ import DataSectionLoading from "@/components/DataSectionLoading";
 import { trpc } from "@/lib/trpc";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { buildFinalLandingSsUri } from "@/lib/ruleCopySs";
+import { RuleSubscriptionPublisher } from "@/components/RuleSubscriptionPublisher";
+import { emptyRulePublication, rulePublicationSchema, type RulePublicationInput } from "@shared/rulePublication";
 import { pollingInterval } from "@/lib/polling";
 import { ruleCategoryBadgeCacheKey, ruleCategoryBadgeQuery } from "@/lib/ruleCategoryBadges";
 import { handoffManualTestResult } from "@/lib/manualTestCache";
@@ -3045,6 +3047,22 @@ function RulesContent() {
   >(null);
   const [showCopyDialog, setShowCopyDialog] = useState(false);
   const [form, setForm] = useState<RuleFormData>(defaultForm);
+  const [publication, setPublication] = useState<RulePublicationInput>(emptyRulePublication);
+  const [publicationExpanded, setPublicationExpanded] = useState(false);
+  const publicationLoadedId = useRef<number | null>(null);
+  const initialPublication = useRef<RulePublicationInput>(emptyRulePublication());
+  const publicationQuery = trpc.rulePublications.get.useQuery({ ruleId: editingId || 1 }, {
+    enabled: user?.role === "admin" && showDialog && !!editingId,
+    refetchOnWindowFocus: false, retry: false, staleTime: 0,
+  });
+  const publicationLoading = !!editingId && !publicationQuery.isError && (publicationQuery.isFetching || publicationLoadedId.current !== editingId);
+  useEffect(() => {
+    if (!showDialog || !editingId || publicationQuery.isFetching || publicationQuery.data === undefined || publicationLoadedId.current === editingId) return;
+    const value = publicationQuery.data ? { enabled: publicationQuery.data.enabled, nameOverride: publicationQuery.data.nameOverride, subscriptionKeys: publicationQuery.data.subscriptionKeys } : emptyRulePublication();
+    initialPublication.current = value;
+    publicationLoadedId.current = editingId;
+    setPublication(value);
+  }, [showDialog, editingId, publicationQuery.data, publicationQuery.isFetching]);
   const initialEditForm = useRef<RuleFormData | null>(null);
   const initialEditRuleEnabled = useRef(false);
   const filterResourceStorageKey = ruleFilterStorageKey(
@@ -3379,9 +3397,12 @@ function RulesContent() {
       const msg = data.sourcePort
         ? `规则创建成功，源端口: ${data.sourcePort}`
         : "规则创建成功";
-      toast.success(msg);
+      void utils.rulePublications.get.invalidate();
+      if ((data as any).publication?.status === "error") toast.warning((data as any).publication.error || "规则已创建，但订阅发布未完成。请编辑该规则查看并重试，不要重复创建规则。");
+      else if ((data as any).publication?.adopted) toast.success("规则已创建，并关联已有 SS 节点，未重复新增；原订阅关系已保留。");
+      else toast.success(msg);
     },
-    onError: (err) => toast.error(err.message || "创建失败"),
+    onError: (err) => { setPublicationExpanded(true); toast.error(err.message || "创建失败"); },
   });
 
   const updateMutation = trpc.rules.update.useMutation({
@@ -3397,9 +3418,12 @@ function RulesContent() {
       utils.rules.listSummary.invalidate();
       setShowDialog(false);
       resetForm();
-      toast.success("规则更新成功");
+      void utils.rulePublications.get.invalidate();
+      if ((_data as any).publication?.status === "error") toast.warning((_data as any).publication.error || "规则已保存，但订阅同步未完成，系统将自动重试。");
+      else if ((_data as any).publication?.adopted) toast.success("已关联已有 SS 节点，未重复新增；原订阅关系已保留。");
+      else toast.success("规则更新成功");
     },
-    onError: (err) => toast.error(err.message || "更新失败"),
+    onError: (err) => { setPublicationExpanded(true); toast.error(err.message || "更新失败"); },
   });
 
   const deleteMutation = trpc.rules.delete.useMutation({
@@ -3637,6 +3661,10 @@ function RulesContent() {
   };
 
   const resetForm = () => {
+    setPublication(emptyRulePublication());
+    setPublicationExpanded(false);
+    publicationLoadedId.current = null;
+    initialPublication.current = emptyRulePublication();
     setForm({ ...defaultForm, failoverTargetsText: "" });
     setEditingId(null);
     initialEditRuleEnabled.current = false;
@@ -3848,6 +3876,10 @@ function RulesContent() {
     initialEditForm.current = editForm;
     initialEditRuleEnabled.current = rule.isEnabled !== false;
     setForm(editForm);
+    setPublication(emptyRulePublication());
+    setPublicationExpanded(false);
+    publicationLoadedId.current = null;
+    initialPublication.current = emptyRulePublication();
     setEditingId(rule.id);
     setEditingOriginalProtocol(normalizeRuleProtocol(rule.protocol));
     setLegacyLocalRuleEditId(isLegacyLocalRule ? Number(rule.id) : null);
@@ -5074,7 +5106,7 @@ function RulesContent() {
     if (
       !(await confirmDialog({
         title: "删除转发规则",
-        description: `确认删除选中的 ${copySelectedRules.length} 条转发规则？`,
+        description: `确认删除选中的 ${copySelectedRules.length} 条转发规则？如有自动发布的节点，其节点及订阅关联也将清理，订阅本身和其他节点不受影响。`,
         confirmText: "删除",
         tone: "destructive",
       }))
@@ -5153,19 +5185,31 @@ function RulesContent() {
   };
 
   const handleSubmit = async () => {
+    const publicationPayload = user?.role === "admin" && (!editingId || !publicationQuery.isError) && !publicationLoading ? publication : undefined;
+    const publicationChanged = publicationPayload && JSON.stringify(publicationPayload) !== JSON.stringify(initialPublication.current);
+    if (publicationPayload && !rulePublicationSchema.safeParse(publicationPayload).success) {
+      setPublicationExpanded(true);
+      toast.error("开启发布时请至少选择一个订阅，并检查节点名称");
+      requestAnimationFrame(() => document.getElementById("rule-subscription-publisher")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+      return;
+    }
+    if (publicationPayload && initialPublication.current.enabled && !publicationPayload.enabled) {
+      if (!await confirmDialog({ title: "停止发布订阅节点？", description: "保存后将移除由此转发生成的节点及其订阅关联，转发规则继续运行。已下载到客户端的配置不会被远程撤回。", confirmText: "停止发布并保存" })) return;
+    }
     const submitForwardType = effectiveRouteForwardType;
     const ruleName = form.name.trim() || suggestedRuleName;
     const original = initialEditForm.current;
-    if (editingId && original && form.routeMode === "chain" && ruleName &&
+    if (editingId && original && (form.routeMode === "chain" || form.routeMode === "local") && ruleName &&
       (Object.keys(original) as (keyof RuleFormData)[]).every(key => key === "name" || key === "copySsHostMode" || original[key] === form[key])) {
       // Only send the fields actually edited. In particular, a green port
       // check is not a request to enable/reapply a running listener.
-      if (ruleName === original.name && form.copySsHostMode === original.copySsHostMode) {
+      if (ruleName === original.name && form.copySsHostMode === original.copySsHostMode && !publicationChanged) {
         setShowDialog(false);
         resetForm();
         return;
       }
       updateMutation.mutate({ id: editingId,
+        publication: publicationPayload,
         ...(ruleName !== original.name ? { name: ruleName } : {}),
         ...(form.copySsHostMode !== original.copySsHostMode ? { copySsHostMode: form.copySsHostMode } : {}),
       });
@@ -5333,6 +5377,7 @@ function RulesContent() {
     if (editingId) {
       updateMutation.mutate({
         id: editingId,
+        publication: publicationPayload,
         hostId: isForwardGroupRouteMode ? undefined : form.hostId!,
         name: ruleName,
         forwardType: submitForwardType,
@@ -5354,6 +5399,7 @@ function RulesContent() {
       });
     } else {
       createMutation.mutate({
+        publication: publicationPayload,
         hostId: isForwardGroupRouteMode ? undefined : form.hostId!,
         name: ruleName,
         forwardType: submitForwardType,
@@ -11313,6 +11359,15 @@ function RulesContent() {
                     )}
                   </div>
                 )}
+                {user?.role === "admin" && (form.routeMode === "local" || form.routeMode === "chain" || publication.enabled) && <RuleSubscriptionPublisher
+                  value={publication} onChange={setPublication} expanded={publicationExpanded} onExpandedChange={setPublicationExpanded}
+                  ruleName={form.name.trim() || suggestedRuleName}
+                  source={{ ruleId: editingId || undefined, hostId: form.hostId, forwardGroupId: form.routeMode === "local" || form.routeMode === "chain" ? form.forwardGroupId : null, tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null, targetRuleId: form.targetRuleId, targetLandingServiceId: form.targetLandingServiceId, sourcePort: form.sourcePort }}
+                  loading={publicationLoading} loadError={!!editingId && publicationQuery.isError}
+                  nodeId={editingId ? publicationQuery.data?.nodeId : undefined} status={editingId ? publicationQuery.data?.status : undefined}
+                  error={editingId ? publicationQuery.data?.error : undefined} conflictNodeIds={editingId ? publicationQuery.data?.conflictNodeIds : undefined}
+                  onRetryLoad={() => void publicationQuery.refetch()}
+                />}
               </div>
               <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
                 <Button variant="outline" onClick={() => setShowDialog(false)}>
@@ -11322,6 +11377,7 @@ function RulesContent() {
                   onClick={handleSubmit}
                   disabled={
                     isPending ||
+                    (user?.role === "admin" && publicationLoading) ||
                     !(form.name.trim() || suggestedRuleName) ||
                     (!isForwardGroupRouteMode && !form.hostId) ||
                     !form.targetIp ||
@@ -12583,7 +12639,7 @@ function RulesContent() {
           <DialogHeader>
             <DialogTitle>删除转发规则</DialogTitle>
             <DialogDescription>
-              确认删除 "{deleteRule?.name}"？
+              确认删除 "{deleteRule?.name}"？如已发布订阅节点，对应节点及其订阅关联也将清理，订阅本身和其他节点不受影响。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
