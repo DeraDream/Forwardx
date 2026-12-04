@@ -86,6 +86,8 @@ import { trpc } from "@/lib/trpc";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { buildFinalLandingSsUri } from "@/lib/ruleCopySs";
 import { RuleSubscriptionPublisher } from "@/components/RuleSubscriptionPublisher";
+import { usePublicationAdoptionConfirmation } from "@/components/PublicationAdoptionConfirmation";
+import { usePendingPublicationAdoption } from "@/hooks/usePendingPublicationAdoption";
 import { emptyRulePublication, rulePublicationSchema, type RulePublicationInput } from "@shared/rulePublication";
 import { pollingInterval } from "@/lib/polling";
 import { ruleCategoryBadgeCacheKey, ruleCategoryBadgeQuery } from "@/lib/ruleCategoryBadges";
@@ -2943,6 +2945,8 @@ function normalizeFailoverTargetsForSubmit(text: string) {
 
 function RulesContent() {
   const confirmDialog = useConfirmDialog();
+  const confirmAdoption = usePublicationAdoptionConfirmation();
+  const pendingAdoption = usePendingPublicationAdoption();
   const { user } = useAuth();
   const [, setLocation] = useLocation();
   const search = useSearch();
@@ -3049,6 +3053,10 @@ function RulesContent() {
   const [form, setForm] = useState<RuleFormData>(defaultForm);
   const [publication, setPublication] = useState<RulePublicationInput>(emptyRulePublication);
   const [publicationExpanded, setPublicationExpanded] = useState(false);
+  const [checkingPublication,setCheckingPublication]=useState(false);
+  const publicationSubmitRef=useRef(false);
+  const publicationSessionRef=useRef(0);
+  useEffect(()=>()=>{publicationSessionRef.current++;},[]);
   const publicationLoadedId = useRef<number | null>(null);
   const initialPublication = useRef<RulePublicationInput>(emptyRulePublication());
   const publicationQuery = trpc.rulePublications.get.useQuery({ ruleId: editingId || 1 }, {
@@ -3382,7 +3390,7 @@ function RulesContent() {
     (!secondaryQueriesReady || walletLoading || trafficBillingLoading);
 
   const createMutation = trpc.rules.create.useMutation({
-    onSuccess: (data, variables) => {
+    onSuccess: async (data, variables) => {
       if (variables.isEnabled !== false) {
         invalidateRuleProbeStatuses([Number(data.id)]);
         expectFreshLatency(Number(data.id));
@@ -3398,6 +3406,7 @@ function RulesContent() {
         ? `规则创建成功，源端口: ${data.sourcePort}`
         : "规则创建成功";
       void utils.rulePublications.get.invalidate();
+      if ((data as any).publication?.awaitingAdoption) { await pendingAdoption.resolve(Number(data.id)); return; }
       if ((data as any).publication?.status === "error") toast.warning((data as any).publication.error || "规则已创建，但订阅发布未完成。请编辑该规则查看并重试，不要重复创建规则。");
       else if ((data as any).publication?.adopted) toast.success("规则已创建，并关联已有 SS 节点，未重复新增；原订阅关系已保留。");
       else toast.success(msg);
@@ -3406,7 +3415,7 @@ function RulesContent() {
   });
 
   const updateMutation = trpc.rules.update.useMutation({
-    onSuccess: (_data, variables) => {
+    onSuccess: async (_data, variables) => {
       if (!("metadataOnly" in _data && _data.metadataOnly)) invalidateRuleProbeStatuses([Number(variables.id)]);
       if (variables.isEnabled !== false && "reset" in _data && (_data.reset || ("hotUpdated" in _data && _data.hotUpdated))) {
         expectFreshLatency(Number(variables.id));
@@ -3419,6 +3428,7 @@ function RulesContent() {
       setShowDialog(false);
       resetForm();
       void utils.rulePublications.get.invalidate();
+      if ((_data as any).publication?.awaitingAdoption) { await pendingAdoption.resolve(Number(variables.id)); return; }
       if ((_data as any).publication?.status === "error") toast.warning((_data as any).publication.error || "规则已保存，但订阅同步未完成，系统将自动重试。");
       else if ((_data as any).publication?.adopted) toast.success("已关联已有 SS 节点，未重复新增；原订阅关系已保留。");
       else toast.success("规则更新成功");
@@ -3661,6 +3671,7 @@ function RulesContent() {
   };
 
   const resetForm = () => {
+    publicationSessionRef.current++;
     setPublication(emptyRulePublication());
     setPublicationExpanded(false);
     publicationLoadedId.current = null;
@@ -5185,8 +5196,13 @@ function RulesContent() {
   };
 
   const handleSubmit = async () => {
-    const publicationPayload = user?.role === "admin" && (!editingId || !publicationQuery.isError) && !publicationLoading ? publication : undefined;
-    const publicationChanged = publicationPayload && JSON.stringify(publicationPayload) !== JSON.stringify(initialPublication.current);
+    if (publicationSubmitRef.current||createMutation.isPending||updateMutation.isPending) return;
+    publicationSubmitRef.current=true;setCheckingPublication(true);
+    const session=publicationSessionRef.current;
+    const isCurrent=()=>session===publicationSessionRef.current;
+    try {
+    const ruleName = form.name.trim() || suggestedRuleName;
+    let publicationPayload:RulePublicationInput|undefined = user?.role === "admin" && (!editingId || !publicationQuery.isError) && !publicationLoading ? {...publication,adoptionToken:undefined} : undefined;
     if (publicationPayload && !rulePublicationSchema.safeParse(publicationPayload).success) {
       setPublicationExpanded(true);
       toast.error("开启发布时请至少选择一个订阅，并检查节点名称");
@@ -5196,8 +5212,22 @@ function RulesContent() {
     if (publicationPayload && initialPublication.current.enabled && !publicationPayload.enabled) {
       if (!await confirmDialog({ title: "停止发布订阅节点？", description: "保存后将移除由此转发生成的节点及其订阅关联，转发规则继续运行。已下载到客户端的配置不会被远程撤回。", confirmText: "停止发布并保存" })) return;
     }
+    if (!isCurrent()) return;
+    if (publicationPayload?.enabled) {
+      const candidate=await utils.rulePublications.checkAdoption.fetch({
+        ruleId:editingId||undefined,name:ruleName,nameOverride:publicationPayload.nameOverride,subscriptionKeys:publicationPayload.subscriptionKeys,
+        hostId:isForwardGroupRouteMode?undefined:form.hostId,forwardGroupId:isForwardGroupRouteMode?form.forwardGroupId:null,
+        tunnelId:form.routeMode==="tunnel"?form.tunnelId:null,targetRuleId:form.targetRuleId,targetLandingServiceId:form.targetLandingServiceId,sourcePort:form.sourcePort,
+      },{staleTime:0});
+      if (!isCurrent()) return;
+      if (candidate) {
+        if (!await confirmAdoption(candidate,ruleName,publicationPayload.nameOverride)) {toast.info("已取消本次保存，旧节点及订阅关系未修改");return;}
+        if (!isCurrent()) return;
+        publicationPayload={...publicationPayload,adoptionToken:candidate.token};
+      }
+    }
+    const publicationChanged = publicationPayload && (JSON.stringify(publicationPayload)!==JSON.stringify(initialPublication.current)||!!publicationQuery.data?.awaitingAdoption);
     const submitForwardType = effectiveRouteForwardType;
-    const ruleName = form.name.trim() || suggestedRuleName;
     const original = initialEditForm.current;
     if (editingId && original && (form.routeMode === "chain" || form.routeMode === "local") && ruleName &&
       (Object.keys(original) as (keyof RuleFormData)[]).every(key => key === "name" || key === "copySsHostMode" || original[key] === form[key])) {
@@ -5374,6 +5404,7 @@ function RulesContent() {
       });
       if (!confirmed) return;
     }
+    if (!isCurrent()) return;
     if (editingId) {
       updateMutation.mutate({
         id: editingId,
@@ -5420,9 +5451,11 @@ function RulesContent() {
         ...failoverPayload,
       });
     }
+    } catch(error) {if (isCurrent()) {setPublicationExpanded(true);toast.error(error instanceof Error?error.message:"保存前检查失败，请重试");}}
+    finally {publicationSubmitRef.current=false;setCheckingPublication(false);}
   };
 
-  const isPending = createMutation.isPending || updateMutation.isPending;
+  const isPending = createMutation.isPending || updateMutation.isPending || checkingPublication || pendingAdoption.busy;
 
   const ruleFilters = useMemo<RuleFilterState>(
     () => ({
@@ -11366,11 +11399,13 @@ function RulesContent() {
                   loading={publicationLoading} loadError={!!editingId && publicationQuery.isError}
                   nodeId={editingId ? publicationQuery.data?.nodeId : undefined} status={editingId ? publicationQuery.data?.status : undefined}
                   error={editingId ? publicationQuery.data?.error : undefined} conflictNodeIds={editingId ? publicationQuery.data?.conflictNodeIds : undefined}
+                  awaitingAdoption={editingId ? publicationQuery.data?.awaitingAdoption : undefined}
+                  onSavedPublication={value=>{initialPublication.current=value;setPublication(value);}}
                   onRetryLoad={() => void publicationQuery.refetch()}
                 />}
               </div>
               <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
-                <Button variant="outline" onClick={() => setShowDialog(false)}>
+                <Button variant="outline" onClick={() => {publicationSessionRef.current++;setShowDialog(false);}}>
                   取消
                 </Button>
                 <Button

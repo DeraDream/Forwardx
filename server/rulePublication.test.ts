@@ -74,13 +74,15 @@ test("durable publication reconciles edits, outages, credentials, disabled sourc
       await runtime.executeRaw('UPDATE forward_rules SET isEnabled=0 WHERE id=43');
       assert.equal((await pub.resolvePublicationMaterial(await db.getForwardRuleById(44))).disabled,true);
       const settings = await import('./server/repositories/settingsRepository.ts');
-      const nodes = new Map(); const calls=[]; let down=false; let failNextSync=false; let adoptNextSync=false; let conflictNextSync=false; let nextNodeId=900;
+      const nodes = new Map(); const calls=[]; let down=false; let failNextSync=false; let adoptNextSync=false; let conflictNextSync=false; let nextNodeId=900; let adoptionGate=false;
+      const adoptionCandidate={nodeId:777,name:'手动旧节点',groupNames:['旧分组'],subscriptionNames:['旧订阅'],token:'signed-test-confirmation',expiresAt:Math.floor(Date.now()/1000)+600};
       globalThis.fetch=async (url, options={})=>{
         assert.match(String(url),/^http:\/\/127\.0\.0\.1:8000\/api\/v1\/nodes\/publications\//);
         assert.match(options.headers.Authorization,/^Bearer /);
         if(down) return new Response('{}',{status:503});
         let data;
         if(String(url).includes('/options')) data=[{key:'client:1',name:'订阅',kind:'client',nodeCount:0}];
+        else if(String(url).includes('/check-adoption')) {const request=JSON.parse(options.body);data={adoption:adoptionGate?adoptionCandidate:null,accepted:adoptionGate&&request.adoptionToken===adoptionCandidate.token};}
         else if(String(url).includes('/state')) data=nodes.get(new URL(url).searchParams.get('bindingId'))||null;
         else {
           const input=JSON.parse(options.body);calls.push(input);
@@ -113,8 +115,8 @@ test("durable publication reconciles edits, outages, credentials, disabled sourc
       await runtime.executeRaw('UPDATE forward_rules SET targetLandingServiceId=1 WHERE id=42');await pub.reconcileRulePublications();assert.equal((await pub.getRulePublication(42)).status,'synced');
       await runtime.executeRaw('UPDATE forward_rules SET createdAt=createdAt+1 WHERE id=42');await pub.reconcileRulePublications();assert.equal(nodes.size,0,'a reused rule ID must not inherit the old publication');assert.equal((await pub.getRulePublication(42)).enabled,false);
       await pub.saveRulePublication(42,{...input,enabled:false});assert.equal(nodes.size,0);
-      adoptNextSync=true;
-      const adopted=await pub.saveRulePublication(42,input);assert.equal(nodes.size,1);assert.equal(adopted.adopted,true);
+      adoptNextSync=true;adoptionGate=true;
+      const adopted=await pub.saveRulePublication(42,{...input,adoptionToken:adoptionCandidate.token});adoptionGate=false;assert.equal(nodes.size,1);assert.equal(adopted.adopted,true);
       const adoptedRecord=await pub.getRulePublication(42);assert.equal(adoptedRecord.nameOverride,'历史节点名称');assert.deepEqual(adoptedRecord.subscriptionKeys,['client:1','raw:2']);
       assert.equal(JSON.parse(await settings.getSetting('rulePublication:v1:42')).adopted,undefined);
       await pub.saveRulePublication(42,{enabled:true,nameOverride:adoptedRecord.nameOverride,subscriptionKeys:adoptedRecord.subscriptionKeys});assert.equal(calls.at(-1).initialPublish,false,'editing a bound node must not repeat historical adoption');
@@ -140,6 +142,22 @@ test("durable publication reconciles edits, outages, credentials, disabled sourc
       conflictNextSync=true;
       const conflict=await admin.rules.update({id:partial.id,publication:input});assert.equal(conflict.publication.status,'error');assert.match(conflict.publication.error,/#777/);assert.deepEqual(conflict.publication.conflictNodeIds,[777]);assert.ok(!conflict.publication.error.includes('leak-me'));
       await pub.retryRulePublication(partial.id);assert.equal((await pub.getRulePublication(partial.id)).conflictNodeIds,undefined);
+      await admin.rules.update({id:partial.id,publication:{...input,enabled:false}});
+      adoptionGate=true;
+      const beforeBlocked=calls.length;
+      const blocked=await pub.saveRulePublication(partial.id,input);
+      assert.equal(blocked.awaitingAdoption,true);assert.equal(blocked.adoptionRequired.nodeId,777);assert.equal(blocked.nodeId,undefined);
+      assert.equal(calls.length,beforeBlocked,'a read-only adoption check must block before sync/pause');
+      await pub.retryRulePublication(partial.id);await pub.reconcileRulePublications();
+      assert.equal(calls.length,beforeBlocked,'timer and retry must never approve takeover');
+      await assert.rejects(()=>admin.rulePublications.confirmAdoption({ruleId:partial.id,token:'forged'}),/确认/);
+      assert.equal(calls.length,beforeBlocked,'forged consent must not reach sync');
+      const pending=await admin.rulePublications.pendingAdoption({ruleId:partial.id});assert.equal(pending.adoption.token,adoptionCandidate.token);
+      assert.equal((await admin.rulePublications.cancelAdoption({ruleId:partial.id})).cancelled,true);
+      assert.equal((await pub.getRulePublication(partial.id)).enabled,false);assert.equal(calls.length,beforeBlocked,'cancelling pending consent must never delete or modify a node');
+      await pub.saveRulePublication(partial.id,input);
+      const confirmed=await admin.rulePublications.confirmAdoption({ruleId:partial.id,token:adoptionCandidate.token});
+      assert.equal(confirmed.status,'synced');assert.equal(calls.at(-1).adoptionToken,adoptionCandidate.token);assert.equal(confirmed.adoptionToken,undefined);assert.equal(confirmed.awaitingAdoption,undefined);
       console.log('publication-flow-ok');process.exit(0);
     `;
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: process.cwd(), env: { ...process.env, DATABASE_TYPE: "sqlite", FORWARDX_TEST_DB: path.join(dir, "panel.db") }, encoding: "utf8", timeout: 60_000 });

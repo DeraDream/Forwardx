@@ -42,7 +42,14 @@ test("real panel RPC publishes one SS node to both subscription types and mainta
         subscriptionDB.prepare('INSERT INTO subcription_nodes(subcription_id,node_id) VALUES(?,?)').run(Number(history.key.split(':')[1]),legacyId);
         subscriptionDB.prepare('UPDATE subcriptions SET node_order=? WHERE id=?').run(String(legacyId),Number(history.key.split(':')[1]));
         const input={enabled:true,nameOverride:'',subscriptionKeys:[client.key,raw.key]};
-        const created=await caller.rules.create({hostId:1,name:'香港中转',sourcePort:21001,targetIp:'192.0.2.9',targetPort:8388,targetLandingServiceId:1,publication:input});
+        const source={hostId:1,name:'香港中转',sourcePort:21001,targetIp:'192.0.2.9',targetPort:8388,targetLandingServiceId:1};
+        const before=subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(legacyId);
+        const candidate=await caller.rulePublications.checkAdoption({...source,nameOverride:'',subscriptionKeys:input.subscriptionKeys});
+        assert.equal(candidate.nodeId,legacyId);assert.equal(candidate.name,'历史香港节点');assert.ok(candidate.subscriptionNames.some(name=>name.includes('历史订阅')));
+        assert.deepEqual(subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(legacyId),before,'preview/cancel must not even backfill the old row');
+        await assert.rejects(()=>caller.rules.create({...source,publication:input}),/确认/);
+        assert.deepEqual(subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(legacyId),before,'missing consent must not modify the old node');
+        const created=await caller.rules.create({...source,publication:{...input,adoptionToken:candidate.token}});
         assert.equal(created.publication.status,'synced');assert.equal(created.publication.adopted,true);
         const state=await caller.rulePublications.get({ruleId:created.id});assert.equal(state.nodeId,legacyId);assert.equal(state.nameOverride,'历史香港节点');assert.deepEqual(state.subscriptionKeys.sort(),[...input.subscriptionKeys,history.key].sort());
         let node=subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(state.nodeId);
@@ -75,6 +82,23 @@ test("real panel RPC publishes one SS node to both subscription types and mainta
         await caller.rules.delete({id:created.id});
         assert.equal(subscriptionDB.prepare('SELECT count(*) count FROM nodes WHERE id=?').get(republished.nodeId).count,0);
         assert.equal(Buffer.from(await (await fetch(rawURL)).text(),'base64').toString().trim(),'');
+        // A collision discovered after a source is saved must also require
+        // consent. Cancel changes only publication intent, never the old node.
+        const savedSource=await caller.rules.create({hostId:1,name:'待确认发布',sourcePort:0,targetIp:'192.0.2.9',targetPort:8388,targetLandingServiceId:1});
+        const pendingLink='ss://'+Buffer.from('aes-256-gcm:rotated-secret').toString('base64url')+'@entry.example.com:'+savedSource.sourcePort+'#手动';
+        const pendingLegacyId=Number(subscriptionDB.prepare('INSERT INTO nodes(name,link,disabled,created_at,updated_at) VALUES(?,?,0,?,?)').run('待接管旧节点',pendingLink,'2020-01-01T00:00:00Z','2020-01-01T00:00:00Z').lastInsertRowid);
+        const pendingBefore=subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(pendingLegacyId);
+        const blocked=await pub.saveRulePublication(savedSource.id,input);assert.equal(blocked.awaitingAdoption,true);assert.equal(blocked.nodeId,undefined);
+        await pub.retryRulePublication(savedSource.id);await pub.reconcileRulePublications();
+        assert.deepEqual(subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(pendingLegacyId),pendingBefore,'workers must not approve or mutate an unconfirmed legacy row');
+        assert.equal((await caller.rulePublications.cancelAdoption({ruleId:savedSource.id})).cancelled,true);
+        assert.deepEqual(subscriptionDB.prepare('SELECT * FROM nodes WHERE id=?').get(pendingLegacyId),pendingBefore,'cancel must leave every old-node column unchanged');
+        assert.ok(await (await import('./server/db.ts')).getForwardRuleById(savedSource.id));assert.equal((await pub.getRulePublication(savedSource.id)).enabled,false);
+        await pub.saveRulePublication(savedSource.id,input);
+        const pending=await caller.rulePublications.pendingAdoption({ruleId:savedSource.id});
+        const approved=await caller.rulePublications.confirmAdoption({ruleId:savedSource.id,token:pending.adoption.token});
+        assert.equal(approved.status,'synced');assert.equal(approved.nodeId,pendingLegacyId);assert.equal(approved.adoptionToken,undefined);
+        await caller.rules.delete({id:savedSource.id});
         await runtime.executeRaw("INSERT INTO hosts(id,name,ip,entryIp,userId,agentToken) VALUES(2,'出口','192.0.2.2','192.0.2.2',1,'test-exit-token')");
         await runtime.executeRaw("INSERT INTO forward_groups(id,name,userId,groupMode,targetIp) VALUES(10,'港日链',1,'chain','192.0.2.9'),(11,'入口端口转发',1,'port','192.0.2.9')");
         await runtime.executeRaw("INSERT INTO forward_group_members(id,groupId,memberType,hostId,priority) VALUES(1,10,'host',1,0),(2,10,'host',2,1),(3,11,'host',1,0)");

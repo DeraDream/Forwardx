@@ -7,6 +7,7 @@ import type { Express, Request, Response } from "express";
 import jwt from "jsonwebtoken";
 import { createContext } from "./_core/context";
 import { ENV } from "./env";
+import { publicationAdoptionSchema, type PublicationAdoption } from "../shared/rulePublication";
 
 const SUBLINK_HOST = "127.0.0.1";
 const SUBLINK_PORT = 8000;
@@ -79,8 +80,16 @@ export class SublinkSSIdentityConflict extends Error {
   constructor(message: string, public readonly nodeIds: number[]) { super(message); }
 }
 
+export class SublinkSSAdoptionChanged extends Error {
+  constructor(){super("旧节点或目标配置已变化，请重新保存并确认关联");}
+}
+
+export class SublinkSSAdoptionRequired extends Error {
+  constructor(public readonly adoption: PublicationAdoption) { super("检测到已有 SS 节点，请先确认接管关联"); }
+}
+
 /** Server-only bridge. Do not expose the internal JWT or raw service errors. */
-export async function requestSublinkPublication<T>(endpoint: "options" | "state" | "sync" | "create-subscription", body?: unknown, ruleId?: number, bindingId?: string): Promise<T> {
+export async function requestSublinkPublication<T>(endpoint: "options" | "state" | "sync" | "create-subscription" | "check-adoption", body?: unknown, ruleId?: number, bindingId?: string): Promise<T> {
   const query = ruleId ? `?ruleId=${ruleId}${bindingId ? `&bindingId=${encodeURIComponent(bindingId)}` : ""}` : "";
   const response = await fetch(`http://${SUBLINK_HOST}:${SUBLINK_PORT}/api/v1/nodes/publications/${endpoint}${query}`, {
     method: body === undefined ? "GET" : "POST",
@@ -89,7 +98,12 @@ export async function requestSublinkPublication<T>(endpoint: "options" | "state"
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) {
-    const failure = await response.json().catch(() => null) as { code?: string; nodeIds?: unknown[]; bound?: boolean; reason?: string } | null;
+    const failure = await response.json().catch(() => null) as { code?: string; nodeIds?: unknown[]; bound?: boolean; reason?: string; adoption?: unknown } | null;
+    if (response.status===409&&failure?.code==="SS_ADOPTION_CHANGED") throw new SublinkSSAdoptionChanged();
+    if (response.status === 409 && failure?.code === "SS_ADOPTION_REQUIRED") {
+      const adoption = publicationAdoptionSchema.safeParse(failure.adoption);
+      if (adoption.success) throw new SublinkSSAdoptionRequired(adoption.data);
+    }
     if (response.status === 409 && failure?.code === "SS_NODE_CONFLICT") {
       const nodeIds = (Array.isArray(failure.nodeIds) ? failure.nodeIds : []).filter(id => Number.isSafeInteger(id) && Number(id) > 0).slice(0, 20).map(Number);
       const ids = nodeIds.map(id => `#${id}`).join("、");

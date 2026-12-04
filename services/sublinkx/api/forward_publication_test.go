@@ -32,6 +32,7 @@ func publicationTestDB(t *testing.T) (*gorm.DB, *gin.Engine) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/sync", ForwardPublicationSync)
+	r.POST("/check", ForwardPublicationCheckAdoption)
 	r.GET("/state", ForwardPublicationState)
 	r.GET("/options", ForwardPublicationOptions)
 	r.POST("/create", ForwardPublicationCreateSubscription)
@@ -58,6 +59,27 @@ func publicationJSON(t *testing.T, r *gin.Engine, path string, body interface{})
 	r.ServeHTTP(w, req)
 	return w
 }
+func confirmPublicationForTest(t *testing.T, r *gin.Engine, input publicationSync) publicationSync {
+	t.Helper()
+	w := publicationJSON(t, r, "/check", input)
+	if w.Code != 200 {
+		t.Fatalf("confirmation preview: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		Data struct {
+			Adoption *ssAdoptionCandidate `json:"adoption"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data.Adoption == nil {
+		t.Fatal("expected a legacy-node confirmation")
+	}
+	input.AdoptionToken = response.Data.Adoption.Token
+	return input
+}
+
 func samplePublication() publicationSync {
 	return publicationSync{RuleID: 42, BindingID: "12345678-1234-4234-8234-123456789012", RuleName: "香港转发", RuleKind: "chain", GroupName: "广港链", Name: "香港转发", Link: "ss://YWVzLTI1Ni1nY206cGFzcw@entry.example.com:20001#香港转发", UpdateMemberships: true, SubscriptionKeys: []string{"client:1", "raw:1"}}
 }

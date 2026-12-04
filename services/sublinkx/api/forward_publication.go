@@ -161,6 +161,7 @@ type publicationSync struct {
 	UpdateMemberships    bool     `json:"updateMemberships"`
 	InitialPublish       bool     `json:"initialPublish"`
 	PreserveExistingName bool     `json:"preserveExistingName"`
+	AdoptionToken        string   `json:"adoptionToken"`
 	SubscriptionKeys     []string `json:"subscriptionKeys"`
 }
 
@@ -231,7 +232,7 @@ func ForwardPublicationSync(c *gin.Context) {
 	nodeMutationMutex.Lock()
 	defer nodeMutationMutex.Unlock()
 	var input publicationSync
-	if c.ShouldBindJSON(&input) != nil || input.RuleID <= 0 || len(input.BindingID) != 36 || len(input.SubscriptionKeys) > 100 {
+	if c.ShouldBindJSON(&input) != nil || input.RuleID <= 0 || len(input.BindingID) != 36 || len(input.SubscriptionKeys) > 100 || len(input.AdoptionToken) > 2048 {
 		c.JSON(400, gin.H{"msg": "发布参数无效"})
 		return
 	}
@@ -288,9 +289,22 @@ func ForwardPublicationSync(c *gin.Context) {
 			if len(matches) > 1 {
 				return models.SSConflict(matches, false)
 			}
+			if len(matches) == 0 && input.AdoptionToken != "" {
+				return &ssAdoptionChanged{}
+			}
 			if len(matches) == 1 {
 				if matches[0].ForwardBindingID != nil || matches[0].ForwardRuleID != nil {
 					return models.SSConflict(matches, true)
+				}
+				if input.PreserveExistingName && len(utf16.Encode([]rune(matches[0].Name))) > 128 {
+					return &models.SSIdentityConflict{IDs: []int{matches[0].ID}, Reason: "name_limit"}
+				}
+				candidate, valid, err := adoptionDecision(tx, matches[0], input)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					return &ssAdoptionRequired{Candidate: candidate}
 				}
 				n = matches[0]
 				exists = true
@@ -410,6 +424,9 @@ func ForwardPublicationSync(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		if respondAdoptionRequired(c, err) {
+			return
+		}
 		if respondSSConflict(c, err) {
 			return
 		}

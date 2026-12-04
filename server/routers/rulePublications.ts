@@ -1,9 +1,16 @@
 import { z } from "zod";
 import { adminProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { getRulePublication, resolvePublicationMaterial, retryRulePublication, type PublicationNodeState } from "../rulePublication";
+import { getRulePublication, resolvePublicationMaterial, retryRulePublication, checkRulePublicationAdoption, pendingRulePublicationAdoption, confirmRulePublicationAdoption, cancelRulePublicationAdoption, type PublicationNodeState } from "../rulePublication";
 import { requestSublinkPublication } from "../sublinkService";
 import { type PublicationTarget } from "../../shared/rulePublication";
+
+const publicationSourceInput=z.object({
+  ruleId:z.number().int().positive().optional(),hostId:z.number().nullable().optional(),
+  forwardGroupId:z.number().nullable().optional(),tunnelId:z.number().nullable().optional(),
+  targetRuleId:z.number().nullable().optional(),targetLandingServiceId:z.number().nullable().optional(),
+  sourcePort:z.number().int().min(0).max(65535),
+});
 
 export const rulePublicationsRouter = router({
   options: adminProcedure.query(() => requestSublinkPublication<PublicationTarget[]>("options")),
@@ -18,12 +25,18 @@ export const rulePublicationsRouter = router({
   retry: adminProcedure.input(z.object({ ruleId: z.number().int().positive() })).mutation(async ({ input }) => {
     return retryRulePublication(input.ruleId);
   }),
-  preview: adminProcedure.input(z.object({
-    ruleId: z.number().int().positive().optional(), hostId: z.number().nullable().optional(),
-    forwardGroupId: z.number().nullable().optional(), tunnelId: z.number().nullable().optional(),
-    targetRuleId: z.number().nullable().optional(), targetLandingServiceId: z.number().nullable().optional(),
-    sourcePort: z.number().int().min(0).max(65535),
-  })).query(async ({ input }) => {
+  checkAdoption:adminProcedure.input(publicationSourceInput.extend({
+    name:z.string().trim().min(1).max(128),nameOverride:z.string().trim().max(128),
+    subscriptionKeys:z.array(z.string().regex(/^(client|raw):[1-9]\d*$/)).max(100),
+  })).query(async({input})=>{
+    const original=input.ruleId?await db.getForwardRuleById(input.ruleId):null;
+    const decision=await checkRulePublicationAdoption({...original,...input},input);
+    return decision.adoption;
+  }),
+  pendingAdoption:adminProcedure.input(z.object({ruleId:z.number().int().positive()})).query(({input})=>pendingRulePublicationAdoption(input.ruleId)),
+  confirmAdoption:adminProcedure.input(z.object({ruleId:z.number().int().positive(),token:z.string().min(1).max(2048)})).mutation(({input})=>confirmRulePublicationAdoption(input.ruleId,input.token)),
+  cancelAdoption:adminProcedure.input(z.object({ruleId:z.number().int().positive()})).mutation(({input})=>cancelRulePublicationAdoption(input.ruleId)),
+  preview: adminProcedure.input(publicationSourceInput).query(async ({ input }) => {
     const original = input.ruleId ? await db.getForwardRuleById(input.ruleId) : null;
     const material = await resolvePublicationMaterial({ ...original, ...input, name: "预览节点" }, "", true);
     // Do not expose a password/URI through the preview endpoint.

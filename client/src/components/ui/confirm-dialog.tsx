@@ -62,8 +62,8 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
     <ConfirmDialogContext.Provider value={contextValue}>
       {children}
       <Dialog open={!!pending} onOpenChange={(open) => { if (!open) close(false); }}>
-        <DialogContent className="max-w-md">
-          <DialogHeader className="gap-3 pr-8">
+        <DialogContent className="flex max-h-[90dvh] max-w-md flex-col">
+          <DialogHeader className="min-h-0 gap-3 overflow-y-auto pr-8">
             <div className={`flex h-10 w-10 items-center justify-center rounded-md ${
               pending?.tone === "destructive"
                 ? "bg-destructive/10 text-destructive"
@@ -78,7 +78,7 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
               </DialogDescription>
             </div>
           </DialogHeader>
-          <DialogFooter className="gap-2 sm:gap-0">
+          <DialogFooter className="shrink-0 gap-2 sm:gap-0">
             <Button variant="outline" onClick={() => close(false)}>{pending?.cancelText || "取消"}</Button>
             <Button
               variant={pending?.tone === "destructive" ? "destructive" : "default"}

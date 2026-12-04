@@ -52,6 +52,15 @@ func (n *Node) BeforeSave(tx *gorm.DB) error {
 // unique: existing duplicates are preserved and surfaced, never auto-deleted.
 // API writers serialize lookup+write to prevent new duplicate races.
 func FindSSNodeMatches(tx *gorm.DB, link string, excludeID int) ([]Node, error) {
+	return findSSNodeMatches(tx, link, excludeID, true)
+}
+
+// Confirmation previews must never mutate even the legacy index column.
+func FindSSNodeMatchesReadOnly(tx *gorm.DB, link string, excludeID int) ([]Node, error) {
+	return findSSNodeMatches(tx, link, excludeID, false)
+}
+
+func findSSNodeMatches(tx *gorm.DB, link string, excludeID int, backfill bool) ([]Node, error) {
 	wanted := SSFingerprint(link)
 	if wanted == nil {
 		return nil, nil
@@ -67,11 +76,11 @@ func FindSSNodeMatches(tx *gorm.DB, link string, excludeID int) ([]Node, error) 
 	result := []Node{}
 	for _, n := range candidates {
 		actual := SSFingerprint(n.Link)
-		if actual == nil {
+		if actual == nil && backfill {
 			if err := tx.Exec("UPDATE nodes SET ss_fingerprint = '' WHERE id = ?", n.ID).Error; err != nil {
 				return nil, err
 			}
-		} else if n.SSFingerprint == nil || *n.SSFingerprint != *actual {
+		} else if actual != nil && backfill && (n.SSFingerprint == nil || *n.SSFingerprint != *actual) {
 			if err := tx.Exec("UPDATE nodes SET ss_fingerprint = ? WHERE id = ?", *actual, n.ID).Error; err != nil {
 				return nil, err
 			}

@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { usePendingPublicationAdoption } from "@/hooks/usePendingPublicationAdoption";
 import { rulePublicationNodeHref, type RulePublicationInput } from "@shared/rulePublication";
 
 type Source = { ruleId?: number; hostId?: number | null; forwardGroupId?: number | null; tunnelId?: number | null; targetRuleId?: number | null; targetLandingServiceId?: number | null; sourcePort: number };
@@ -12,11 +13,14 @@ type Props = {
   value: RulePublicationInput; onChange: (value: RulePublicationInput) => void;
   expanded: boolean; onExpandedChange: (value: boolean) => void;
   ruleName: string; source: Source; loading?: boolean; loadError?: boolean;
-  nodeId?: number; status?: string; error?: string; conflictNodeIds?: number[]; onRetryLoad: () => void;
+  nodeId?: number; status?: string; error?: string; conflictNodeIds?: number[]; awaitingAdoption?:boolean;
+  onSavedPublication?:(value:RulePublicationInput)=>void; onRetryLoad: () => void;
 };
 
 export function RuleSubscriptionPublisher(p: Props) {
   const regionId = useId();
+  const pendingAdoption=usePendingPublicationAdoption();
+  const valueRef=useRef(p.value);valueRef.current=p.value;
   const [dropdown, setDropdown] = useState(false);
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<"client" | "raw">("client");
@@ -34,7 +38,11 @@ export function RuleSubscriptionPublisher(p: Props) {
     onError: error => toast.error(error.message),
   });
   const retry = trpc.rulePublications.retry.useMutation({
-    onSuccess: result => { void utils.rulePublications.get.invalidate(); toast[result.status === "synced" ? "success" : "error"](result.status === "synced" ? "订阅节点已同步" : "同步未完成，稍后将自动重试"); },
+    onSuccess: async result => {
+      void utils.rulePublications.get.invalidate();
+      if (result.awaitingAdoption) {await runPendingAdoption();return;}
+      toast[result.status === "synced" ? "success" : "error"](result.status === "synced" ? "订阅节点已同步" : "同步未完成，稍后将自动重试");
+    },
     onError: error => toast.error(error.message),
   });
   useEffect(() => {
@@ -48,6 +56,12 @@ export function RuleSubscriptionPublisher(p: Props) {
   const resolvedName = p.value.nameOverride.trim() || p.ruleName.trim() || "未命名转发节点";
   const disabled = !!p.loading || !!p.loadError;
   const inputId = `${regionId}-name`;
+  const runPendingAdoption=async()=>{
+    if (!p.source.ruleId) return;
+    const result=await pendingAdoption.resolve(p.source.ruleId);
+    if (result&&JSON.stringify(valueRef.current)===JSON.stringify(result.previous)) (p.onSavedPublication||p.onChange)(result.next);
+  };
+  const retrySaved=()=>p.awaitingAdoption ? void runPendingAdoption() : p.source.ruleId&&retry.mutate({ruleId:p.source.ruleId});
   const add = () => { if (newName.trim() && !create.isPending) create.mutate({ name: newName.trim(), kind: newKind }); };
 
   return <section id="rule-subscription-publisher" className={`rounded-xl border transition-colors ${p.value.enabled ? "border-purple-200/80 bg-[#faf8fd] dark:border-purple-500/35 dark:bg-purple-950/15" : "border-zinc-200/90 bg-zinc-50/70 dark:border-zinc-800 dark:bg-zinc-950/50"}`}>
@@ -56,7 +70,7 @@ export function RuleSubscriptionPublisher(p: Props) {
         <ChevronDown className={`size-4 shrink-0 text-zinc-400 transition-transform ${p.expanded ? "" : "-rotate-90"}`} />
         <span className={`grid size-6 shrink-0 place-items-center rounded-md ${p.value.enabled ? "bg-[#5b3a9e] text-white" : "bg-zinc-200/70 text-zinc-500 dark:bg-zinc-800"}`}><Rss className="size-3.5" /></span>
         <span className="min-w-0">
-          <span className="flex flex-wrap items-center gap-2"><b className="text-xs">发布到订阅</b><span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-medium text-[#5b3a9e] dark:bg-purple-500/20 dark:text-purple-300">{p.loading ? "加载中" : p.loadError ? "读取失败" : p.value.enabled ? `已启用 · ${p.value.subscriptionKeys.length} 个订阅${p.status === "error" ? " · 同步失败" : p.status === "pending" ? " · 待同步" : ""}` : "未启用"}</span></span>
+          <span className="flex flex-wrap items-center gap-2"><b className="text-xs">发布到订阅</b><span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-medium text-[#5b3a9e] dark:bg-purple-500/20 dark:text-purple-300">{p.loading ? "加载中" : p.loadError ? "读取失败" : p.value.enabled ? `已启用 · ${p.value.subscriptionKeys.length} 个订阅${p.awaitingAdoption ? " · 待确认关联" : p.status === "error" ? " · 同步失败" : p.status === "pending" ? " · 待同步" : ""}` : "未启用"}</span></span>
           <span className="block truncate text-[11px] text-muted-foreground">将此转发生成的 SS 加入订阅（点击{p.expanded ? "收起" : "展开"}配置）</span>
         </span>
       </button>
@@ -65,8 +79,8 @@ export function RuleSubscriptionPublisher(p: Props) {
     {p.expanded && <div id={regionId} className="space-y-3 border-t border-purple-200/60 px-3.5 pb-3.5 pt-2.5 dark:border-purple-500/20">
       {p.loading ? <p className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />读取已保存的发布配置…</p> : p.loadError ? <div className="text-xs text-destructive">无法读取发布配置。当前转发仍可保存，已有订阅关联不会被覆盖。<Button type="button" variant="link" size="sm" onClick={p.onRetryLoad}>重试</Button></div> : <>
         {!p.value.enabled && <div className="flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground"><span>当前未开启发布，开启后保存将同步至所选订阅。</span><button type="button" disabled={!preview.data} className="shrink-0 text-[#5b3a9e] disabled:opacity-40 dark:text-purple-300" onClick={() => p.onChange({ ...p.value, enabled: true })}>立即开启</button></div>}
-        {(p.status === "error" || p.status === "pending") && !p.nodeId && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-600 dark:text-amber-400"><span>{p.error || "发布尚未完成，系统将自动重试。"}</span>{p.source.ruleId && <button type="button" disabled={retry.isPending} onClick={() => retry.mutate({ ruleId: p.source.ruleId! })}>重试已保存的发布配置</button>}</div>}
-        {p.nodeId && <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><a className="inline-flex items-center gap-1 text-[#5b3a9e] hover:underline dark:text-purple-300" href={rulePublicationNodeHref(p.nodeId)} target="_blank" rel="noreferrer">查看关联节点 <ExternalLink className="size-3" /></a><span className={p.status === "error" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}>{p.status === "error" ? "同步失败，系统将自动重试" : p.status === "pending" ? "待同步" : "● 已同步"}</span>{p.status === "error" && p.source.ruleId && <button type="button" disabled={retry.isPending} onClick={() => retry.mutate({ ruleId: p.source.ruleId! })} className="text-primary">重试同步</button>}</div>}
+        {(p.status === "error" || p.status === "pending") && !p.nodeId && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-600 dark:text-amber-400"><span>{p.error || "发布尚未完成，系统将自动重试。"}</span>{p.source.ruleId && <button type="button" disabled={retry.isPending||pendingAdoption.busy} onClick={retrySaved}>{p.awaitingAdoption ? "确认关联已有节点" : "重试已保存的发布配置"}</button>}</div>}
+        {p.nodeId && <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]"><a className="inline-flex items-center gap-1 text-[#5b3a9e] hover:underline dark:text-purple-300" href={rulePublicationNodeHref(p.nodeId)} target="_blank" rel="noreferrer">查看关联节点 <ExternalLink className="size-3" /></a><span className={p.status === "error" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"}>{p.awaitingAdoption ? "等待用户确认，不会自动接管" : p.status === "error" ? "同步失败，系统将自动重试" : p.status === "pending" ? "待同步" : "● 已同步"}</span>{p.status === "error" && p.source.ruleId && <button type="button" disabled={retry.isPending||pendingAdoption.busy} onClick={retrySaved} className="text-primary">{p.awaitingAdoption ? "确认关联已有节点" : "重试同步"}</button>}</div>}
         {p.status === "error" && p.nodeId && p.error && <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">{p.error}</p>}
         {p.status === "error" && !!p.conflictNodeIds?.length && <div className="flex flex-wrap gap-2">{p.conflictNodeIds.map(id => <a key={id} href={rulePublicationNodeHref(id)} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">查看冲突节点 #{id} ↗</a>)}</div>}
         <div>
@@ -93,7 +107,7 @@ export function RuleSubscriptionPublisher(p: Props) {
         <div><div className="mb-1.5 flex justify-between"><span className="text-xs font-medium">发布预览</span><span className="text-[11px] text-muted-foreground">实时生成参数</span></div>
           {preview.data ? <div className="space-y-1.5 rounded-lg border bg-background p-2.5 text-xs"><div className="flex flex-wrap justify-between gap-2"><span className="text-muted-foreground">地址：</span><code className="break-all font-medium">{preview.data.entry.includes(":") ? `[${preview.data.entry}]` : preview.data.entry}:{p.source.sourcePort || "保存时分配"}</code></div><div className="flex flex-wrap justify-between gap-2"><span className="text-muted-foreground">协议：</span><span className="font-mono"><b className="text-[#5b3a9e] dark:text-purple-300">SS</b> · {preview.data.method}</span></div><div className="flex flex-wrap justify-between gap-2"><span className="text-muted-foreground">认证：</span><span className="inline-flex items-center gap-1"><ShieldCheck className="size-3.5 shrink-0 text-emerald-500" />最终落地 SS：{preview.data.serviceName}</span></div><p className="text-[10px] text-muted-foreground">固定使用当前转发入口，不受“复制链接地址”选项影响。</p></div> : <p className="flex items-start gap-1.5 rounded-lg border p-2.5 text-xs text-muted-foreground"><AlertCircle className="mt-0.5 size-3.5 shrink-0" />{preview.isFetching ? "正在解析当前转发的最终 SS…" : preview.error?.message || "请先完成转发及最终落地 SS 配置"}</p>}
         </div>
-        <p className="flex items-start gap-1.5 pt-0.5 text-[11px] text-muted-foreground"><RefreshCw className="mt-0.5 size-3 shrink-0 text-[#5b3a9e]" />保存后自动加入订阅；后续修改自动同步。客户端需刷新订阅获取新配置。</p>
+        <p className="flex items-start gap-1.5 pt-0.5 text-[11px] text-muted-foreground"><RefreshCw className="mt-0.5 size-3 shrink-0 text-[#5b3a9e]" />发现已有节点会先弹窗确认，取消不改旧节点；保存后同步，客户端需刷新订阅获取新配置。</p>
       </>}
     </div>}
   </section>;

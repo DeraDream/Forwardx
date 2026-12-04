@@ -21,6 +21,7 @@ func Nodes(r *gin.Engine) {
 		NodesGroup.GET("/publications/state", api.ForwardPublicationState)
 		NodesGroup.POST("/publications/create-subscription", api.ForwardPublicationCreateSubscription)
 		NodesGroup.POST("/publications/sync", api.ForwardPublicationSync)
+		NodesGroup.POST("/publications/check-adoption", api.ForwardPublicationCheckAdoption)
 
 	}
 	// 分组

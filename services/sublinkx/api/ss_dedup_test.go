@@ -93,7 +93,11 @@ func TestSSPublicationAdoptsLegacyIDAndRetainsMembershipsAcrossLostAcknowledgeme
 	in := samplePublication()
 	in.InitialPublish = true
 	in.PreserveExistingName = true
+	in = confirmPublicationForTest(t, r, in)
 	for i := 0; i < 2; i++ {
+		if i > 0 {
+			in.AdoptionToken = ""
+		} // Already-owned lost-ack replay needs no new consent.
 		w := publicationJSON(t, r, "/sync", in)
 		if w.Code != 200 {
 			t.Fatal(w.Body.String())
@@ -314,6 +318,7 @@ func TestSSAdoptionLongHistoricalNameRequiresExplicitOverrideWithoutMutatingHist
 	}
 	in.PreserveExistingName = false
 	in.Name = "明确指定的新名称"
+	in = confirmPublicationForTest(t, r, in)
 	w = publicationJSON(t, r, "/sync", in)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
@@ -412,7 +417,7 @@ func TestSSConcurrentManualPasteAndPublicationProduceOneNode(t *testing.T) {
 				in.PreserveExistingName = true
 				w = publicationJSON(t, r, "/sync", in)
 			}
-			if w.Code != 200 {
+			if w.Code != 200 && !(i%2 == 1 && w.Code == 409 && bytes.Contains(w.Body.Bytes(), []byte("SS_ADOPTION_REQUIRED"))) {
 				t.Errorf("concurrent write: %d %s", w.Code, w.Body.String())
 			}
 		}(i)
@@ -425,6 +430,16 @@ func TestSSConcurrentManualPasteAndPublicationProduceOneNode(t *testing.T) {
 	}
 	var n models.Node
 	d.First(&n)
+	if n.ForwardBindingID == nil {
+		in := samplePublication()
+		in.InitialPublish = true
+		in.PreserveExistingName = true
+		in = confirmPublicationForTest(t, r, in)
+		if w := publicationJSON(t, r, "/sync", in); w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+		d.First(&n)
+	}
 	if n.ForwardRuleID == nil || *n.ForwardRuleID != 42 {
 		t.Fatal("concurrent adoption lost source binding")
 	}
