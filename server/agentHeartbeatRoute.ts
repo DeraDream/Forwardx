@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import * as db from "./db";
+import { readAgentConfigState } from "./agentConfigEpoch";
 import { AGENT_VERSION } from "./_core/systemRouter";
 import { clearHostTcpingRequest, hasHostTcpingRequest, isHostMetricsWatching, isHostTopologyTrafficWatching, pushAgentDesiredState } from "./agentEvents";
 import { TOPOLOGY_HOST_NETWORK_INTERVAL_MS } from "./hostNetworkTelemetry";
@@ -102,7 +103,6 @@ import { forwardXExitStrategy, gostExitSelector, shouldUseFastTunnelFailover } f
 import {
   getMimicLifecycleRevisionSignature,
   hashConfig,
-  latestConfigRevision,
   recordConfigAuditEvent,
   type MimicLifecycleResource,
 } from "./configAudit";
@@ -641,7 +641,10 @@ const PROTOCOL_GUARD_LEGACY_SPAN = 20000;
 const PROTOCOL_GUARD_PROCESS_BACKENDS = new Set(["gost", "realm", "socat", "nginx"]);
 
 export function shouldReconcileProtocolGuardBackend(useRuleGuard: boolean, forwardType: unknown) {
-  return useRuleGuard && PROTOCOL_GUARD_PROCESS_BACKENDS.has(String(forwardType || ""));
+  // Persisted isRunning describes the backend, not the in-process Guard lost
+  // on Agent restart. Kernel backends using Guards require reconciliation too.
+  const type = String(forwardType || "");
+  return useRuleGuard && (PROTOCOL_GUARD_PROCESS_BACKENDS.has(type) || RATE_LIMIT_GUARD_FORWARD_TYPES.has(type));
 }
 
 export function allocateProtocolGuardPorts(
@@ -1613,7 +1616,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const previousHost = { ...(host as any) };
     const reportedAddress = mergeAgentReportedAddress(req.body, host);
     const dnsChangedReports = Array.isArray(req.body?.dnsChanged) ? req.body.dnsChanged : [];
-    const agentStateSignatures = normalizeAgentStateSignatures(req.body?.stateSignatures);
+    let agentStateSignatures = normalizeAgentStateSignatures(req.body?.stateSignatures);
     const localRuntimeStateSignature = normalizeRuntimeStateSignature(req.body?.localStateSignature);
     const localRuntimeState = resolveAgentLocalRuntimeState(
       Number(host.id),
@@ -1903,6 +1906,12 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // Agent can reconcile and report the eventual healthy state.
     const landingServicesForFastPath = await db.getLandingServicesForHost(Number(host.id), true, true);
     const hasLandingReconcileWork = landingServicesForFastPath.some((service: any) => String(service.status || "") !== "running");
+    const configState = await readAgentConfigState();
+    if (typeof req.body?.agentConfigEpoch === "string" && req.body.agentConfigEpoch !== configState.epoch) {
+      // A restarted server/restored database starts a new timeline. New Agents
+      // reset their cache, so send all sections, not signature-only deltas.
+      agentStateSignatures = {};
+    }
     const stablePlan = agentStableHeartbeatPlanCache.match(host.id, {
       forceReconcile,
       hasBlockingWork: !!(host as any).agentUpgradeRequested
@@ -1932,7 +1941,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       agentLastReceivedHash,
       agentLastAppliedHash,
     });
-    if (stablePlan) {
+    if (stablePlan && stablePlan.configEpoch === configState.epoch && stablePlan.configRevision === configState.revision) {
       touchAgentLinkDemands(`runtime-host:${Number(host.id)}`, 5 * 60_000);
       const topologyTrafficWatching = isHostTopologyTrafficWatching(host.id);
       const metricsWatching = isHostMetricsWatching(host.id) || topologyTrafficWatching;
@@ -1967,6 +1976,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         pluginTasks: [],
         agentUpgrade: null,
         panelUrl: stablePlan.panelUrl,
+        configRevision: stablePlan.configRevision,
+        configEpoch: configState.epoch,
         forceTcping: false,
         nextInterval,
         requestLocalState: false,
@@ -1980,11 +1991,12 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     }
 
     // 获取该主机的转发规则
-    const [rawRules, hostTunnels, forwardProtocolSettings, configRevision] = await Promise.all([
+    const configRevision = configState.revision;
+    const configEpoch = configState.epoch;
+    const [rawRules, hostTunnels, forwardProtocolSettings] = await Promise.all([
       db.getForwardRulesForAgent(host.id),
       db.getTunnelsByHost(host.id),
       getForwardProtocolSettings(),
-      latestConfigRevision(),
     ]);
     const rules = await gateForwardRulesForRuntime(rawRules as any[]);
     const actions: any[] = [];
@@ -6857,6 +6869,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       issuedAt: actionBatchIssuedAt,
       configRevision,
       configHash: desiredStateHash,
+      configEpoch,
       actions: orderedActions,
     } : undefined;
     const stateSections = buildAgentStateResponseSections({
@@ -6891,7 +6904,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         runningRules,
         ruleLatencyProbes,
         topologySegmentProbes,
+        ...(!standaloneAgent ? { guardRules } : {}),
         stateSignatures: {
+          ...(!standaloneAgent ? { guardRules: stateSections.signatures.guardRules } : {}),
           runningRules: stateSections.signatures.runningRules,
           ruleLatencyProbes: stateSections.signatures.ruleLatencyProbes,
           topologySegmentProbes: stateSections.signatures.topologySegmentProbes,
@@ -6921,6 +6936,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       agentStableHeartbeatPlanCache.remember(host.id, {
         plannedAt: responseIssuedAt,
         configRevision,
+        configEpoch,
         desiredStateHash,
         localStateSignature: localRuntimeStateSignature,
         stateSignatures: stateSections.signatures,
@@ -6972,6 +6988,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       success: true,
       actions: supportsDesiredState ? [] : orderedActions,
       desiredState,
+      configRevision,
+      configEpoch,
       selfTests,
       ...stateSections.payload,
       stateSignatures: stateSections.signatures,

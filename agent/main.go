@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.253"
+var Version = "2.2.254"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -272,6 +272,7 @@ var runtimePanelURL atomic.Value
 var actionQueue = make(chan actionJob, actionQueueCapacity)
 var actionEpochMu sync.Mutex
 var latestActionIssuedAt = map[string]int64{}
+var latestActionConfigRevision = map[string]int64{}
 var desiredRunningRuleMu sync.Mutex
 var desiredRunningRulesByPort = map[string]runningRule{}
 var desiredRunningRulesByRulePort = map[string]runningRule{}
@@ -323,6 +324,7 @@ var agentEventStreamConnected atomic.Bool
 var agentVerboseLogs = isEnvTruthy(os.Getenv(agentVerboseEnv))
 var queuedActionMu sync.Mutex
 var queuedActionKeys = map[string]int64{}
+var queuedActionConfigRevision = map[string]int64{}
 var protectedActionPortMu sync.Mutex
 var protectedActionPorts = map[string]int{}
 var compactAgentReports atomic.Bool
@@ -854,6 +856,8 @@ func (e agentHTTPStatusError) Error() string {
 type heartbeatResp struct {
 	Actions                 []action                 `json:"actions"`
 	DesiredState            *desiredState            `json:"desiredState,omitempty"`
+	ConfigRevision          int64                    `json:"configRevision,omitempty"`
+	ConfigEpoch             string                   `json:"configEpoch,omitempty"`
 	SelfTests               []selfTest               `json:"selfTests"`
 	RunningRules            []runningRule            `json:"runningRules"`
 	RuleLatencyProbes       []ruleLatencyProbe       `json:"ruleLatencyProbes"`
@@ -2440,6 +2444,8 @@ type selfTestResp struct {
 }
 
 type action struct {
+	controllerURL             string
+	configEpoch               string
 	TunnelID                  int                 `json:"tunnelId"`
 	StatusType                string              `json:"statusType"`
 	RuleID                    int                 `json:"ruleId"`
@@ -2482,6 +2488,8 @@ type action struct {
 }
 
 type desiredState struct {
+	controllerURL  string
+	ConfigEpoch    string   `json:"configEpoch,omitempty"`
 	Version        int      `json:"version"`
 	IssuedAt       int64    `json:"issuedAt,omitempty"`
 	ConfigRevision int64    `json:"configRevision,omitempty"`
@@ -2624,10 +2632,12 @@ type agentRefreshEvent struct {
 // agentDesiredStatePush 是服务端经 SSE 下发的 desiredState 推送载荷，
 // 包含运行规则及其延迟探测配置，让 Agent 无需等待下一个心跳即可立即执行。
 type agentDesiredStatePush struct {
+	controllerURL         string
 	DesiredState          *desiredState          `json:"desiredState,omitempty"`
 	RunningRules          []runningRule          `json:"runningRules,omitempty"`
 	RuleLatencyProbes     []ruleLatencyProbe     `json:"ruleLatencyProbes,omitempty"`
 	TopologySegmentProbes []topologySegmentProbe `json:"topologySegmentProbes,omitempty"`
+	GuardRules            []guardRule            `json:"guardRules,omitempty"`
 	StateSignatures       map[string]string      `json:"stateSignatures,omitempty"`
 }
 
@@ -2651,9 +2661,21 @@ func newDesiredStatePushScheduler(process func(Config, agentDesiredStatePush)) *
 }
 
 func (scheduler *desiredStatePushScheduler) schedule(cfg Config, push agentDesiredStatePush) {
+	if current := currentDesiredConfigEpoch(); current != "" && desiredPushEpoch(push) != current {
+		wakeHeartbeat()
+		return
+	}
 	job := desiredStatePushJob{cfg: cfg, push: push}
 	scheduler.mu.Lock()
+	if controllerMessageIsObsolete(push.controllerURL) {
+		scheduler.mu.Unlock()
+		return
+	}
 	if scheduler.running {
+		if scheduler.pending != nil && push.controllerURL == scheduler.pending.push.controllerURL && desiredPushEpoch(push) == desiredPushEpoch(scheduler.pending.push) && compareDesiredPushGeneration(push, scheduler.pending.push) < 0 {
+			scheduler.mu.Unlock()
+			return
+		}
 		scheduler.pending = &job
 		scheduler.mu.Unlock()
 		if shouldLogAgentReport("desired-state-push-coalesced", agentHeartbeatSummaryLogInterval) {
@@ -3542,7 +3564,19 @@ func setRuntimePanelURL(panelURL string) {
 	if normalized == "" {
 		return
 	}
+	desiredReconcileMu.Lock()
+	defer desiredReconcileMu.Unlock()
+	setRuntimePanelURLLocked(normalized)
+}
+
+func setRuntimePanelURLLocked(normalized string) {
+	previous, _ := runtimePanelURL.Load().(string)
 	runtimePanelURL.Store(normalized)
+	if previous != "" && previous != normalized {
+		resetDesiredControllerOrdering()
+		desiredConfigEpoch.Store("")
+		desiredRetiredConfigEpochs = nil
+	}
 }
 
 func currentPanelURL(cfg Config) string {
@@ -3593,16 +3627,21 @@ func persistPanelURL(panelURL string) error {
 	return nil
 }
 
-func syncPanelURLFromResponse(panelURL string) {
+func syncPanelURLFromResponse(panelURL string, expectedController ...string) {
 	normalized := normalizePanelURL(panelURL)
 	if normalized == "" {
 		return
 	}
+	desiredReconcileMu.Lock()
+	defer desiredReconcileMu.Unlock()
 	current := currentPanelURL(Config{})
+	if len(expectedController) > 0 && current != expectedController[0] {
+		return
+	}
 	if current == normalized {
 		return
 	}
-	setRuntimePanelURL(normalized)
+	setRuntimePanelURLLocked(normalized)
 	if err := persistPanelURL(normalized); err != nil {
 		logf("panel URL switched to %s for runtime, persist failed: %v", normalized, err)
 		return
@@ -3889,6 +3928,7 @@ func defaultIPv6NetworkInterface(raw []byte) string {
 
 func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 	startedAt := time.Now()
+	requestPanelURL := currentPanelURL(cfg)
 	pruneAgentRuntimeData()
 	ipv4, ipv6 := publicIPs()
 	primaryIP := ipv4
@@ -3966,6 +4006,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 			"agentVersion": reportedAgentVersion(),
 		}
 	}
+	payload["agentConfigEpoch"] = currentDesiredConfigEpoch()
 	if len(forceReconcile) > 0 && forceReconcile[0] {
 		payload["forceReconcile"] = true
 	}
@@ -4015,6 +4056,11 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 		}
 		return heartbeatResult{NextInterval: cfg.Interval}, err
 	}
+	if currentPanelURL(cfg) != requestPanelURL {
+		queuePendingDNSChanges(dnsChanges)
+		wakeHeartbeat()
+		return heartbeatResult{NextInterval: 1}, nil
+	}
 	hostNetworkTelemetry.configure(currentPanelURL(cfg), resp.HostNetworkIntervalMs)
 	logHeartbeatResponse("full", &resp, time.Since(startedAt))
 	if resp.TrafficReportIntervalMs == 500 {
@@ -4036,7 +4082,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 	if handlePanelMigrationDirective(cfg, resp.PanelMigration) {
 		return heartbeatResult{NextInterval: cfg.Interval}, nil
 	}
-	syncPanelURLFromResponse(resp.PanelURL)
+	syncPanelURLFromResponse(resp.PanelURL, requestPanelURL)
 	if resp.AgentUpgrade != nil && !iptablesOnlyBuild {
 		if handleLegacyPanelMigrationUpgrade(cfg, resp.AgentUpgrade) {
 			return heartbeatResult{NextInterval: cfg.Interval}, nil
@@ -4072,6 +4118,15 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 	if resp.ReconciliationCoalesced {
 		return heartbeatResult{NextInterval: resp.NextInterval, ReconciliationCoalesced: true, MetricsOnly: resp.MetricsOnly}, nil
 	}
+	desiredReconcileMu.Lock()
+	defer desiredReconcileMu.Unlock()
+	if currentPanelURL(cfg) != requestPanelURL || !acceptHeartbeatConfigEpoch(resp) || !acceptHeartbeatReconciliation(resp, receivedRevision) {
+		wakeHeartbeat()
+		return heartbeatResult{NextInterval: 1}, nil
+	}
+	if resp.DesiredState != nil {
+		resp.DesiredState.controllerURL = requestPanelURL
+	}
 	state := applyHeartbeatState(resp)
 	if iptablesOnlyBuild {
 		kernelRules := make([]runningRule, 0, len(state.RunningRules))
@@ -4094,7 +4149,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 			}
 		}
 	}
-	for _, done := range syncDesiredState(cfg, resp.DesiredState) {
+	for _, done := range syncDesiredStateLocked(cfg, resp.DesiredState) {
 		actionDone = append(actionDone, done)
 	}
 	for _, a := range resp.Actions {
@@ -4145,6 +4200,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 
 func heartbeatKeepalive(cfg Config) (heartbeatResult, error) {
 	startedAt := time.Now()
+	requestPanelURL := currentPanelURL(cfg)
 	ipv4, ipv6 := publicIPs()
 	primaryIP := ipv4
 	if primaryIP == "" {
@@ -4244,6 +4300,10 @@ func heartbeatKeepalive(cfg Config) (heartbeatResult, error) {
 	if err := postHeartbeat(cfg, "/api/agent/heartbeat", payload, &resp); err != nil {
 		return heartbeatResult{NextInterval: cfg.Interval}, err
 	}
+	if currentPanelURL(cfg) != requestPanelURL {
+		wakeHeartbeat()
+		return heartbeatResult{NextInterval: 1}, nil
+	}
 	logHeartbeatResponse("keepalive", &resp, time.Since(startedAt))
 	hostNetworkTelemetry.configure(currentPanelURL(cfg), resp.HostNetworkIntervalMs)
 	if resp.TrafficReportIntervalMs == 500 {
@@ -4264,7 +4324,7 @@ func heartbeatKeepalive(cfg Config) (heartbeatResult, error) {
 	if handlePanelMigrationDirective(cfg, resp.PanelMigration) {
 		return heartbeatResult{NextInterval: cfg.Interval}, nil
 	}
-	syncPanelURLFromResponse(resp.PanelURL)
+	syncPanelURLFromResponse(resp.PanelURL, requestPanelURL)
 	if resp.RequestLocalState {
 		requestLocalRuntimeStateUpload()
 	}
@@ -4287,6 +4347,7 @@ func heartbeatPresenceRetry(cfg Config, expectedGeneration uint64) (int, uint64,
 }
 
 func heartbeatPresenceRequest(cfg Config, expectedGeneration *uint64) (int, uint64, error) {
+	requestPanelURL := currentPanelURL(cfg)
 	receivedRevision, appliedRevision, receivedHash, appliedHash := desiredRevisionSnapshot()
 	payload := map[string]any{
 		"mode":                      "presence",
@@ -4321,6 +4382,10 @@ func heartbeatPresenceRequest(cfg Config, expectedGeneration *uint64) (int, uint
 		}
 		return 0, requestGeneration, err
 	}
+	if currentPanelURL(cfg) != requestPanelURL {
+		wakeHeartbeat()
+		return 1, requestGeneration, nil
+	}
 	if !resp.Presence || !resp.PresenceSupported {
 		// A panel older than the presence capability may return a normal
 		// heartbeat response. Never discard actions from that response; stop
@@ -4333,7 +4398,7 @@ func heartbeatPresenceRequest(cfg Config, expectedGeneration *uint64) (int, uint
 	if handlePanelMigrationDirective(cfg, resp.PanelMigration) {
 		return resp.NextPresenceInterval, requestGeneration, nil
 	}
-	syncPanelURLFromResponse(resp.PanelURL)
+	syncPanelURLFromResponse(resp.PanelURL, requestPanelURL)
 	return resp.NextPresenceInterval, requestGeneration, nil
 }
 
@@ -4950,6 +5015,9 @@ func runAgentEventStream(cfg Config) error {
 	defer inactivityTimer.Stop()
 	var data strings.Builder
 	for scanner.Scan() {
+		if currentPanelURL(cfg) != panelURL {
+			return io.EOF
+		}
 		inactivityTimer.Reset(agentEventStreamInactivityTimeout)
 		line := scanner.Text()
 		if line == "" {
@@ -5015,6 +5083,7 @@ func runAgentEventStream(cfg Config) error {
 							}
 							logf("event stream desired state received revision=%d actions=%d runningRules=%d latencyProbes=%d topologySegments=%d", revision, actionCount, len(push.RunningRules), len(push.RuleLatencyProbes), len(push.TopologySegmentProbes))
 						}
+						push.controllerURL = panelURL
 						agentDesiredStatePushes.schedule(cfg, push)
 					}
 				} else if msg.Type == "agent-panel-migration" {
@@ -5086,36 +5155,48 @@ func decodeEventDataForPanel(raw string, token string, panelURL string, serverTi
 // 与心跳路径的 syncDesiredState 共享同一幂等性机制（签名 + desired_state_records.json），
 // 因此即使心跳和 SSE 推送同时触发也不会重复执行。
 func handleAgentDesiredStatePush(cfg Config, push agentDesiredStatePush) {
-	if push.DesiredState == nil && len(push.RunningRules) == 0 && len(push.RuleLatencyProbes) == 0 && len(push.TopologySegmentProbes) == 0 && len(push.StateSignatures) == 0 {
+	if push.DesiredState == nil && push.RunningRules == nil && push.RuleLatencyProbes == nil && push.TopologySegmentProbes == nil && push.GuardRules == nil && len(push.StateSignatures) == 0 {
 		return
 	}
-	// 先应用 running rules，stale-remove 保护依赖这份数据。
-	if len(push.RunningRules) > 0 || len(push.RuleLatencyProbes) > 0 || len(push.TopologySegmentProbes) > 0 || len(push.StateSignatures) > 0 {
-		partial := heartbeatResp{
-			RunningRules:          push.RunningRules,
-			RuleLatencyProbes:     push.RuleLatencyProbes,
-			TopologySegmentProbes: push.TopologySegmentProbes,
-			StateSignatures:       push.StateSignatures,
-		}
-		state := applyHeartbeatState(partial)
-		rememberDesiredRunningRules(state.RunningRules)
-		// A topology view may have requested an immediate measurement before
-		// this SSE state arrived. Wake the collector after caching the segments
-		// so that first page load does not wait for its background interval.
-		if len(push.TopologySegmentProbes) > 0 {
-			agentMetricsForceTCPing.Store(true)
-			wakeAgentMetricsScheduler()
-		}
-	}
-	if push.DesiredState == nil {
+	desiredReconcileMu.Lock()
+	defer desiredReconcileMu.Unlock()
+	// Reject the entire stale snapshot, not just its actions: cached running
+	// rules, probe signatures and delayed Guard syncs belong to that revision.
+	if controllerMessageIsObsolete(push.controllerURL) || !acceptDesiredStateConfigEpoch(push.DesiredState, false) {
+		wakeHeartbeat()
 		return
 	}
-	done := syncDesiredState(cfg, push.DesiredState)
-	// desired state 里可能夹带 apply 动作，这些动作执行完才能准确上报端口 ready，
-	// 这里不阻塞等待，让 worker pool 自行处理；后续心跳会确认最终状态。
-	_ = done
-	// 通知下一次心跳重新采集本地状态（可能由于 worker 还未完成所以暂缓），
-	// 同时失效 readiness 缓存，让采集结果反映最新运行时状态。
+	latestRevision, _, _, _ := desiredRevisionSnapshot()
+	if desiredStateRevisionIsStale(push.DesiredState) || (push.DesiredState == nil && latestRevision > 0) {
+		wakeHeartbeat()
+		return
+	}
+	if push.DesiredState != nil {
+		push.DesiredState.controllerURL = push.controllerURL
+	}
+	partial := heartbeatResp{
+		RunningRules:          push.RunningRules,
+		RuleLatencyProbes:     push.RuleLatencyProbes,
+		TopologySegmentProbes: push.TopologySegmentProbes,
+		StateSignatures:       push.StateSignatures,
+	}
+	if !iptablesOnlyBuild {
+		partial.GuardRules = push.GuardRules
+	}
+	state := applyHeartbeatState(partial)
+	rememberDesiredRunningRules(state.RunningRules)
+	if len(push.TopologySegmentProbes) > 0 {
+		agentMetricsForceTCPing.Store(true)
+		wakeAgentMetricsScheduler()
+	}
+	done := syncDesiredStateLocked(cfg, push.DesiredState)
+	// Guards are in-process listeners and disappear on restart even when the
+	// persistent backend service survives. Restore only after backend actions.
+	// An omitted section from an old panel preserves existing Guards; [] clears.
+	// Keep this constant branch: the lightweight binary must not link Guards.
+	if !iptablesOnlyBuild && push.GuardRules != nil {
+		syncProtocolGuardsAfterActions(cfg, state.GuardRules, done)
+	}
 	requestLocalRuntimeStateUpload()
 }
 
@@ -12687,7 +12768,7 @@ func startProtocolGuard(cfg Config, rule guardRule) {
 		server.tcpLn = ln
 	}
 	if guardUDPEnabled(rule) {
-		conn, err := net.ListenPacket("udp", listenAddress)
+		conn, err := listenUDPReplyConn("udp", listenAddress)
 		if err != nil {
 			server.close()
 			logf("protocol guard udp listen failed rule=%d port=%d: %v", rule.RuleID, rule.ListenPort, err)
@@ -13007,7 +13088,7 @@ func (s *protocolGuardServer) serveUDP() {
 			}
 			continue
 		}
-		key := clientAddr.String()
+		key := udpReplySessionKey(clientAddr)
 		sessionMu.Lock()
 		session := sessions[key]
 		if session == nil {
@@ -13060,7 +13141,12 @@ func (s *protocolGuardServer) copyUDPToClient(key string, clientAddr net.Addr, t
 			if err := s.waitRate(s.ctx, protocolGuardRateOut, n); err != nil {
 				break
 			}
-			_, _ = s.udpConn.WriteTo(buf[:n], clientAddr)
+			if _, err := s.udpConn.WriteTo(buf[:n], clientAddr); err != nil {
+				if shouldLogAgentReport(fmt.Sprintf("protocol-guard-udp-reply:%d", s.rule.RuleID), agentReportLogInterval) {
+					logf("protocol guard udp reply failed rule=%d client=%s: %v", s.rule.RuleID, key, err)
+				}
+				break
+			}
 		}
 		sessionMu.Lock()
 		if session := sessions[key]; session != nil && session.target == target {
@@ -15284,6 +15370,11 @@ func pruneAgentMemoryCaches() {
 	agentReportLogMu.Unlock()
 	actionEpochMu.Lock()
 	pruneIssuedAtMapLocked(latestActionIssuedAt, now, agentMemoryCacheRetention)
+	for key := range latestActionConfigRevision {
+		if _, exists := latestActionIssuedAt[key]; !exists {
+			delete(latestActionConfigRevision, key)
+		}
+	}
 	actionEpochMu.Unlock()
 	runtimeActionMu.Lock()
 	for key, state := range runtimeActionCache {

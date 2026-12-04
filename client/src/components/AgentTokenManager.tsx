@@ -1,5 +1,6 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import DataSectionLoading from "@/components/DataSectionLoading";
+import AgentEnrollmentManager from "@/components/AgentEnrollmentManager";
 import { SortableDragHandle, SortableItem, SortableReorderContext, useOptimisticSortableOrder, useSortableReorder } from "@/components/SortableDragHandle";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -411,6 +412,7 @@ export default function AgentTokenManager({
   const { user } = useAuth();
   const utils = trpc.useUtils();
   const [showCreate, setShowCreate] = useState(false);
+  const [showEnrollment, setShowEnrollment] = useState(false);
   const [showNewToken, setShowNewToken] = useState(false);
   const [showScript, setShowScript] = useState(false);
   const [scriptToken, setScriptToken] = useState("");
@@ -679,6 +681,7 @@ export default function AgentTokenManager({
 
   return (
     <div className={dialogOnly ? "contents" : `space-y-4 ${className || ""}`}>
+      <AgentEnrollmentManager open={showEnrollment} onOpenChange={setShowEnrollment} panelUrl={panelUrl} />
       {!dialogOnly && (
       <>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -706,6 +709,7 @@ export default function AgentTokenManager({
               <List className="h-4 w-4" />
             </Button>
           </div>}
+          <Button variant="outline" onClick={() => setShowEnrollment(true)}>自动发现 / 批量接入</Button>
           {showCreateButton && (
             <Button onClick={openCreateDialog} className="w-full gap-2 sm:w-auto">
               <Plus className="h-4 w-4" />

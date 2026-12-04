@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
 process.env.DATABASE_TYPE = "sqlite";
 
 const tcpEdge = {
@@ -12,6 +13,23 @@ const tcpEdge = {
   targetPort: 9811,
   transport: "tcp" as const,
 };
+
+test("Agent Link interval survives first-run setup and missing database tables", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-link-startup-"));
+  try {
+    for (const configured of [false, true]) {
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      const runtime = await import('./server/dbRuntime.ts');
+      if (process.env.TEST_EMPTY_DB === 'true') await runtime.connectDatabase({ type: 'sqlite', sqlite: { path: process.env.SQLITE_PATH } });
+      await import('./server/agentLinkScheduler.ts');
+      await new Promise(resolve => setTimeout(resolve, 1400));
+      console.log('first-run interval survived'); process.exit(0);
+    `], { encoding: "utf8", timeout: 15000, env: { ...process.env, DATABASE_TYPE: configured ? "sqlite" : "", TEST_EMPTY_DB: String(configured), DB_TYPE: "", DATABASE_CONFIG_PATH: path.join(directory, "database.json"), MYSQL_CONFIG_PATH: path.join(directory, "mysql.json"), SQLITE_PATH: path.join(directory, "test.db") } });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /first-run interval survived/);
+    }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
 
 test("Agent Link demand registry deduplicates a physical directed edge across consumers", async () => {
   const scheduler = await import("./agentLinkScheduler");

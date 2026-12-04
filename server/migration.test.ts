@@ -160,7 +160,7 @@ test("essential migration skips rebuildable history while SQLite direct migratio
       await runtime.closeDatabase();
 
       const legacySource = new BetterSqlite3(sourcePath);
-      legacySource.exec("DROP TABLE agent_traffic_reports");
+      legacySource.exec("DROP TABLE agent_traffic_reports; DROP TABLE agent_enrollment_claims; DROP TABLE agent_enrollment_keys");
       legacySource.close();
 
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: targetPath } });
@@ -189,6 +189,8 @@ test("essential migration skips rebuildable history while SQLite direct migratio
       assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM traffic_stat_buckets"))[0].count, 1);
       assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM agent_traffic_reports"))[0].count, 0);
       assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM auth_sessions"))[0].count, 1);
+      assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM agent_enrollment_keys"))[0].count, 0);
+      assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM agent_enrollment_claims"))[0].count, 0);
       assert.equal(Number((await runtime.queryRaw("SELECT isOnline FROM hosts WHERE id = 1"))[0].isOnline), 0);
       assert.equal(Number((await runtime.queryRaw("SELECT isRunning FROM tunnels WHERE id = 1"))[0].isRunning), 0);
       assert.deepEqual(

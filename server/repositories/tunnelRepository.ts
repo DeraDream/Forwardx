@@ -17,6 +17,7 @@ import {
 } from "../../drizzle/schema";
 import { executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw, withDatabaseTransaction } from "../dbRuntime";
 import { boolValue, quoteIdentifier, sqlCountAll } from "../dbCompat";
+import { assertIntegerConfigPorts } from "../portValidation";
 import { combineHostPortPolicyWithRange, combinePortPolicies, isPortAllowedByPolicy, pickAvailablePort, portPolicyFrom } from "../portPolicy";
 import { releaseHostPortReservations, reserveAvailableHostPort, reserveSpecificHostPort, type HostPortReservation } from "../portReservations";
 import { getHostById } from "./hostRepository";
@@ -476,6 +477,7 @@ export async function createTunnel(data: InsertTunnel) {
 }
 
 export async function updateTunnel(id: number, data: Partial<InsertTunnel>) {
+  assertIntegerConfigPorts("tunnels", data as Record<string, unknown>);
   const db = await getDb();
   if (!db) return;
   const audit = shouldAuditConfigPatch(data as any);
@@ -1956,6 +1958,7 @@ export async function getTunnelExitNodesByTunnelIds(tunnelIds: number[]) {
 }
 
 export async function replaceTunnelExitNodes(tunnelId: number, nodes: Array<Omit<InsertTunnelExitNode, "id" | "tunnelId" | "createdAt" | "updatedAt">>) {
+  for (const node of nodes) assertIntegerConfigPorts("tunnel_exit_nodes", node);
   return withDatabaseTransaction(async () => {
   const db = await getDb();
   if (!db) return;
@@ -2301,6 +2304,7 @@ export async function clearForwardRuleTunnelExitsByTunnel(tunnelId: number) {
 }
 
 export async function replaceForwardRuleTunnelExits(ruleId: number, rows: Array<Omit<InsertForwardRuleTunnelExit, "id" | "ruleId" | "createdAt" | "updatedAt">>) {
+  for (const row of rows) assertIntegerConfigPorts("forward_rule_tunnel_exits", row);
   const db = await getDb();
   if (!db) return;
   await db.delete(forwardRuleTunnelExits).where(eq(forwardRuleTunnelExits.ruleId, ruleId));
@@ -2513,6 +2517,7 @@ export async function reconcileTunnelRuleExitMappings(tunnelId: number) {
 }
 
 export async function createTunnelHops(tunnelId: number, hops: { hostId: number; listenPort: number; mimicPort?: number; connectHost?: string | null }[]) {
+  for (const hop of hops) assertIntegerConfigPorts("tunnel_hops", hop);
   return withDatabaseTransaction(async () => {
   const db = await getDb();
   if (!db || hops.length === 0) return;

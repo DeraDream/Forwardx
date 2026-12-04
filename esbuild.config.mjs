@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { readFileSync } from "node:fs";
 
 await build({
   entryPoints: {
@@ -16,6 +17,9 @@ await build({
   // Also mark node built-in modules as external
   external: [],
   sourcemap: true,
+  define: {
+    __FORWARDX_ENROLLMENT_SCRIPT__: JSON.stringify(readFileSync(new URL("./scripts/agent-enroll.sh", import.meta.url), "utf8")),
+  },
   // Resolve path aliases
   alias: {
     "@shared": "./shared",

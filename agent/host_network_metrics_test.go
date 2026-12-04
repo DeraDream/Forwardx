@@ -67,10 +67,18 @@ func TestHostNetworkTelemetryKeepsSamplingWhileSenderIsBlocked(t *testing.T) {
 		t.Fatalf("first sequence = %d", got.Sequence)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for reads.Load() < 6 && time.Now().Before(deadline) {
+	samplingContinued := false
+	for time.Now().Before(deadline) {
+		// The reader increments before sample() publishes its report, and
+		// replacing a pending report briefly empties the channel. Observe an
+		// eventual queued sample rather than asserting inside that window.
+		if reads.Load() >= 6 && len(sampler.latest) == 1 {
+			samplingContinued = true
+			break
+		}
 		time.Sleep(time.Millisecond)
 	}
-	if reads.Load() < 6 || len(sampler.latest) != 1 {
+	if !samplingContinued {
 		t.Fatal("sampler stopped or did not retain only one pending sample")
 	}
 	close(unblock)

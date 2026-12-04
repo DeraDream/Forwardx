@@ -52,6 +52,7 @@ import {
 import { buildAgentLinkEdgeKey } from "../shared/agentLink";
 import { buildRuleEndpointKey, buildServiceHealthKey } from "../shared/probeStorage";
 import { assertPortNotSystemReserved } from "./systemReservedPorts";
+import { assertIntegerConfigPorts } from "./portValidation";
 
 export type MigrationJobStatus = "pending" | "running" | "success" | "failed";
 
@@ -190,6 +191,8 @@ const MIGRATION_RUNTIME_TIMEOUT_MS = Math.max(
 );
 const MIGRATION_RUNTIME_POLL_MS = 2_000;
 const DIRECT_SQLITE_OPTIONAL_SOURCE_TABLES = new Set([
+  "agent_enrollment_keys",
+  "agent_enrollment_claims",
   "agent_traffic_reports",
   "agent_link_latest",
   "agent_link_latency_stats",
@@ -471,6 +474,7 @@ const migrationBoolColumns = new Map(
 
 function normalizeImportPayload(table: string, row: Record<string, any>) {
   const normalized = compact(row);
+  assertIntegerConfigPorts(table, normalized);
   for (const column of migrationBoolColumns.get(table) || []) {
     const value = normalized[column];
     if (value === undefined || value === null) continue;
@@ -1617,6 +1621,7 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
         "postgresqlDatabase",
         "sqlitePath",
         "setupDataChoice",
+        "agentEnrollmentEnabled",
         "panelPublicUrl",
         "migratedToPanelUrl",
         "migratedAt",

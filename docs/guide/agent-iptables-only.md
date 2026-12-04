@@ -1,11 +1,15 @@
 # 离线安装：仅 Agent + iptables
 
-v1.0.2 构建生成 `forwardx-agent-iptables-only-v1.0.2-linux-amd64.tar.gz` 和 `forwardx-agent-iptables-only-v1.0.2-linux-arm64.tar.gz`。包内是独立编译的 `iptablesonly` Agent 二进制、`VERSION` 版本文件、systemd 安装脚本和 `forwardx` 本地菜单。轻量包版本由 `agent/IPTABLES_ONLY_VERSION` 独立维护（当前 `1.0.2`），不会改变标准 Agent 的 `AGENT_VERSION` 或触发普通 Agent 的更新提示；Agent 上报 `协议兼容版本-iptables-only.轻量包版本`，面板仍下发 iptables 规则和接收心跳，但把轻量 Agent 从标准更新检查、升级候选及标准升级指令中排除。轻量版通过单独的 `scripts/build-agent-iptables-only.sh` 和 `.github/workflows/release-agent-iptables-only.yml` 构建发布，标准 Agent Release 不包含该包；发布新版本时调整版本文件并创建匹配的 `iptables-only-vX.Y.Z` 标签。包内 `VERSION` 和 Agent 日志显示轻量包版本。**不含 iptables**，也不安装 GOST、FXP、Realm、socat、Nginx 或 mimic。使用前请在 VPS 上通过系统包管理器安装 `iptables`，并确保内核支持所需的 NAT/转发功能。仅支持 systemd 主机。
+v1.0.14 构建生成 `forwardx-agent-iptables-only-v1.0.14-linux-amd64.tar.gz` 和 `forwardx-agent-iptables-only-v1.0.14-linux-arm64.tar.gz`。包内是独立编译的 `iptablesonly` Agent 二进制、`VERSION` 版本文件、systemd 安装脚本和 `forwardx` 本地菜单。轻量包版本由 `agent/IPTABLES_ONLY_VERSION` 独立维护（当前 `1.0.14`），不会改变标准 Agent 的 `AGENT_VERSION` 或触发普通 Agent 的更新提示；Agent 上报 `协议兼容版本-iptables-only.轻量包版本`，面板仍下发 iptables 规则和接收心跳，但把轻量 Agent 从标准更新检查、升级候选及标准升级指令中排除。轻量版通过单独的 `scripts/build-agent-iptables-only.sh` 和 `.github/workflows/release-agent-iptables-only.yml` 构建发布，标准 Agent Release 不包含该包；发布新版本时调整版本文件并创建匹配的 `iptables-only-vX.Y.Z` 标签。包内 `VERSION` 和 Agent 日志显示轻量包版本。**不含 iptables**，也不安装 GOST、FXP、Realm、socat、Nginx 或 mimic。使用前请在 VPS 上通过系统包管理器安装 `iptables`，并确保内核支持所需的 NAT/转发功能。仅支持 systemd 主机。
+
+轻量版与标准版共享配置代次与 SSE / 心跳乱序防护，但不执行标准版的 Guard 恢复，也不因此增加隧道、GOST、FXP、WireGuard、插件或测速运行时。标准版的多 IP UDP Guard 回包与重启恢复修复不改变轻量版的纯内核转发边界。仅升级面板不能更新已安装的 Agent 二进制，轻量版仍需使用自己的安装包手动升级。
+
+如果使用面板的「自动发现 / 批量接入」，先上传并解压本地轻量包，再复制弹窗中的**轻量版**命令并填写包目录。引导脚本需要系统 `python3`，仅通过 HTTPS 领取独立 Token 后调用本地 `install.sh`，不会下载标准安装器或其他转发运行时；安装失败时保留 `/etc/forwardx/agent/enrollment/` 重试。不要用标准版批量命令安装轻量主机，脚本检测到已安装轻量二进制时也会拒绝标准安装。
 
 1. 在能下载 Release 的机器获取对应架构的压缩包，传到目标 VPS，解压：
 
    ```bash
-   tar -xzf forwardx-agent-iptables-only-v1.0.2-linux-amd64.tar.gz
+   tar -xzf forwardx-agent-iptables-only-v1.0.14-linux-amd64.tar.gz
    ```
 
 2. 在目标 VPS 上运行安装脚本：

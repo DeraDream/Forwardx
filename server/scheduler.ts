@@ -3,6 +3,7 @@ import { pushAgentRefresh, pushAgentSelfTest } from "./agentEvents";
 import { appendPanelLog } from "./_core/panelLogger";
 import { parseSelfTestMeta } from "./agentRouteUtils";
 import { getEmailConfig, sendMail } from "./email";
+import { runEmailReminderSweep } from "./emailReminders";
 import { sendTelegramMessage } from "./telegramBot";
 import { recordTunnelHopTestResult } from "./tunnelHopTestState";
 import { withBranchedTunnelTest } from "./tunnelBranchTopology";
@@ -405,43 +406,14 @@ function dayKey(prefix: string, userId: number) {
 
 async function runEmailReminders() {
   try {
-    const config = await getEmailConfig();
-    if (!config.enabled) return;
-    const users = await db.getUserTrafficSummaries();
-    const now = Date.now();
-
-    for (const user of users as any[]) {
-      if (!user.email) continue;
-
-      if (config.expiryReminder && user.expiresAt) {
-        const expiresAt = new Date(user.expiresAt).getTime();
-        const daysLeft = Math.ceil((expiresAt - now) / (24 * 60 * 60 * 1000));
-        const key = dayKey(`emailReminder:expiry:${daysLeft}`, user.id);
-        if (daysLeft >= 0 && daysLeft <= 3 && !(await db.getSetting(key))) {
-          await sendMail({
-            to: user.email,
-            subject: "ForwardX 套餐到期提醒",
-            text: `你的 ForwardX 套餐将在 ${daysLeft} 天后到期，请及时续费或联系管理员。`,
-          });
-          await db.setSetting(key, "sent");
-        }
-      }
-
-      if (config.trafficReminder && Number(user.trafficLimit || 0) > 0) {
-        const used = Number(user.trafficUsed || 0);
-        const limit = Number(user.trafficLimit || 0);
-        const leftPercent = Math.max(0, Math.round(((limit - used) / limit) * 100));
-        const key = dayKey("emailReminder:traffic", user.id);
-        if (leftPercent <= config.trafficReminderThreshold && !(await db.getSetting(key))) {
-          await sendMail({
-            to: user.email,
-            subject: "ForwardX 流量余量提醒",
-            text: `你的 ForwardX 流量剩余约 ${leftPercent}%，请及时续费或联系管理员。`,
-          });
-          await db.setSetting(key, "sent");
-        }
-      }
-    }
+    await runEmailReminderSweep({
+      getConfig: getEmailConfig,
+      getUsers: db.getUserTrafficSummaries,
+      getSetting: db.getSetting,
+      setSetting: db.setSetting,
+      sendMail,
+      onError: (userId, kind, error) => console.error(`[Scheduler] Email reminder failed user=${userId} kind=${kind}:`, error),
+    });
   } catch (error) {
     console.error("[Scheduler] Email reminder error:", error);
   }

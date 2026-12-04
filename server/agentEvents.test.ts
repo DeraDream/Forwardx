@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
+import { decryptPayload } from "./agentCrypto";
 import {
   pushAgentSupportBundle,
+  pushAgentDesiredState,
   markHostTopologyTrafficWatching,
   isHostTopologyTrafficWatching,
   stopHostTopologyTrafficWatching,
@@ -55,6 +57,24 @@ class FakeEventResponse extends EventEmitter {
 function asResponse(value: FakeEventResponse) {
   return value as any;
 }
+
+test("Agent SSE preserves Guard snapshots, signatures, and explicit empty replacement", () => {
+  const response = new FakeEventResponse();
+  const token = "guard-recovery-test-token";
+  const stream = registerAgentEventClient(910_010, token, asResponse(response));
+  try {
+    for (const guardRules of [[{ ruleId: 1, listenPort: 23001, targetPort: 23002 }], []]) {
+      const payload = {
+        desiredState: { configRevision: 31, actions: [] },
+        guardRules,
+        stateSignatures: { guardRules: guardRules.length ? "present" : "empty" },
+      };
+      assert.equal(pushAgentDesiredState(910_010, payload), true);
+      const envelope = JSON.parse(response.writes.at(-1)!.split("data: ")[1].trim());
+      assert.deepEqual(decryptPayload(envelope, token), { type: "agent-desired-state", data: payload });
+    }
+  } finally { stream.close(); }
+});
 
 test("Agent SSE queues complete event frames until the response drains", () => {
   const response = new FakeEventResponse();

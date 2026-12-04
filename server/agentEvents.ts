@@ -490,6 +490,7 @@ export function pushAgentDesiredState(
     runningRules?: unknown[];
     ruleLatencyProbes?: unknown[];
     topologySegmentProbes?: unknown[];
+    guardRules?: unknown[];
     stateSignatures?: Record<string, string>;
   }
 ) {

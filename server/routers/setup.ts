@@ -281,6 +281,10 @@ async function clearExistingPanelData() {
   await ensureDatabaseSchema();
   await withDatabaseTransaction(async () => {
     const settings = await getAllSettings();
+    // Ephemeral enrollment credentials are not in structured migration data,
+    // but must not survive a deliberate reset to an empty panel.
+    await executeRaw(`DELETE FROM ${quoteIdentifier("agent_enrollment_claims")}`);
+    await executeRaw(`DELETE FROM ${quoteIdentifier("agent_enrollment_keys")}`);
     for (const table of [...MIGRATION_TABLES].reverse()) {
       await executeRaw(`DELETE FROM ${quoteIdentifier(table)}`);
     }

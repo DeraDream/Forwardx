@@ -29,7 +29,7 @@ for arch in amd64 arm64; do
   go tool nm "$package_dir/agent-audit" > "$package_dir/audit-symbols"
   go version -m "$package_dir/agent-audit" > "$package_dir/audit-modules"
   strings -a "$package_dir/forwardx-agent" > "$package_dir/audit-strings"
-  if grep -Eq ' T main\.(handleIperf3Task|startIperf3Server|startFXPProcess|startFailoverProxy|startProtocolGuard|startPluginAgentTaskWorkers|runPluginAgentTask|applyWireGuardRuntime|wireGuardRuntimeReady|readGostRuntimeServiceListens|ensureLinkSpeedSSLocal|handleStandardSelfTest)' "$package_dir/audit-symbols" ||
+  if grep -Eq ' T main\.(handleIperf3Task|startIperf3Server|startFXPProcess|startFailoverProxy|startProtocolGuard|syncProtocolGuardsAfterActions|listenUDPReplyConn|startPluginAgentTaskWorkers|runPluginAgentTask|applyWireGuardRuntime|wireGuardRuntimeReady|readGostRuntimeServiceListens|ensureLinkSpeedSSLocal|handleStandardSelfTest)' "$package_dir/audit-symbols" ||
      grep -Eq 'golang.zx2c4.com/wireguard|gvisor.dev/gvisor' "$package_dir/audit-modules" ||
      grep -Eiq 'shadowsocks-rust/releases|(^|[^[:alnum:]])(sslocal|ssserver)([^[:alnum:]]|$)' "$package_dir/audit-strings"; then
     echo "Refusing kernel-only release: non-kernel executable code remains in $arch binary" >&2

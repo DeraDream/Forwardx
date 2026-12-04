@@ -1,4 +1,5 @@
 import fs from "fs";
+import { assertIntegerConfigPorts } from "./portValidation";
 import path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { drizzle as drizzleMysql } from "drizzle-orm/mysql2";
@@ -880,6 +881,7 @@ export function rawAffectedRows(result: any) {
 }
 
 export async function insertAndGetId(tableName: string, values: Record<string, any>): Promise<number> {
+  assertIntegerConfigPorts(tableName, values);
   if (_kind === "mysql" || _kind === "postgresql") {
     const columns = Object.keys(values).filter((key) => values[key] !== undefined);
     const placeholders = columns.map(() => "?").join(", ");

@@ -17,6 +17,7 @@ ForwardX 通过轻量 Agent 统一管理多台 Linux 服务器上的端口转发
 ## 主要功能
 
 - 创建 TCP、UDP 或 TCP+UDP 规则，支持 `iptables`、`nftables`、`realm`、`socat`、`gost` 和 `nginx`。
+- 通过限时、限量接入凭证自动发现并批量接入主机，每台机器领取独立 Agent Token；默认关闭，支持停用、轮换与安装重试。
 - 管理 GOST、ForwardX V1/V2 和 Nginx Stream 隧道，支持多跳、入口组、出口组和多出口。
 - 使用转发链组织固定的入口、中转和出口路径。
 - 使用转发组和 DDNS 实现多入口故障转移，支持 Cloudflare、华为云、阿里云、腾讯云 DNSPod 和 Webhook。

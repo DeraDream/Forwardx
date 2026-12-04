@@ -167,6 +167,7 @@ export function selectAgentTrafficReportInterval(input: {
 export type AgentStableHeartbeatPlan = {
   plannedAt: number;
   configRevision: number;
+  configEpoch?: string;
   desiredStateHash: string;
   localStateSignature: string;
   stateSignatures: Record<string, string>;

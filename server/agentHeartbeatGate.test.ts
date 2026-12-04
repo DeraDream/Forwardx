@@ -250,12 +250,16 @@ test("resource rate limits use the strictest configured scope", () => {
   }), { mbps: 120, scope: "user-7-host-3-group-19" });
 });
 
-test("running process-backed Guards remain in desired reconciliation", () => {
+test("process and kernel backends using Guards remain in desired reconciliation after restart", () => {
   for (const forwardType of ["gost", "realm", "socat", "nginx"]) {
     assert.equal(shouldReconcileProtocolGuardBackend(true, forwardType), true, forwardType);
   }
   assert.equal(shouldReconcileProtocolGuardBackend(false, "realm"), false);
-  assert.equal(shouldReconcileProtocolGuardBackend(true, "iptables"), false);
+  for (const forwardType of ["iptables", "nftables"]) {
+    assert.equal(shouldReconcileProtocolGuardBackend(true, forwardType), true, forwardType);
+    assert.equal(shouldReconcileProtocolGuardBackend(false, forwardType), false, forwardType);
+  }
+  assert.equal(shouldReconcileProtocolGuardBackend(true, "unsupported"), false);
 });
 
 test("Nginx guard strips received PROXY headers unless downstream sending is enabled", () => {

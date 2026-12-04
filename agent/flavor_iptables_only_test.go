@@ -36,6 +36,21 @@ func TestKernelOnlyActionGate(t *testing.T) {
 	}
 }
 
+func TestIptablesOnlySSEIgnoresGuardRecovery(t *testing.T) {
+	isolateReconciliationOrder(t)
+	generation := protocolGuardSyncGeneration.Load()
+	handleAgentDesiredStatePush(Config{}, agentDesiredStatePush{
+		DesiredState: &desiredState{ConfigRevision: 41},
+		GuardRules:   []guardRule{{RuleID: 1, ListenPort: 24001, TargetIP: "127.0.0.1", TargetPort: 24002}},
+	})
+	if protocolGuardSyncGeneration.Load() != generation {
+		t.Fatal("lightweight Agent must not start Guard recovery")
+	}
+	if len(applyHeartbeatState(heartbeatResp{}).GuardRules) != 0 {
+		t.Fatal("lightweight SSE must not cache standard Guard configuration")
+	}
+}
+
 func TestIptablesOnlyBuildNeverStartsPanelUpgrade(t *testing.T) {
 	if !iptablesOnlyBuild {
 		t.Fatal("iptables-only build flag is not enabled")

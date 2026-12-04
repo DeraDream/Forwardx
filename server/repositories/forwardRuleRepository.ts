@@ -1,6 +1,7 @@
 ﻿import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { forwardGroupMembers, forwardGroups, forwardRuleTunnelExits, forwardRules, InsertForwardRule, tunnels } from "../../drizzle/schema";
 import { executeRaw, getDb, insertAndGetId, nowDate } from "../dbRuntime";
+import { assertIntegerConfigPorts } from "../portValidation";
 import { queryRaw } from "../dbRuntime";
 import { boolLiteral, boolValue, inList, quoteIdentifier } from "../dbCompat";
 import { describePortPolicy, isPortAllowedByPolicy, portPolicyFrom, portPolicyHasRestriction, type PortPolicySource } from "../portPolicy";
@@ -1074,6 +1075,7 @@ export async function reorderForwardRules(category: ForwardRuleSortCategory, ids
 }
 
 export async function updateForwardRule(id: number, data: Partial<InsertForwardRule>) {
+  assertIntegerConfigPorts("forward_rules", data as Record<string, unknown>);
   const db = await getDb();
   if (!db) return;
   const audit = shouldAuditConfigPatch(data as any);

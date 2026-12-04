@@ -2,6 +2,7 @@ import type { Pool } from "mysql2/promise";
 import type Database from "better-sqlite3";
 import type pg from "pg";
 import { getDatabaseKind, getPool, getPostgresPool, getSqlite } from "./dbRuntime";
+import { repairSqliteFractionalPorts } from "./fractionalPortRepair";
 
 export type ColumnType = "id" | "text" | "longtext" | "varchar" | "int" | "bigint" | "bool" | "epoch";
 
@@ -547,6 +548,10 @@ const tables: TableDef[] = [
   { name: "host_probe_services", columns: [c("id", "id"), c("name", "text", { notNull: true }), c("method", "varchar", { length: 16, notNull: true, default: "tcping" }), c("targetIp", "text", { notNull: true }), c("targetPort", "int"), c("hostScope", "varchar", { length: 16, notNull: true, default: "all" }), c("hostIds", "text"), c("excludeHostIds", "text"), c("intervalSeconds", "int", { notNull: true, default: 30 }), c("isEnabled", "bool", { notNull: true, default: true }), c("sortOrder", "int", { notNull: true, default: 0 }), c("userId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" }), c("updatedAt", "epoch", { notNull: true, default: "now" })], indexes: [["userId", "sortOrder"], ["userId", "createdAt"], ["isEnabled"], ["hostScope"]] },
   { name: "host_probe_service_stats", columns: [c("id", "id"), c("serviceId", "int", { notNull: true }), c("hostId", "int", { notNull: true }), c("latencyMs", "int"), c("isTimeout", "bool", { notNull: true, default: false }), c("probeCount", "int", { notNull: true, default: 1 }), c("probeSuccesses", "int", { notNull: true, default: 0 }), c("recordedAt", "epoch", { notNull: true, default: "now" })], indexes: [["serviceId", "recordedAt"], ["hostId", "recordedAt"], ["recordedAt", "serviceId"]] },
   { name: "ip_geo_cache", columns: [c("id", "id"), c("address", "varchar", { length: 253, notNull: true }), c("resolvedAddress", "varchar", { length: 64, notNull: true }), c("geoCountryCode", "varchar", { length: 8, notNull: true }), c("geoCountryName", "text"), c("geoRegion", "text"), c("geoEmoji", "varchar", { length: 16 }), c("geoLatitudeMicro", "int"), c("geoLongitudeMicro", "int"), c("provider", "varchar", { length: 32, notNull: true, default: "ipapi.co" }), c("fetchedAt", "epoch", { notNull: true, default: "now" }), c("expiresAt", "epoch", { notNull: true })], unique: [["address"]], indexes: [["resolvedAddress"], ["expiresAt"]] },
+  // Enrollment keys/claims are ephemeral and intentionally excluded from
+  // MIGRATION_TABLES. Enrolled hosts and their ordinary Agent Tokens migrate.
+  { name: "agent_enrollment_keys", columns: [c("id", "id"), c("publicId", "varchar", { length: 32, notNull: true }), c("secretHash", "varchar", { length: 64, notNull: true }), c("name", "varchar", { length: 128, notNull: true }), c("userId", "int", { notNull: true }), c("isEnabled", "bool", { notNull: true, default: true }), c("maxHosts", "int", { notNull: true }), c("usedCount", "int", { notNull: true, default: 0 }), c("expiresAt", "epoch", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" })], unique: [["publicId"]], indexes: [["userId"], ["createdAt"]] },
+  { name: "agent_enrollment_claims", columns: [c("id", "id"), c("identityHash", "varchar", { length: 64, notNull: true }), c("keyId", "int", { notNull: true }), c("tokenId", "int", { notNull: true }), c("hostId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" })], unique: [["identityHash"]], indexes: [["keyId", "id"], ["hostId"]] },
   { name: "agent_tokens", columns: [c("id", "id"), c("token", "text", { notNull: true }), c("hostId", "int"), c("description", "text"), c("isUsed", "bool", { notNull: true, default: false }), c("sortOrder", "int", { notNull: true, default: 0 }), c("userId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" })], unique: [["token"]], indexes: [["userId"], ["userId", "sortOrder"]] },
   { name: "tcping_stats", columns: [c("id", "id"), c("ruleId", "int", { notNull: true }), c("hostId", "int", { notNull: true }), c("latencyMs", "int"), c("isTimeout", "bool", { notNull: true, default: false }), c("probeCount", "int", { notNull: true, default: 1 }), c("probeSuccesses", "int", { notNull: true, default: 0 }), c("healthStatus", "varchar", { length: 16 }), c("healthPending", "bool", { notNull: true, default: false }), c("recordedAt", "epoch", { notNull: true, default: "now" })], indexes: [["ruleId", "recordedAt"], ["hostId", "recordedAt"], ["recordedAt", "ruleId"], ["recordedAt", "hostId"]] },
   // One row per measured physical forwarding segment. Segment keys are derived
@@ -837,6 +842,7 @@ function ensureSqliteSchema(sqlite: Database.Database) {
       "INSERT OR IGNORE INTO system_settings (key, value, updatedAt) VALUES (?, ?, unixepoch())",
     ).run(key, value);
   }
+  repairSqliteFractionalPorts(sqlite);
   backfillSqliteLastAutoTrafficReset(sqlite);
   backfillSqliteTopologySnapshot(sqlite);
 }

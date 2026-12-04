@@ -31,6 +31,7 @@ const MAX_DEMANDS = 10_000;
 let nextBackgroundAt = 0;
 let nextInteractiveAt = 0;
 let schedulerRunning = false;
+let nextSchedulerErrorLogAt = 0;
 let nextTerminalTaskCleanupAt = 0;
 let latestRound: { probeRoundId: string; mode: AgentLinkDemandMode; requested: number; queued: number; errors: number; startedAt: number } | null = null;
 
@@ -197,6 +198,9 @@ async function schedulerTick() {
   if (schedulerRunning) return;
   schedulerRunning = true;
   try {
+    // The module is imported before the first-run database wizard finishes.
+    // Do not execute raw cleanup SQL until a database is available.
+    if (!(await db.getDb())) return;
     const now = Date.now();
     // Do this even with no active demand: an already dispatched task still
     // needs a durable timeout sample when its source Agent never reports.
@@ -219,6 +223,13 @@ async function schedulerTick() {
     if (runBackground) {
       await runAgentLinkProbeRound("background");
       nextBackgroundAt = Date.now() + jitteredBackgroundInterval();
+    }
+  } catch (error) {
+    // setInterval cannot consume a rejected Promise. Keep transient database
+    // failures local to this tick instead of terminating the entire panel.
+    if (Date.now() >= nextSchedulerErrorLogAt) {
+      nextSchedulerErrorLogAt = Date.now() + 60_000;
+      console.warn("[AgentLink] scheduler tick failed:", error instanceof Error ? error.message : String(error));
     }
   } finally {
     schedulerRunning = false;

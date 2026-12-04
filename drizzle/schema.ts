@@ -994,6 +994,30 @@ export const agentTokens = table("agent_tokens", {
 export type AgentToken = typeof agentTokens.$inferSelect;
 export type InsertAgentToken = typeof agentTokens.$inferInsert;
 
+// Short-lived enrollment credentials are separate from runtime Agent Tokens.
+// They are intentionally not included in structured panel migrations.
+export const agentEnrollmentKeys = table("agent_enrollment_keys", {
+  id: serial("id"),
+  publicId: varchar("publicId", { length: 32 }).notNull().unique(),
+  secretHash: varchar("secretHash", { length: 64 }).notNull(),
+  name: varchar("name", { length: 128 }).notNull(),
+  userId: int("userId").notNull(),
+  isEnabled: boolean("isEnabled").notNull().default(true),
+  maxHosts: int("maxHosts").notNull(),
+  usedCount: int("usedCount").notNull().default(0),
+  expiresAt: epoch("expiresAt").notNull(),
+  createdAt: epoch("createdAt").notNull().default(nowDefault()),
+});
+export const agentEnrollmentClaims = table("agent_enrollment_claims", {
+  id: serial("id"),
+  // Globally unique digest binds an unguessable local identity to one key.
+  identityHash: varchar("identityHash", { length: 64 }).notNull().unique(),
+  keyId: int("keyId").notNull(),
+  tokenId: int("tokenId").notNull(),
+  hostId: int("hostId").notNull(),
+  createdAt: epoch("createdAt").notNull().default(nowDefault()),
+});
+
 export const forwardTests = table("forward_tests", {
   id: serial("id"),
   ruleId: int("ruleId").notNull(),

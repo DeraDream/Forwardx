@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { nanoid } from "nanoid";
-import { protectedProcedure, router } from "../_core/trpc";
+import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
+import {
+  countAgentEnrollmentKeys, createAgentEnrollmentKey, enrollmentKeyInput, getAgentEnrollmentEnabled, listAgentEnrollmentKeys,
+  listAgentEnrollmentMembers, rotateAgentEnrollmentKey, setAgentEnrollmentEnabled, updateAgentEnrollmentKey,
+} from "../agentEnrollment";
 import * as db from "../db";
 import { maskToken } from "./helpers";
 
@@ -18,6 +22,14 @@ function ruleOwnerSummary(owners: Array<{ userId: number; username: string | nul
 }
 
 export const agentTokensRouter = router({
+  enrollmentStatus: adminProcedure.input(z.object({ page: z.number().int().min(1).max(10000).default(1) }).optional()).query(async ({ input }) => ({ enabled: await getAgentEnrollmentEnabled(), keys: await listAgentEnrollmentKeys(input?.page || 1, 20), total: await countAgentEnrollmentKeys() })),
+  setEnrollmentEnabled: adminProcedure.input(z.object({ enabled: z.boolean() })).mutation(({ input }) => setAgentEnrollmentEnabled(input.enabled)),
+  createEnrollmentKey: adminProcedure.input(enrollmentKeyInput).mutation(({ ctx, input }) => createAgentEnrollmentKey(ctx.user.id, input)),
+  updateEnrollmentKey: adminProcedure.input(z.object({ id: z.number().int().positive(), isEnabled: z.boolean().optional(), maxHosts: z.number().int().min(1).max(10_000).optional(), expiresInHours: z.number().int().min(1).max(720).optional() }))
+    .mutation(({ input: { id, ...patch } }) => updateAgentEnrollmentKey(id, patch)),
+  rotateEnrollmentKey: adminProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ input }) => rotateAgentEnrollmentKey(input.id)),
+  enrollmentMembers: adminProcedure.input(z.object({ id: z.number().int().positive(), page: z.number().int().min(1).max(10000).default(1), pageSize: z.number().int().min(1).max(100).default(50) }))
+    .query(({ input }) => listAgentEnrollmentMembers(input.id, input.page, input.pageSize)),
   list: protectedProcedure.query(async ({ ctx }) => {
     const isAdmin = ctx.user.role === "admin";
     const tokens = await db.getAgentTokens(isAdmin ? undefined : ctx.user.id);

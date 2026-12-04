@@ -4,6 +4,8 @@ import { AGENT_VERSION } from "./_core/systemRouter";
 import { AGENT_ASSET_NAME_SET, getOrFetchAgentAssetPath } from "./agentAssets";
 import { appendPanelLog } from "./_core/panelLogger";
 import { generateInstallScript } from "./agentInstallScripts";
+import { registerAgentDownloadRoutes } from "./agentDownloadRoutes";
+import { registerAgentEnrollmentRoutes } from "./agentEnrollmentRoutes";
 import { isNginxForwardProtocolEnabled } from "../shared/forwardTypes";
 import { registerAgentEventClient, unregisterAgentEventClient } from "./agentEvents";
 import { agentEncryptionMiddleware, getAgentTunneledPath } from "./agentEncryptionMiddleware";
@@ -40,6 +42,8 @@ import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 
 const agentRouter = Router();
 const agentApiRouter = Router();
+// Enrollment credentials never pass through the runtime Agent auth middleware.
+registerAgentEnrollmentRoutes(agentRouter);
 const VERBOSE_AGENT_EVENTS = /^(1|true|yes|on)$/i.test(String(process.env.FORWARDX_VERBOSE_AGENT_EVENTS || ""));
 
 function parseForwardProtocolSettings(value: string | null | undefined) {
@@ -465,45 +469,29 @@ agentApiRouter.post("/api/agent/migration-rollback", async (req: Request, res: R
 
 agentRouter.use(agentApiRouter);
 
-agentRouter.get("/api/agent/install.sh", async (req: Request, res: Response) => {
-  const panelUrl = await resolvePanelUrl(req);
-  const settings = await db.getAllSettings();
-  const panelMigration = await getPanelMigrationAgentDirective();
-  const abortedFallbackActive = panelMigration?.state === "aborted"
-    && !!panelMigration.startedAt
-    && Math.floor(Date.now() / 1000) - panelMigration.startedAt <= 60 * 60;
-  const migrationFallbackEnabled = panelMigration?.state === "preparing"
-    || panelMigration?.state === "committing"
-    || abortedFallbackActive;
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.send(generateInstallScript(panelUrl, {
-    githubAcceleratorEnabled: settings.githubAcceleratorEnabled === "true",
-    githubAcceleratorUrl: settings.githubAcceleratorUrl || "",
-    preferPanelInstall: settings.agentPreferPanelInstall === "true",
-    installNginx: isNginxForwardProtocolEnabled(parseForwardProtocolSettings(settings.forwardProtocols)),
-    migrationFallbackPanelUrl: migrationFallbackEnabled ? panelMigration?.fallbackPanelUrl : undefined,
-    panelMigrationId: migrationFallbackEnabled ? panelMigration?.id : undefined,
-    panelMigrationStartedAt: migrationFallbackEnabled ? panelMigration?.startedAt : undefined,
-  }));
-});
-
-agentRouter.get("/api/agent/assets/:version/:asset", async (req: Request, res: Response) => {
-  const version = String(req.params.version || "").trim().replace(/^v/i, "");
-  const asset = String(req.params.asset || "").trim();
-  if (!/^\d+\.\d+\.\d+$/.test(version) || !AGENT_ASSET_NAME_SET.has(asset)) {
-    res.status(404).send("Not found");
-    return;
-  }
-
-  const filePath = await getOrFetchAgentAssetPath(version, asset);
-  if (!filePath) {
-    res.status(503).send("Agent asset not available");
-    return;
-  }
-  res.setHeader("Content-Type", "application/octet-stream");
-  res.setHeader("Cache-Control", "no-store");
-  res.setHeader("Content-Disposition", `attachment; filename="${asset}"`);
-  res.sendFile(filePath);
+registerAgentDownloadRoutes(agentRouter, {
+  assetNames: AGENT_ASSET_NAME_SET,
+  getAssetPath: getOrFetchAgentAssetPath,
+  getInstallScript: async (req) => {
+    const panelUrl = await resolvePanelUrl(req);
+    const settings = await db.getAllSettings();
+    const panelMigration = await getPanelMigrationAgentDirective();
+    const abortedFallbackActive = panelMigration?.state === "aborted"
+      && !!panelMigration.startedAt
+      && Math.floor(Date.now() / 1000) - panelMigration.startedAt <= 60 * 60;
+    const migrationFallbackEnabled = panelMigration?.state === "preparing"
+      || panelMigration?.state === "committing"
+      || abortedFallbackActive;
+    return generateInstallScript(panelUrl, {
+      githubAcceleratorEnabled: settings.githubAcceleratorEnabled === "true",
+      githubAcceleratorUrl: settings.githubAcceleratorUrl || "",
+      preferPanelInstall: settings.agentPreferPanelInstall === "true",
+      installNginx: isNginxForwardProtocolEnabled(parseForwardProtocolSettings(settings.forwardProtocols)),
+      migrationFallbackPanelUrl: migrationFallbackEnabled ? panelMigration?.fallbackPanelUrl : undefined,
+      panelMigrationId: migrationFallbackEnabled ? panelMigration?.id : undefined,
+      panelMigrationStartedAt: migrationFallbackEnabled ? panelMigration?.startedAt : undefined,
+    });
+  },
 });
 
 export { agentRouter };

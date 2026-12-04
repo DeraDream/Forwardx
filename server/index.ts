@@ -138,6 +138,7 @@ async function startServer() {
   // request limit restricted to this authenticated import procedure.
   app.use("/api/trpc/system.importPanelBackup", express.json({ limit: "130mb" }));
   // Plugin archives are accepted as base64 JSON and can expand beyond the 5 MB binary limit.
+  app.use("/api/agent/enroll", express.json({ limit: "2kb" }));
   app.use(express.json({ limit: "10mb" }));
   app.use(express.urlencoded({ limit: "1mb", extended: true }));
   app.use(authCapRouter);

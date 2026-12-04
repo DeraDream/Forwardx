@@ -55,42 +55,53 @@ var desiredLastReceivedHash string
 var desiredLastAppliedHash string
 var desiredLastAppliedAggregate bool
 
-func rememberDesiredStateReceived(state *desiredState) {
-	if state == nil {
-		return
+func rememberDesiredStateReceived(state *desiredState) bool {
+	if state == nil || controllerMessageIsObsolete(state.controllerURL) || state.ConfigEpoch != currentDesiredConfigEpoch() {
+		return false
 	}
 	desiredRevisionMu.Lock()
-	if state.ConfigRevision >= desiredLastReceivedRevision {
-		desiredLastReceivedRevision = state.ConfigRevision
-		desiredLastReceivedHash = strings.TrimSpace(state.ConfigHash)
+	defer desiredRevisionMu.Unlock()
+	if controllerMessageIsObsolete(state.controllerURL) || state.ConfigEpoch != currentDesiredConfigEpoch() {
+		return false
 	}
-	desiredRevisionMu.Unlock()
+	if desiredLastReceivedRevision > 0 && state.ConfigRevision < desiredLastReceivedRevision {
+		return false
+	}
+	desiredLastReceivedRevision = state.ConfigRevision
+	desiredLastReceivedHash = strings.TrimSpace(state.ConfigHash)
+	return true
 }
 
 func rememberDesiredActionApplied(a action) {
-	if a.ConfigRevision <= 0 {
+	if a.ConfigRevision <= 0 || actionMessageIsObsolete(a) {
 		return
 	}
 	desiredRevisionMu.Lock()
+	defer desiredRevisionMu.Unlock()
+	if actionMessageIsObsolete(a) {
+		return
+	}
 	if a.ConfigRevision > desiredLastAppliedRevision || (a.ConfigRevision == desiredLastAppliedRevision && !desiredLastAppliedAggregate) {
 		desiredLastAppliedRevision = a.ConfigRevision
 		desiredLastAppliedHash = strings.TrimSpace(a.ConfigHash)
 		desiredLastAppliedAggregate = false
 	}
-	desiredRevisionMu.Unlock()
 }
 
 func rememberDesiredStateApplied(state *desiredState) {
-	if state == nil || state.ConfigRevision < 0 || strings.TrimSpace(state.ConfigHash) == "" {
+	if state == nil || controllerMessageIsObsolete(state.controllerURL) || state.ConfigEpoch != currentDesiredConfigEpoch() || state.ConfigRevision < 0 || strings.TrimSpace(state.ConfigHash) == "" {
 		return
 	}
 	desiredRevisionMu.Lock()
+	defer desiredRevisionMu.Unlock()
+	if controllerMessageIsObsolete(state.controllerURL) || state.ConfigEpoch != currentDesiredConfigEpoch() {
+		return
+	}
 	if state.ConfigRevision >= desiredLastAppliedRevision {
 		desiredLastAppliedRevision = state.ConfigRevision
 		desiredLastAppliedHash = strings.TrimSpace(state.ConfigHash)
 		desiredLastAppliedAggregate = true
 	}
-	desiredRevisionMu.Unlock()
 }
 
 func desiredRevisionSnapshot() (int64, int64, string, string) {
@@ -136,8 +147,14 @@ func (b *actionIngressBuffer) push(job actionJob) (int, *actionJob) {
 		b.byKey = map[string]*actionIngressItem{}
 	}
 	var replaced *actionJob
+	if actionMessageIsObsolete(job.action) {
+		return b.active, &job
+	}
 	if key != "" {
 		if current := b.byKey[key]; current != nil && current.active {
+			if job.action.controllerURL == current.job.action.controllerURL && job.action.configEpoch == current.job.action.configEpoch && compareActionGeneration(job.action, current.job.action) < 0 {
+				return b.active, &job
+			}
 			current.active = false
 			b.active--
 			oldJob := current.job
@@ -221,21 +238,35 @@ type actionSerialLock struct {
 }
 
 func reserveQueuedAction(a action) bool {
-	if key := actionQueueKey(a); key != "" && a.IssuedAt > 0 {
+	if key := actionQueueKey(a); key != "" && (a.IssuedAt > 0 || a.ConfigRevision > 0) {
 		queuedActionMu.Lock()
-		existing := queuedActionKeys[key]
-		if existing == a.IssuedAt {
+		if actionMessageIsObsolete(a) {
 			queuedActionMu.Unlock()
-			logActionDuplicateSkip(a, key)
+			return false
+		}
+		timestamp, exists := queuedActionKeys[key]
+		if !exists {
+			delete(queuedActionConfigRevision, key)
+		}
+		existing := action{IssuedAt: timestamp, ConfigRevision: queuedActionConfigRevision[key]}
+		if exists && compareActionGeneration(a, existing) <= 0 {
+			queuedActionMu.Unlock()
 			return false
 		}
 		queuedActionKeys[key] = a.IssuedAt
+		queuedActionConfigRevision[key] = a.ConfigRevision
 		queuedActionMu.Unlock()
 	}
 	return true
 }
 
 func enqueueAction(cfg Config, a action) <-chan struct{} {
+	if a.controllerURL == "" {
+		a.controllerURL = currentPanelURL(cfg)
+	}
+	if a.configEpoch == "" {
+		a.configEpoch = currentDesiredConfigEpoch()
+	}
 	done := make(chan struct{})
 	if isOlderAction(a, true) {
 		close(done)
@@ -258,10 +289,22 @@ func desiredStateActions(state *desiredState) []action {
 }
 
 func syncDesiredState(cfg Config, state *desiredState) []<-chan struct{} {
+	desiredReconcileMu.Lock()
+	defer desiredReconcileMu.Unlock()
+	return syncDesiredStateLocked(cfg, state)
+}
+
+func syncDesiredStateLocked(cfg Config, state *desiredState) []<-chan struct{} {
 	if state == nil {
 		return nil
 	}
-	rememberDesiredStateReceived(state)
+	if state.controllerURL == "" {
+		state.controllerURL = currentPanelURL(cfg)
+	}
+	if !rememberDesiredStateReceived(state) {
+		wakeHeartbeat()
+		return nil
+	}
 	var wireGuardReplacementTunnels map[int]bool
 	if !iptablesOnlyBuild {
 		attachDesiredSharedFXPEntryGroups(state.Actions)
@@ -281,9 +324,19 @@ func syncDesiredState(cfg Config, state *desiredState) []<-chan struct{} {
 	seen := map[string]bool{}
 	pendingJobs := make([]actionJob, 0, len(state.Actions))
 	adoptedStatusReports := make([]action, 0)
-	for _, a := range state.Actions {
+	for index, a := range state.Actions {
+		a.controllerURL = state.controllerURL
+		a.configEpoch = state.ConfigEpoch
 		if a.IssuedAt <= 0 {
 			a.IssuedAt = state.IssuedAt
+		}
+		if a.ConfigRevision <= 0 {
+			a.ConfigRevision = state.ConfigRevision
+		}
+		state.Actions[index] = a
+		// Adopted/unchanged actions must fence legacy queued work too.
+		if isOlderAction(a, true) {
+			continue
 		}
 		key := desiredActionKey(a)
 		if key == "" {
@@ -1406,7 +1459,9 @@ func actionWorkerLoop(workerID int) {
 				logf("action handle failed worker=%d duration=%s pendingActions=%d queued=%d %s", workerID, elapsed.Round(time.Millisecond), atomic.LoadInt64(&actionPendingCount), len(actionQueue), actionLogSummary(job.action))
 			}
 			if job.desiredKey != "" && job.desiredSignature != "" {
-				rememberDesiredActionResult(job.desiredKey, job.desiredSignature, ok)
+				if !actionMessageIsObsolete(job.action) {
+					rememberDesiredActionResult(job.desiredKey, job.desiredSignature, ok)
+				}
 			}
 		}()
 	}
@@ -2265,7 +2320,10 @@ func actionStaleKeys(a action) []string {
 }
 
 func isOlderAction(a action, remember bool) bool {
-	if a.IssuedAt <= 0 {
+	if actionMessageIsObsolete(a) {
+		return true
+	}
+	if a.IssuedAt <= 0 && a.ConfigRevision <= 0 {
 		return false
 	}
 	keys := actionStaleKeys(a)
@@ -2273,30 +2331,38 @@ func isOlderAction(a action, remember bool) bool {
 		return false
 	}
 	actionEpochMu.Lock()
-	latest := int64(0)
+	if actionMessageIsObsolete(a) {
+		actionEpochMu.Unlock()
+		return true
+	}
+	var latest action
+	found := false
 	for _, key := range keys {
-		if ts := latestActionIssuedAt[key]; ts > latest {
-			latest = ts
+		ts, exists := latestActionIssuedAt[key]
+		if !exists {
+			delete(latestActionConfigRevision, key)
+			continue
+		}
+		candidate := action{IssuedAt: ts, ConfigRevision: latestActionConfigRevision[key]}
+		if !found || compareActionGeneration(candidate, latest) > 0 {
+			latest, found = candidate, true
 		}
 	}
-	if remember {
+	stale := found && compareActionGeneration(a, latest) < 0
+	if remember && !stale {
 		for _, key := range keys {
-			if a.IssuedAt > latestActionIssuedAt[key] {
+			existing := action{IssuedAt: latestActionIssuedAt[key], ConfigRevision: latestActionConfigRevision[key]}
+			if _, exists := latestActionIssuedAt[key]; !exists || compareActionGeneration(a, existing) > 0 {
 				latestActionIssuedAt[key] = a.IssuedAt
+				latestActionConfigRevision[key] = a.ConfigRevision
 			}
-		}
-		if a.IssuedAt > latest {
-			latest = a.IssuedAt
 		}
 	}
 	actionEpochMu.Unlock()
-	if a.IssuedAt < latest {
-		if shouldLogAgentReport("action-stale-drop", agentReportLogInterval) {
-			logf("action stale drop op=%s statusType=%s rule=%d tunnel=%d port=%d issuedAt=%d latest=%d", a.Op, a.StatusType, a.RuleID, a.TunnelID, a.SourcePort, a.IssuedAt, latest)
-		}
-		return true
+	if stale && shouldLogAgentReport("action-stale-drop", agentReportLogInterval) {
+		logf("action stale drop op=%s rule=%d port=%d issuedAt=%d revision=%d latestIssuedAt=%d latestRevision=%d", a.Op, a.RuleID, a.SourcePort, a.IssuedAt, a.ConfigRevision, latest.IssuedAt, latest.ConfigRevision)
 	}
-	return false
+	return stale
 }
 
 func actionQueueKey(a action) string {
@@ -2312,13 +2378,17 @@ func actionQueueKey(a action) string {
 }
 
 func releaseQueuedAction(a action) {
+	if actionMessageIsObsolete(a) {
+		return
+	}
 	key := actionQueueKey(a)
-	if key == "" || a.IssuedAt <= 0 {
+	if key == "" || (a.IssuedAt <= 0 && a.ConfigRevision <= 0) {
 		return
 	}
 	queuedActionMu.Lock()
-	if queuedActionKeys[key] == a.IssuedAt {
+	if !actionMessageIsObsolete(a) && queuedActionKeys[key] == a.IssuedAt && queuedActionConfigRevision[key] == a.ConfigRevision {
 		delete(queuedActionKeys, key)
+		delete(queuedActionConfigRevision, key)
 	}
 	queuedActionMu.Unlock()
 }

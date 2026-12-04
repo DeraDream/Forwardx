@@ -1,10 +1,9 @@
 name: Release iptables-only Agent
 
+# Built and uploaded locally, like panel/standard Agent releases.
+# Manual dispatch remains available for recovery without racing local uploads.
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'iptables-only-v*'
 
 permissions:
   contents: write
