@@ -1,0 +1,13 @@
+@media (max-width: 639px) and (pointer: coarse) {
+  @layer components {
+    .subscription-dialog-positioner:has(> .subscription-phone-form) { padding: var(--forwardx-safe-area-top) 0 var(--forwardx-safe-area-bottom) !important; }
+    .subscription-dialog-positioner > [role="dialog"].subscription-phone-form { max-height: none !important; }
+  }
+  .subscription-phone-form { width: 100%; min-width: 0; height: calc(100dvh - var(--forwardx-safe-area-top) - var(--forwardx-safe-area-bottom)); display: flex; flex-direction: column; border-radius: 0; margin: 0; }
+  .subscription-phone-form > main { flex: 1; min-height: 0; max-height: none; overflow: auto; overscroll-behavior: contain; padding: 1rem; }
+  .subscription-phone-form > header, .subscription-phone-form > footer { flex: none; padding: .6rem .75rem; }
+  .subscription-phone-form main :is(input,select,textarea) { min-width: 0; max-width: 100%; font-size: 16px; }
+  .subscription-phone-form main .flex { flex-wrap: wrap; }
+  .subscription-phone-form main :is(b,h4) { overflow-wrap: anywhere; }
+  .subscription-phone-form main .grid > * { min-width: 0; }
+}

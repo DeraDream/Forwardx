@@ -1,5 +1,9 @@
 import { SubscriptionDialogFrame } from "./SubscriptionDialogFrame";
-import type { Dispatch, SetStateAction } from "react";
+import { phoneEndpoint } from './phoneEndpoint';
+import { useTemplatePhone } from './templatePhone';
+import './subscriptionPhone.css';
+import { toast } from 'sonner';
+import { useRef, type Dispatch, type SetStateAction } from "react";
 import { Boxes, Check, ClipboardPaste, Copy, Info, Link2, Network, Plus, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,13 +23,16 @@ type Props = {
   groups: string[]; newGroup: string; setNewGroup: Dispatch<SetStateAction<string>>; openCreateGroup: () => void;
   selectedGroups: string[]; setSelectedGroups: Dispatch<SetStateAction<string[]>>;
   subscriptions: Sub[]; selectedSubscriptions: number[]; setSelectedSubscriptions: Dispatch<SetStateAction<number[]>>;
-  showSubscriptions?: boolean;
+  showSubscriptions?: boolean; relatedSubscriptions?: string[];
   saving: boolean; onSave: () => void; onClose: () => void;
 };
 
 function Toggle({ on }: { on: boolean }) { return <span className={`block size-5 rounded-full bg-white transition ${on ? "translate-x-5" : ""}`} />; }
 
 export function NodeAddDialog(p: Props) {
+  const phone = useTemplatePhone();
+  const draft = phone && p.title ? JSON.stringify([p.link,p.name,p.replace,p.replaceId,p.selectedGroups]) : '';
+  const initial = useRef(draft);
   if (!p.open) return null;
   const protocol = p.link.match(/^([a-z0-9+-]+):\/\//i)?.[1]?.toUpperCase() || "Node URI";
   const selectedIp = p.ips.find((ip) => String(ip.ID) === p.replaceId);
@@ -39,6 +46,17 @@ export function NodeAddDialog(p: Props) {
   const copyPreview = async () => { try { await navigator.clipboard.writeText(firstLink); } catch { /* clipboard may be unavailable */ } };
   const toggleGroup = (group: string) => p.setSelectedGroups((current) => current.includes(group) ? current.filter((item) => item !== group) : [...current, group]);
   const toggleSubscription = (id: number) => p.setSelectedSubscriptions((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
+  if (phone && p.title) {
+    const close = () => { if (!p.saving && (initial.current === draft || window.confirm('放弃未保存的节点修改？'))) p.onClose(); };
+    const { host:address, port:endpointPort } = phoneEndpoint(firstLink) || { host:'', port:'' };
+    return <SubscriptionDialogFrame title="编辑节点" onClose={close}><section role="dialog" aria-label="编辑节点" className="subscription-phone-form overflow-hidden bg-card"><header className="flex items-center justify-between border-b"><Button variant="ghost" onClick={close}>返回</Button><strong>编辑节点</strong><Button disabled={!p.link.trim() || p.saving} onClick={p.onSave}>保存</Button></header><main className="space-y-5">
+      <NodeNameField value={p.name} onChange={p.setName} suggestion={suggestedName} multiple={false} />
+      <section className="grid gap-2"><b>连接信息</b><p className="break-all text-sm">{protocol} · {address ? `${address}:${endpointPort}` : '未识别连接目标'}</p><details><summary className="cursor-pointer py-2 text-sm text-primary">修改节点链接</summary><textarea aria-label="节点链接" value={p.link} autoCapitalize="none" spellCheck={false} onChange={e=>p.setLink(e.target.value)} className="min-h-28 w-full rounded-lg border bg-background p-2 font-mono" /><Button size="sm" variant="outline" onClick={async()=>{try { const text = await navigator.clipboard.readText(); if(text) p.setLink(text); } catch { toast.error('无法读取剪贴板，请长按输入框粘贴'); }}}>粘贴链接</Button></details></section>
+      <section className="grid gap-3 border-y py-4"><label className="flex items-center justify-between">替换入口 IP<input type="checkbox" checked={p.replace} onChange={e=>p.setReplace(e.target.checked)} /></label>{p.replace && <><select aria-label="入口 IP" className="h-11 w-full rounded-md border bg-background" value={p.replaceId} onChange={e=>p.setReplaceId(e.target.value)}><option value="">选择入口 IP</option>{p.ips.map(ip=><option key={ip.ID} value={ip.ID}>{ip.Alias} · {ip.Address}</option>)}</select><button className="text-left text-sm text-primary" onClick={p.openIpLibrary}>管理 IP 库</button>{selectedIp && <p className="break-all text-sm">替换后：{selectedIp.Address}{endpointPort && ':'+endpointPort}</p>}</>}</section>
+      <details><summary className="cursor-pointer py-2">所属分组 · {p.selectedGroups.length ? p.selectedGroups.join('、') : '未分组'}</summary>{p.groups.map(group=><label key={group} className="flex items-center gap-3 py-2"><input type="checkbox" checked={p.selectedGroups.includes(group)} onChange={()=>toggleGroup(group)} />{group}</label>)}<Button size="sm" variant="outline" onClick={p.openCreateGroup}>创建分组</Button></details>
+      <details><summary className="cursor-pointer py-2">关联订阅 · {p.relatedSubscriptions?.length || 0} 个</summary><p className="break-all py-2 text-sm">{p.relatedSubscriptions?.join('、') || '暂无关联订阅'}</p><small className="text-muted-foreground">如需修改关联，请编辑对应订阅。</small></details>
+    </main></section></SubscriptionDialogFrame>;
+  }
   return <SubscriptionDialogFrame title="节点配置" onClose={p.onClose}>
     <section className="my-auto w-full max-w-5xl overflow-hidden rounded-[22px] border border-border bg-card shadow-2xl">
       <header className="flex items-start justify-between border-b border-border px-7 py-6">
