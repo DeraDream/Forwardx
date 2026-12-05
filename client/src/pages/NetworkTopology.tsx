@@ -1205,7 +1205,7 @@ function NetworkTopologyContent() {
   const refreshPathSegments = trpc.diagnostics.refreshSegments.useMutation();
   const startSegmentProbe = trpc.diagnostics.startSegment.useMutation();
   const activeSegmentProbeIds = useMemo(() => activeTopologySegmentProbeIds(segmentProbes), [segmentProbes]);
-  const segmentProbeStatus = trpc.diagnostics.status.useQuery(
+  const segmentProbeStatus = trpc.diagnostics.segmentStatus.useQuery(
     { testIds: activeSegmentProbeIds.length ? activeSegmentProbeIds : [1] },
     { enabled: activeSegmentProbeIds.length > 0, refetchInterval: activeSegmentProbeIds.length > 0 ? pollingInterval("realtime") : false, refetchOnWindowFocus: false },
   );

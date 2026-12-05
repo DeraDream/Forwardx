@@ -854,10 +854,10 @@ export function LinkTestProbeView({
 
   type TimelineNodeRole = "entry" | "relay" | "landing";
   const timelineNodeTone = (role: TimelineNodeRole) => role === "entry"
-    ? "border-blue-200 bg-blue-50/70"
+    ? "border-blue-200 bg-blue-50/70 dark:border-blue-400/35 dark:bg-blue-400/10"
     : role === "landing"
-      ? "border-amber-200 bg-amber-50/70"
-      : "border-emerald-200 bg-emerald-50/70";
+      ? "border-amber-200 bg-amber-50/70 dark:border-amber-400/35 dark:bg-amber-400/10"
+      : "border-emerald-200 bg-emerald-50/70 dark:border-emerald-400/35 dark:bg-emerald-400/10";
   const timelineRoleLabel = (role: TimelineNodeRole) => role === "entry" ? "入口节点" : role === "landing" ? "落地节点" : "中转节点";
   const renderTimelineNode = (
     label: string,
@@ -885,12 +885,12 @@ export function LinkTestProbeView({
         <span className="flex h-[18px] w-6 shrink-0 items-center justify-center">{renderFlag(meta)}</span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-[13px] font-semibold text-slate-900">{label}</span>
+            <span className="truncate text-[13px] font-semibold text-slate-900 dark:text-foreground">{label}</span>
             {meta?.online != null ? <i className={cn("ml-auto h-2 w-2 shrink-0 rounded-full", offline ? "bg-red-500" : "bg-emerald-500")} /> : null}
           </span>
-          <span className="mt-0.5 block truncate font-mono text-[11px] text-slate-500">{address || region || "—"}</span>
+          <span className="mt-0.5 block truncate font-mono text-[11px] text-slate-500 dark:text-muted-foreground">{address || region || "—"}</span>
         </span>
-        <span className="link-probe-timeline-role shrink-0 text-[10px] font-medium text-slate-400">{timelineRoleLabel(role)}</span>
+        <span className="link-probe-timeline-role shrink-0 text-[10px] font-medium text-slate-400 dark:text-muted-foreground">{timelineRoleLabel(role)}</span>
         {offline ? (
           <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-slate-900/55 text-[11px] font-bold tracking-wide text-white backdrop-blur-[1px]">
             <span className="rounded-md border border-white/30 bg-red-600/90 px-2.5 py-1 shadow-sm">节点离线</span>
@@ -920,7 +920,7 @@ export function LinkTestProbeView({
         </svg>
         <span className={cn(
           "relative rounded-full border bg-background px-2.5 py-0.5 font-mono text-[11px] font-semibold shadow-sm",
-          offline ? "border-slate-200 text-slate-500" : blocked ? "border-red-200 text-red-600" : state.testing ? "border-blue-200 text-blue-600" : state.idle ? "border-amber-200 text-amber-700" : state.ok ? "border-emerald-200 text-emerald-600" : "border-red-200 text-red-600",
+          offline ? "border-slate-200 text-slate-500 dark:border-border dark:text-muted-foreground" : blocked ? "border-red-200 text-red-600 dark:border-red-400/40 dark:text-red-300" : state.testing ? "border-blue-200 text-blue-600 dark:border-blue-400/40 dark:text-blue-300" : state.idle ? "border-amber-200 text-amber-700 dark:border-amber-400/40 dark:text-amber-300" : state.ok ? "border-emerald-200 text-emerald-600 dark:border-emerald-400/40 dark:text-emerald-300" : "border-red-200 text-red-600 dark:border-red-400/40 dark:text-red-300",
         )}>
           {label}
         </span>
@@ -939,7 +939,7 @@ export function LinkTestProbeView({
     <div className="mx-auto w-full max-w-[38rem] px-1 py-2 sm:px-3">
       {isConvergedEntryView && convergedEntryView ? (
         <>
-          <div className="mb-2 text-xs font-semibold text-slate-500">入口分支</div>
+          <div className="mb-2 text-xs font-semibold text-slate-500 dark:text-muted-foreground">入口分支</div>
           <div className="overflow-x-auto pb-1">
             <div className="link-probe-converged-graph" style={{ minWidth: Math.max(0, convergedEntryView.entrySegments.length * 175) }}>
               <div className="grid" style={{ gridTemplateColumns: `repeat(${convergedEntryView.entrySegments.length}, minmax(0, 1fr))` }}>
@@ -995,7 +995,7 @@ export function LinkTestProbeView({
         const endsPath = index === segments.length - 1 || next?.from !== segment.to || timelineSectionLabel(next) !== sectionLabel;
         return (
           <div key={`vertical-${segment.from}-${segment.to}-${index}`}>
-            {startsSection ? <div className={cn("mb-2 text-xs font-semibold text-slate-500", index > 0 && "mt-5 border-t border-slate-200 pt-4")}>{sectionLabel}</div> : null}
+            {startsSection ? <div className={cn("mb-2 text-xs font-semibold text-slate-500 dark:text-muted-foreground", index > 0 && "mt-5 border-t border-slate-200 pt-4")}>{sectionLabel}</div> : null}
             {startsNewPath && index > 0 && !startsSection ? <div className="my-3 border-t border-dashed border-slate-200" /> : null}
             {startsNewPath ? renderTimelineNode(segment.from, segment.fromMeta, "entry", `from-${index}`) : null}
             {renderTimelineConnector(segment, `connector-${index}`)}
@@ -1010,7 +1010,7 @@ export function LinkTestProbeView({
     <div className={cn("min-w-0 space-y-3", className)}>
       {isBranchView ? <div className="text-center text-xs font-medium text-muted-foreground">{branchLabel}</div> : null}
       {hasSegments ? (
-        <div className="max-h-[56vh] overflow-y-auto overscroll-contain rounded-xl border border-slate-200/80 bg-slate-50/35 p-2 sm:p-3">
+        <div className="max-h-[56vh] overflow-y-auto overscroll-contain rounded-xl border border-slate-200/80 bg-slate-50/35 p-2 dark:border-border dark:bg-muted/25 sm:p-3">
           {renderVerticalTimeline()}
         </div>
       ) : !hasResult ? (

@@ -321,7 +321,9 @@ function CodeSurface({
   const [flashingLine, setFlashingLine] = useState<number | null>(null);
   useEffect(() => { if (searchOpen) searchInputRef.current?.focus(); }, [searchOpen]);
   const searchCursorRef = useRef({ query: "", index: -1 });
-  const lines = value.replace(/\r/g, "").split("\n");
+  const [searchHit, setSearchHit] = useState<{ line: number; column: number } | null>(null);
+  const text = value.replace(/\r\n?/g, "\n"); // Match textarea selection offsets, including CRLF files.
+  const lines = text.split("\n");
   useEffect(() => {
     if (!readOnly || !focusLine) return;
     const target = readOnlyScrollRef.current;
@@ -331,24 +333,31 @@ function CodeSurface({
     return () => window.clearTimeout(timer);
   }, [focusLine, focusNonce, readOnly]);
   useEffect(() => {
-    if (readOnly || !searchQuery.trim()) return;
+    if (readOnly || !searchOpen || !searchQuery.trim()) {
+      searchCursorRef.current = { query: "", index: -1 };
+      setSearchHit(null);
+      return;
+    }
     const textarea = textareaRef.current;
     if (!textarea) return;
     const needle = searchQuery.toLowerCase();
-    const haystack = value.toLowerCase();
+    const haystack = text.toLowerCase();
     const previous = searchCursorRef.current;
     const start = previous.query === needle ? previous.index + 1 : 0;
     let index = haystack.indexOf(needle, start);
     if (index < 0 && start > 0) index = haystack.indexOf(needle);
-    if (index < 0) { searchCursorRef.current = { query: needle, index: -1 }; return; }
+    if (index < 0) { searchCursorRef.current = { query: needle, index: -1 }; setSearchHit(null); return; }
     searchCursorRef.current = { query: needle, index };
     // Updating a controlled search query runs this effect for every keystroke.
     // Do not focus the editor here: it steals focus from the search input after
     // the first character. Selection/scroll work without changing focus.
-    const line = value.slice(0, index).split("\n").length - 1;
+    const prefix = text.slice(0, index);
+    const line = prefix.split("\n").length - 1;
+    setSearchHit({ line, column: index - prefix.lastIndexOf("\n") - 1 });
+    if (document.activeElement === textarea) return; // Don't move the caret while editing code.
     applyCodeSearchSelection(textarea, index, searchQuery.length, line);
     syncScroll();
-  }, [readOnly, searchNonce, searchQuery]);
+  }, [readOnly, searchOpen, searchNonce, searchQuery, text]);
   const syncScroll = () => {
     const textarea = textareaRef.current;
     if (!textarea) return;
@@ -367,7 +376,11 @@ function CodeSurface({
             const indent = Math.floor((line.match(/^\s*/)?.[0].length || 0) / 2);
             return <div key={index} className={`relative h-7 whitespace-pre transition-colors ${flashingLine === index + 1 ? "bg-primary/20 shadow-[inset_3px_0_0_hsl(var(--primary))] animate-[pulse_0.65s_ease-in-out_2]" : ""}`}>
               {Array.from({ length: indent }, (_, guide) => <i key={guide} className="absolute top-0 h-7 border-l border-dashed border-primary/25" style={{ left: `${guide * 14 + 8}px` }} />)}
-              {highlightLine(line, language)}
+              {searchOpen && searchHit?.line === index ? <>
+                {searchHit.column > 0 && highlightLine(line.slice(0, searchHit.column), language)}
+                <mark className="rounded-sm bg-amber-300 text-slate-950 outline outline-1 outline-amber-600 dark:bg-amber-400 dark:outline-amber-200">{line.slice(searchHit.column, searchHit.column + searchQuery.length)}</mark>
+                {searchHit.column + searchQuery.length < line.length && highlightLine(line.slice(searchHit.column + searchQuery.length), language)}
+              </> : highlightLine(line, language)}
             </div>;
           })}
         </pre>

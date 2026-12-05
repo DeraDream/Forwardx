@@ -338,6 +338,18 @@ async function migrateLegacyUserAvatarsOnce() {
   return migrated;
 }
 
+// One-click runs used synthetic ruleId 0 and diag- IDs. Topology's live
+// segment probes use the same table/kind but IDs starting with topology-segment-.
+export async function clearRetiredOneClickDiagnosticsOnce() {
+  const marker = 'retired-one-click-diagnostics-v1';
+  if (await getSetting(marker)) return;
+  const q = quoteIdentifier;
+  await executeRaw(`DELETE FROM ${q('forward_tests')} WHERE ${q('ruleId')} = 0
+    AND ${q('message')} LIKE ? AND ${q('message')} LIKE ?`,
+    ['%"kind":"diagnostic-hop"%', '%"diagnosticId":"diag-%']);
+  await setSetting(marker, String(Math.floor(Date.now() / 1000)));
+}
+
 export async function clearLegacyTunnelRuleLatencyHistoryOnce() {
   const marker = "tunnel-rule-exit-latency-v1";
   if (await getSetting(marker)) return 0;
@@ -380,6 +392,7 @@ export async function initDatabase() {
     }
 
     await runInitializationStep("schema", () => ensureDatabaseSchema());
+    await runInitializationStep("remove-one-click-diagnostics", clearRetiredOneClickDiagnosticsOnce);
     await runInitializationStep("isolate-full-chain-services", () => isolateLegacyFullChainLandingServicesOnce().then((count) => {
       if (count > 0) console.log(`[Database] Isolated legacy full-chain terminal services count=${count}`);
     }).catch((error) => {

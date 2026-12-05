@@ -34,6 +34,13 @@ test("latency series resolve direct rules, active forward-group children, tunnel
       );
     };
     const now = Math.floor(Date.now() / 1000);
+    // Both producers shared forward_tests. Only synthetic one-click rows retire.
+    for (const [id, ruleId, diagnosticId] of [[700,0,'diag-rule-1-123-a'],[701,0,'topology-segment-1-123-a'],[702,1,'diag-rule-1-123-a']]) {
+      await insert('forward_tests', ['id','ruleId','hostId','userId','message'], [id,ruleId,1,1,JSON.stringify({kind:'diagnostic-hop', diagnosticId})]);
+    }
+    await database.clearRetiredOneClickDiagnosticsOnce();
+    await database.clearRetiredOneClickDiagnosticsOnce();
+    assert.deepEqual((await runtime.queryRaw('SELECT id FROM forward_tests ORDER BY id')).map(row => row.id), [701,702]);
     const since = new Date((now - 600) * 1000);
     const stableProbeBucketAt = Math.floor((now - 1800) / 1800) * 1800 + 900;
 

@@ -4,7 +4,6 @@ import AutoAnimateContainer from "@/components/AutoAnimateContainer";
 import DashboardLayout from "@/components/DashboardLayout";
 import { LatencyRating } from "@/components/LatencyRating";
 import { LinkQualityDialog, type LinkQualityTarget } from "@/components/observability/LinkQualityDialog";
-import { DiagnosticDialog, type DiagnosticTarget } from "@/components/diagnostics/DiagnosticDialog";
 import { HostNetworkProfileDialog } from "@/components/HostNetworkProfileDialog";
 import {
   LinkTestProbeView,
@@ -134,7 +133,6 @@ import {
   ArrowRight,
   Zap,
   Shield,
-  ScanSearch,
   Filter,
   Activity,
   ArrowDownToLine,
@@ -3479,7 +3477,6 @@ function RulesContent() {
     },
   );
   const [qualityRule, setQualityRule] = useState<LinkQualityTarget | null>(null);
-  const [diagnosticRule, setDiagnosticRule] = useState<DiagnosticTarget | null>(null);
   const [networkProfileTarget, setNetworkProfileTarget] = useState<{ hostId: number; hostName: string } | null>(null);
 
   useEffect(() => {
@@ -9075,21 +9072,6 @@ function RulesContent() {
           variant="ghost"
           size="icon"
           className="h-8 w-8"
-          onClick={() =>
-            setDiagnosticRule({
-              scope: "rule",
-              id: Number(rule.id),
-              name: String(rule.name || `规则 #${rule.id}`),
-            })
-          }
-          title="一键诊断"
-        >
-          <ScanSearch className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-8 w-8"
           onClick={() => setSelfTestRule({ id: rule.id, name: rule.name })}
           title="转发链路自测"
         >
@@ -10493,11 +10475,6 @@ function RulesContent() {
         onOpenChange={(open) => !open && setQualityRule(null)}
       />
 
-      <DiagnosticDialog
-        target={diagnosticRule}
-        open={!!diagnosticRule}
-        onOpenChange={(open) => !open && setDiagnosticRule(null)}
-      />
       {networkProfileTarget && (
         <HostNetworkProfileDialog
           hostId={networkProfileTarget.hostId}
@@ -12636,7 +12613,7 @@ function RulesContent() {
           <div className="rounded-md border border-amber-500/20 bg-amber-500/10 p-3 text-xs leading-5 text-amber-700 dark:text-amber-300">
             这里只清除规则页面展示的统计数据，不会清除用户套餐已用流量、余额或流量按量计费记录。
           </div>
-          <DialogFooter>
+          <DialogFooter className="max-sm:gap-3 max-sm:[&>button]:min-h-11">
             <Button
               variant="outline"
               onClick={() => setResetTrafficTarget(null)}

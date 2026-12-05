@@ -1552,6 +1552,39 @@
   background: linear-gradient(to left, rgb(0 0 0 / 24%), transparent);
 }
 
+/* Keep the profile's risk, ownership and unlock colors local to this dialog.
+   Only remap shades used for surfaces, outlines and text, not the score scale. */
+.dark .host-network-profile {
+  --color-slate-50: var(--muted);
+  --color-slate-100: var(--border);
+  --color-slate-200: var(--border);
+  --color-slate-400: var(--muted-foreground);
+  --color-slate-500: var(--muted-foreground);
+  --color-slate-600: var(--muted-foreground);
+  --color-slate-700: var(--foreground);
+  --color-slate-800: var(--foreground);
+  --color-emerald-50: var(--color-emerald-950);
+  --color-emerald-100: var(--color-emerald-950);
+  --color-emerald-200: var(--color-emerald-800);
+  --color-amber-50: var(--color-amber-950);
+  --color-amber-100: var(--color-amber-950);
+  --color-amber-200: var(--color-amber-800);
+  --color-rose-50: var(--color-rose-950);
+  --color-rose-100: var(--color-rose-950);
+  --color-rose-200: var(--color-rose-800);
+  --color-sky-50: var(--color-sky-950);
+  --color-sky-100: var(--color-sky-950);
+  --color-sky-200: var(--color-sky-800);
+}
+.dark .host-network-profile .bg-white { background-color: var(--card); }
+.dark .host-network-profile .text-slate-900 { color: var(--foreground); }
+.dark .host-network-profile .bg-slate-900 { background-color: var(--foreground); }
+.dark .host-network-profile :is(.text-emerald-600, .text-emerald-700, .text-emerald-800) { color: var(--color-emerald-300); }
+.dark .host-network-profile :is(.text-amber-600, .text-amber-700) { color: var(--color-amber-300); }
+.dark .host-network-profile :is(.text-rose-500, .text-rose-600, .text-rose-700) { color: var(--color-rose-300); }
+.dark .host-network-profile :is(.text-sky-600, .text-sky-700, .text-sky-800) { color: var(--color-sky-300); }
+.dark .host-network-profile .text-teal-600 { color: var(--color-teal-300); }
+
 @keyframes link-probe-packet-flow {
   to { stroke-dashoffset: -24; }
 }
