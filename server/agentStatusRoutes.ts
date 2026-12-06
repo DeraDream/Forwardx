@@ -16,6 +16,7 @@ import { withKeyedTaskLock } from "./keyedTaskLock";
 import { agentStatusOrderGuard, agentStatusOrderingKey } from "./agentStatusOrdering";
 import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 import { completeLandingPortCheck } from "./landingPortChecks";
+import { parseHy2RuntimeFingerprint } from "./landingHy2Runtime";
 import { readPendingSwitch } from "./landingSwitchPending";
 import { applyFullChainLandingStatus, applyFullChainRuleStatus, applyFullChainRuntimeStatus } from "./fullChainRuntime";
 
@@ -171,9 +172,10 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       return { status: 200, body: { success: true } };
     }
     const landingServiceId = Number(payload?.landingServiceId || 0);
-    if (runtimeType.startsWith("landing-ss-service-") && Number.isInteger(landingServiceId) && landingServiceId > 0) {
+    const hy2Report = runtimeType === `landing-hy2-service-${landingServiceId}`;
+    if ((hy2Report || runtimeType === `landing-ss-service-${landingServiceId}`) && Number.isInteger(landingServiceId) && landingServiceId > 0) {
       const current = await db.getLandingServiceById(landingServiceId);
-      if (!current || Number(current.hostId) !== Number(host.id)) {
+      if (!current || Number(current.hostId) !== Number(host.id) || (current.protocol === "hy2") !== hy2Report) {
         return { status: 404, body: { error: "landing service not found" } };
       }
       if (current.migrationSourceId && current.status !== "removing") {
@@ -198,6 +200,20 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       if (!service.isEnabled) {
         await db.updateLandingService(landingServiceId, { status: "disabled", statusMessage: message || (isRunning ? "等待 Agent 停止服务" : "Agent 已停止服务"),
           ...(!isRunning && payload?.actionSucceeded === true && payload?.actionOp === "remove" ? { previousPort: null, recreatePending: false } : {}),
+        });
+        return { status: 200, body: { success: true } };
+      }
+      if (hy2Report) {
+        if (payload?.actionOp === "remove" && payload?.actionSucceeded === true) {
+          await db.updateLandingService(landingServiceId, { status: "disabled", statusMessage: "Agent 已停止 Hysteria2 服务" });
+          return { status: 200, body: { success: true } };
+        }
+        const fingerprint = isRunning ? parseHy2RuntimeFingerprint(rawMessage) : null;
+        const healthy = !!isRunning && !!(fingerprint || service.hy2Fingerprint);
+        await db.updateLandingService(landingServiceId, {
+          status: healthy ? "running" : "error",
+          statusMessage: healthy ? "Agent 已启动 Hysteria2 服务" : isRunning ? "Agent 未回报 TLS 证书指纹" : message || "Agent 未能启动 Hysteria2 服务",
+          ...(fingerprint ? { hy2Fingerprint: fingerprint } : {}),
         });
         return { status: 200, body: { success: true } };
       }

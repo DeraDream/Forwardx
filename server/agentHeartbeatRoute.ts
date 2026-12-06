@@ -119,6 +119,7 @@ import { runAgentRuntimeRecovery } from "./agentRuntimeRecovery";
 import { observePresenceCapableHostActivity, registerPresenceCapableHost } from "./agentFastLiveness";
 import { recordAuthenticatedAgentActivity } from "./agentActivity";
 import { takeLandingPortChecks } from "./landingPortChecks";
+import { landingHy2RuntimeAction } from "./landingHy2Runtime";
 import { getFullChainRuntimeTasks, getFullChainNodes } from "./repositories/fullChainRepository";
 import { applyFullChainRuleStatus } from "./fullChainRuntime";
 import { getLandingGroup } from "./repositories/landingGroupRepository";
@@ -1918,6 +1919,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         || !!panelMigrationForFastPath
 
         || hasLandingReconcileWork
+        || takeLandingPortChecks(Number(host.id)).length > 0
         || hasHostTcpingRequest(host.id)
         || hasQueuedLookingGlassAgentTasks(host.id)
         || hasQueuedIperf3AgentTasks(host.id)
@@ -2009,14 +2011,18 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const landingHost = await db.getLandingHostByHostId(Number(host.id)) as any;
     const landingHostEnabled = !landingHost || landingHost.isEnabled !== false;
     for (const service of await db.getLandingServicesForHost(Number(host.id), true, true)) {
-      const action = landingServiceAction(landingHostEnabled ? service : { ...service, isEnabled: false });
+      const desired = landingHostEnabled ? service : { ...service, isEnabled: false };
+      const action = service.protocol === "hy2" ? landingHy2RuntimeAction(desired) : landingServiceAction(desired);
       if (action) actions.push(action);
     }
     for (const check of takeLandingPortChecks(Number(host.id))) {
       actions.push({
         op: "apply", statusType: "runtime", forwardType: `landing-port-check-${check.id}`, landingPortCheckId: check.id,
-        sourcePort: check.port, protocol: "both", reportStatus: true, forceRuntimeSync: true,
-        commands: [`if command -v ss >/dev/null 2>&1 && ss -ltnu | awk '{print $5}' | grep -Eq "[:.]${Number(check.port)}$"; then echo "[landing] port ${Number(check.port)} is already in use"; exit 1; fi`],
+        sourcePort: check.port, protocol: check.protocol, reportStatus: true, forceRuntimeSync: true,
+        ...(check.protocol === "udp" ? { captureOutput: true } : {}),
+        commands: [check.protocol === "udp"
+          ? `out=$(ss -H -a -u -n 'sport = :${Number(check.port)}') || { echo '[landing] unable to inspect UDP sockets' >&2; exit 1; }; if [ -n "$out" ]; then echo '[landing] UDP port ${Number(check.port)} is already in use' >&2; exit 1; fi`
+          : `if command -v ss >/dev/null 2>&1 && ss -ltnu | awk '{print $5}' | grep -Eq "[:.]${Number(check.port)}$"; then echo "[landing] port ${Number(check.port)} is already in use"; exit 1; fi`],
       });
     }
     // Full-chain validation is intentionally a separate desired-state task.
@@ -6285,6 +6291,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const hostProbeServices = await db.getHostProbeTasksForHost(host.id);
     if (landingHostEnabled) {
       for (const service of await db.getLandingServicesForHost(Number(host.id), false)) {
+        if (service.protocol === "hy2") continue;
         const targetIp = String((service as any).latencyTargetHost || "").trim();
         const targetPort = Number((service as any).latencyTargetPort || 443);
         if (!targetIp || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) continue;

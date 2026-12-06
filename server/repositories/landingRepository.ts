@@ -24,7 +24,10 @@ export function mapLandingService(row: any, includeSecret = false) {
     latestLatencyIsTimeout: bool(row.latestLatencyIsTimeout), latestLatencyAt: row.latestLatencyAt ? asDate(row.latestLatencyAt) : null,
     createdAt: asDate(row.createdAt), updatedAt: asDate(row.updatedAt),
   };
-  if (!includeSecret) delete mapped.password;
+  if (!includeSecret) {
+    delete mapped.password;
+    delete mapped.hy2ObfsPassword;
+  }
   return mapped;
 }
 

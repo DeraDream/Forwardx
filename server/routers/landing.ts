@@ -1,4 +1,6 @@
+import { randomBytes, randomInt } from "node:crypto";
 import { protectedProcedure, router } from "../_core/trpc";
+import { hy2DraftInput, hy2ManagedInput, hy2Port, renderHy2ServerConfig } from "../landingHy2";
 import { z } from "zod";
 import * as db from "../db";
 import { pushAgentRefresh, requestHostTcping } from "../agentEvents";
@@ -39,6 +41,13 @@ async function requireEligibleHost(user: any, hostId: number) {
   if (!isAdmin(user) && Number(host.userId) !== Number(user.id)) throw new Error("无权使用该主机");
   if (!supportsManagedLandingSS(host)) throw new Error("该主机需要安装标准 Agent 才能部署落地 SS");
   return host;
+}
+
+function assertHy2PortCheck(id: string, hostId: number, port: number) {
+  const check = getLandingPortCheck(id);
+  if (!check?.completedAt || !check.available || check.protocol !== "udp" || check.hostId !== hostId || check.port !== port) {
+    throw new Error("请先通过当前落地机的 UDP 端口检测");
+  }
 }
 
 function publicEndpoint(host: any) {
@@ -263,26 +272,67 @@ export const landingRouter = router({
     const service = await db.getLandingServiceById(input.id, false) as any;
     if (!service) throw new Error("落地服务不存在");
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权测试此服务");
-    if (service.isExternal) throw new Error("外部 SS 不支持由本面板发起延迟探测");
+    if (service.isExternal || service.protocol === "hy2") throw new Error("此服务不支持面板发起的 TCP 延迟探测");
     if (service.isEnabled === false || service.status === "removing") throw new Error("该落地服务未运行，无法探测");
     requestHostTcping(Number(service.hostId));
     pushAgentRefresh(Number(service.hostId), "landing-service-tcping", { urgent: true });
     return { queued: true };
   }),
-  checkPort: protectedProcedure.input(z.object({ hostId: z.number().int().positive(), port: z.number().int().min(1).max(65535), excludeId: z.number().int().positive().optional() })).query(async ({ input, ctx }) => {
+  hy2DraftDefaults: protectedProcedure.input(z.object({ hostId: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
+    await requireEligibleHost(ctx.user, input.hostId);
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const port = randomInt(20000, 49152);
+      if (await getSystemReservedPort(input.hostId, port) || await db.isPortUsedOnHost(input.hostId, port, undefined, "udp")) continue;
+      return { port, password: randomBytes(24).toString("base64url"), obfsPassword: randomBytes(24).toString("base64url") };
+    }
+    throw new Error("没有找到可用的候选 UDP 端口，请重试或手动填写");
+  }),
+  previewHy2: protectedProcedure.input(z.object({ draft: hy2DraftInput, portCheckId: z.string().uuid() })).mutation(async ({ input, ctx }) => {
+    const { draft, portCheckId } = input;
+    await requireEligibleHost(ctx.user, draft.hostId);
+    assertHy2PortCheck(portCheckId, draft.hostId, draft.port);
+    await assertPortNotSystemReserved(draft.hostId, draft.port);
+    if (await db.isPortUsedOnHost(draft.hostId, draft.port, undefined, "udp")) throw new Error("UDP 端口已被占用，请重新检测");
+    return { config: renderHy2ServerConfig(draft) };
+  }),
+  createHy2: protectedProcedure.input(z.object({ service: hy2ManagedInput, portCheckId: z.string().uuid() })).mutation(async ({ input, ctx }) => {
+    const { hostId, name, port, password, obfsPassword } = input.service;
+    const host = await requireEligibleHost(ctx.user, hostId);
+    if (!host.isOnline) throw new Error("落地机不在线");
+    if ((await db.getLandingHostByHostId(hostId))?.isEnabled === false) throw new Error("该主机的落地服务总开关已关闭");
+    const endpoint = exitEndpoint(host);
+    if (!endpoint) throw new Error("落地机未配置可转发到的地址");
+    assertHy2PortCheck(input.portCheckId, hostId, port);
+    await assertPortNotSystemReserved(hostId, port);
+    const reservation = await reserveSpecificHostPort({ hostId, port, protocol: "udp", isUsed: candidate => db.isPortUsedOnHost(hostId, candidate, undefined, "udp") });
+    if (!reservation) throw new Error("UDP 端口已被其他转发或落地服务占用");
+    try {
+      const id = await db.createLandingService({ hostId, userId: Number(host.userId), name, port, password, endpoint,
+        protocol: "hy2", method: "self-signed", hy2ObfsPassword: obfsPassword ?? null,
+        isEnabled: true, status: "pending", statusMessage: "等待 Agent 部署 Hysteria2",
+      });
+      pushAgentRefresh(hostId, "landing-hy2-create", { urgent: true });
+      return { id };
+    } finally { reservation.release(); }
+  }),
+  checkPort: protectedProcedure.input(z.object({ hostId: z.number().int().positive(), port: hy2Port, excludeId: z.number().int().positive().optional(), protocol: z.enum(["udp", "both"]).default("both") })).query(async ({ input, ctx }) => {
     await requireEligibleHost(ctx.user, input.hostId);
     const reserved = await getSystemReservedPort(input.hostId, input.port);
     if (reserved) return { available: false, complete: true, message: reserved.message };
     const services = await db.getLandingServicesForHost(input.hostId);
     const occupied = services.some((item: any) => Number(item.port) === input.port && Number(item.id) !== Number(input.excludeId || 0));
     if (occupied) return { available: false, complete: true, message: "端口已被另一个落地服务使用" };
-    const check = requestLandingPortCheck(input.hostId, input.port);
+    if (input.protocol === "udp" && await db.isPortUsedOnHost(input.hostId, input.port, undefined, "udp")) {
+      return { available: false, complete: true, message: "UDP 端口已被其他服务或转发规则占用" };
+    }
+    const check = requestLandingPortCheck(input.hostId, input.port, input.protocol);
     pushAgentRefresh(input.hostId, "landing-port-check", { urgent: true });
     return { available: null, complete: false, checkId: check.id, message: "正在请求 Agent 检测端口" };
   }),
-  portCheckStatus: protectedProcedure.input(z.object({ checkId: z.string().uuid() })).query(({ input }) => {
+  portCheckStatus: protectedProcedure.input(z.object({ checkId: z.string().uuid() })).query(async ({ input, ctx }) => {
     const check = getLandingPortCheck(input.checkId);
     if (!check) return { complete: true, available: false, message: "端口检测已过期，请重新检测" };
+    await requireEligibleHost(ctx.user, check.hostId);
     return { complete: !!check.completedAt, available: check.completedAt ? !!check.available : null, message: check.message || "Agent 正在检测端口" };
   }),
   create: protectedProcedure.input(z.object({
@@ -351,6 +401,7 @@ export const landingRouter = router({
     if (!service) throw new Error("落地服务不存在");
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权编辑该服务");
     if (service.status === "removing") throw new Error("落地服务正在删除，请等待清理完成");
+    if (service.protocol === "hy2") throw new Error("不能通过 Shadowsocks 表单修改 Hysteria2 服务");
     await assertLandingServiceNotMigrating(service);
     const targetHostId = input.hostId ?? Number(service.hostId);
     const moving = targetHostId !== Number(service.hostId);

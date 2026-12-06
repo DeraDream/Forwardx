@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.254"
+var Version = "2.2.255"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -5308,7 +5308,11 @@ func handleStandardActionJobWithRuntimeSnapshot(cfg Config, a action, releaseRun
 			commands := append(append([]string{}, a.Commands...), a.PostCommands...)
 			if a.CaptureOutput {
 				var output string
-				ok, output = runShellBatchWithOutput(commands)
+				if len(commands) == 1 && strings.HasPrefix(a.ForwardType, "landing-hy2-service-") {
+					ok, output = runShellWithOutputMode(commands[0], true)
+				} else {
+					ok, output = runShellBatchWithOutput(commands)
+				}
 				if strings.TrimSpace(output) != "" {
 					actionMessage.set("%s", strings.TrimSpace(output))
 				}
@@ -5974,6 +5978,13 @@ func runtimeActionStatusRunning(a action, succeeded bool) bool {
 }
 
 func runtimeActionServicesHealthy(a action) bool {
+	if a.LandingServiceID > 0 && strings.TrimSpace(a.ForwardType) == fmt.Sprintf("landing-hy2-service-%d", a.LandingServiceID) {
+		active := managedServiceActive(fmt.Sprintf("forwardx-hy2-%d", a.LandingServiceID))
+		if a.Op == "remove" {
+			return !active
+		}
+		return active
+	}
 	if strings.HasPrefix(strings.TrimSpace(a.ForwardType), "landing-ss-service-") && a.LandingServiceID > 0 {
 		active := managedServiceActive(fmt.Sprintf("forwardx-ss-%d", a.LandingServiceID))
 		if a.Op == "remove" {
@@ -14326,15 +14337,23 @@ func runShell(cmd string) bool {
 }
 
 func runShellWithOutput(cmd string) (bool, string) {
-	if len(cmd) > shellInlineMaxBytes {
-		logVerbosef("exec: long shell command bytes=%d via temp script", len(cmd))
+	return runShellWithOutputMode(cmd, false)
+}
+
+func runShellWithOutputMode(cmd string, private bool) (bool, string) {
+	if private || len(cmd) > shellInlineMaxBytes {
+		logVerbosef("exec: shell command bytes=%d via temp script", len(cmd))
 	} else {
 		logVerbosef("exec: %s", cmd)
 	}
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), actionShellTimeout)
 	defer cancel()
-	c, cleanup, viaTemp, err := shellCommand(ctx, cmd)
+	prepare := shellCommand
+	if private {
+		prepare = shellCommandTempScript
+	}
+	c, cleanup, viaTemp, err := prepare(ctx, cmd)
 	if err != nil {
 		logf("exec failed before start err=%v %s", err, shellCommandLogSummary(cmd))
 		return false, compactShellFailureOutput(nil, err, false)

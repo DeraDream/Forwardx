@@ -84,6 +84,7 @@ import DataSectionLoading from "@/components/DataSectionLoading";
 import { trpc } from "@/lib/trpc";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { buildFinalLandingSsUri } from "@/lib/ruleCopySs";
+import { buildPinnedHy2Uri } from "@/lib/landingHy2Uri";
 import { RuleSubscriptionPublisher } from "@/components/RuleSubscriptionPublisher";
 import { usePublicationAdoptionConfirmation } from "@/components/PublicationAdoptionConfirmation";
 import { usePendingPublicationAdoption } from "@/hooks/usePendingPublicationAdoption";
@@ -4161,6 +4162,7 @@ function RulesContent() {
       ),
     [landingServicesQuery.data],
   );
+  const selectingHy2Landing = availableLandingServices.some((service: any) => Number(service.id) === Number(form.targetLandingServiceId) && service.protocol === "hy2");
   const availableFailoverForwardGroups = useMemo(
     () =>
       availableForwardGroups.filter(
@@ -4417,7 +4419,7 @@ function RulesContent() {
       disabled:
         !canUseFailoverGroup || (routeModeLocked && form.routeMode !== "group"),
     },
-    { value: "landing", label: "落地 SS", icon: Server },
+    { value: "landing", label: "落地服务", icon: Server },
   ];
   useEffect(() => {
     const params = new URLSearchParams(search);
@@ -5936,7 +5938,7 @@ function RulesContent() {
       },
       {
         value: "landing",
-        label: "落地 SS",
+        label: "落地服务",
         icon: Server,
         badge: landingServicesQuery.isSuccess ? (landingServicesQuery.data || []).length : null,
       },
@@ -8318,7 +8320,7 @@ function RulesContent() {
     try {
       return await utils.networkProfile.resolveRuleLanding.fetch({ ruleId: Number(rule?.id || 0) });
     } catch (error: any) {
-      toast.error(error?.message || "无法解析最终落地 SS");
+      toast.error(error?.message || "无法解析最终落地服务");
       return null;
     }
   };
@@ -8332,22 +8334,25 @@ function RulesContent() {
 
   const copyFinalLandingService = async (rule: any) => {
     const resolved = await resolveFinalLanding(rule);
-    if (!resolved?.serviceId) return toast.error("当前规则最终目标没有可复制的 SS");
-    const services = landingServicesQuery.data || await utils.landing.list.fetch();
+    if (!resolved?.serviceId) return toast.error("当前规则没有可复制的落地服务");
+    const services = await utils.landing.list.fetch(undefined, { staleTime: 0 }).catch(() => []);
     const service = services.find((item: any) => Number(item.id) === Number(resolved.serviceId));
+    const isHy2 = service?.protocol === "hy2";
     const group = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
-    const useEntryAddress = !!rule.targetLandingGroupId || rule.copySsHostMode === "entry";
+    const useEntryAddress = isHy2 || !!rule.targetLandingGroupId || rule.copySsHostMode === "entry";
     if (useEntryAddress && rule.forwardGroupId && !group) return toast.error("入口组尚未加载，请稍后重试");
     const entryAddress = group?.entryGroupId
       ? entryDomainForForwardGroup(group)
       : getRuleTransferDisplay(rule).entryAddresses.find((entry) => entry.copyable)?.value;
     if (useEntryAddress && !entryAddress) return toast.error("规则入口地址不可用，请检查入口组域名或入口主机");
-    const link = service ? buildFinalLandingSsUri(service, useEntryAddress ? "entry" : "landing", entryAddress, rule.name) : "";
-    if (!link) return toast.error("最终 SS 配置不可用");
+    const link = isHy2
+      ? service.status === "running" && entryAddress ? buildPinnedHy2Uri(service, entryAddress, Number(rule.sourcePort), rule.name) : ""
+      : service ? buildFinalLandingSsUri(service, useEntryAddress ? "entry" : "landing", entryAddress, rule.name) : "";
+    if (!link) return toast.error(isHy2 ? "HY2 尚未运行或证书指纹不可用" : "最终 SS 配置不可用");
     const copied = await copyTextToClipboard(link);
     if (copied) {
       setSsCopyFeedback({ ruleId: Number(rule.id) });
-      toast.success("最终 SS 链接已复制", { id: "rule-ss-copied" });
+      toast.success(isHy2 ? "HY2 入口链接已复制" : "最终 SS 链接已复制", { id: "rule-ss-copied", ...(isHy2 ? { description: "请使用支持 pinSHA256 的客户端。" } : {}) });
     } else toast.error("复制失败，请手动复制");
   };
 
@@ -9079,7 +9084,7 @@ function RulesContent() {
         </Button>
         {(ruleCategory === "local" || ruleCategory === "chain") && (Number(rule.targetLandingServiceId) > 0 || Number(rule.targetRuleId) > 0) && (
           <>
-            <Button variant="ghost" size="icon" className="relative h-8 w-8" aria-label="复制最终 SS 链接" title="复制最终 SS 链接" onClick={() => void copyFinalLandingService(rule)}>
+            <Button variant="ghost" size="icon" className="relative h-8 w-8" aria-label="复制落地服务链接" title="复制落地服务链接" onClick={() => void copyFinalLandingService(rule)}>
               {ssCopyFeedback?.ruleId === Number(rule.id) ? (
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               ) : <Copy className="h-3.5 w-3.5" />}
@@ -10856,7 +10861,7 @@ function RulesContent() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="tcp">TCP</SelectItem>
+                        <SelectItem value="tcp" disabled={selectingHy2Landing}>TCP</SelectItem>
                         <SelectItem value="udp">UDP</SelectItem>
                         <SelectItem value="both">TCP+UDP</SelectItem>
                       </SelectContent>
@@ -10884,6 +10889,7 @@ function RulesContent() {
                         setForm((prev) => ({
                           ...prev,
                           targetRuleId: result?.id || null,
+                          protocol: landing?.protocol === "hy2" ? "udp" : prev.protocol,
                           targetLandingServiceId: landing?.id || null,
                           targetLandingGroupId: null,
                           targetIp: result
@@ -11130,6 +11136,7 @@ function RulesContent() {
                           setForm((prev) => ({
                             ...prev,
                             targetLandingServiceId: Number(value),
+                            protocol: service?.protocol === "hy2" ? "udp" : prev.protocol,
                             targetLandingGroupId: null,
                             targetRuleId: null,
                             targetIp: String(
@@ -11153,7 +11160,7 @@ function RulesContent() {
                               key={service.id}
                               value={String(service.id)}
                             >
-                              {service.name} ·{" "}
+                              {service.name} · {service.protocol === "hy2" ? "HY2 / UDP" : String(service.protocol || "SS").toUpperCase()} ·{" "}
                               {service.endpoint ||
                                 service.host?.ip ||
                                 service.targetIp ||
@@ -11164,7 +11171,7 @@ function RulesContent() {
                         </SelectContent>
                       </Select>
                       <p className="text-xs text-muted-foreground">
-                        {form.targetLandingGroupId ? "主备落地组按 Agent 在线、SS 运行和入口到各 SS 端口的 TCP 连通性切换：故障持续 60 秒切换，恢复稳定 120 秒切回；已有连接不保证无感迁移。" : "规则会始终转发到该落地 VPS 的 SS 监听端口。"}
+                        {form.targetLandingGroupId ? "主备落地组按 Agent 在线、SS 运行和入口到各 SS 端口的 TCP 连通性切换：故障持续 60 秒切换，恢复稳定 120 秒切回；已有连接不保证无感迁移。" : "规则会转发到所选落地服务的监听端口；HY2 必须使用 UDP。"}
                       </p>
                     </div>
                   ) : (
@@ -11181,7 +11188,7 @@ function RulesContent() {
                       </div>
                     </>
                   )}
-                  {(form.routeMode === "local" || form.routeMode === "chain") && (
+                  {!selectingHy2Landing && (form.routeMode === "local" || form.routeMode === "chain") && (
                     <div className="space-y-2 sm:col-span-2">
                       <Label>复制最终 SS 链接的地址</Label>
                       <Select value={form.targetLandingGroupId ? "entry" : form.copySsHostMode} disabled={!!form.targetLandingGroupId} onValueChange={(value: "landing" | "entry") => setForm((prev) => ({ ...prev, copySsHostMode: value }))}>
@@ -11369,7 +11376,7 @@ function RulesContent() {
                     )}
                   </div>
                 )}
-                {user?.role === "admin" && (form.routeMode === "local" || form.routeMode === "chain" || publication.enabled) && <RuleSubscriptionPublisher
+                {user?.role === "admin" && (!selectingHy2Landing || publication.enabled) && (form.routeMode === "local" || form.routeMode === "chain" || publication.enabled) && <RuleSubscriptionPublisher
                   value={publication} onChange={setPublication} expanded={publicationExpanded} onExpandedChange={setPublicationExpanded}
                   ruleName={form.name.trim() || suggestedRuleName}
                   source={{ ruleId: editingId || undefined, hostId: form.hostId, forwardGroupId: form.routeMode === "local" || form.routeMode === "chain" ? form.forwardGroupId : null, tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null, targetRuleId: form.targetRuleId, targetLandingServiceId: form.targetLandingServiceId, sourcePort: form.sourcePort }}

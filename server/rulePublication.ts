@@ -37,6 +37,7 @@ export function publicationEntryHost(host: any): string {
 export function buildPublishedSsUri(service: any, entry: string, port: number, name: string): string {
   if (!entry || /[\s/?#@]/.test(entry) || (!isIP(entry) && !/^[a-z0-9_.-]+$/i.test(entry))) throw new Error("转发入口地址不可用");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("转发入口监听端口尚未确定");
+  if (service?.protocol === "hy2") throw new Error("Hysteria2 暂不支持通过 SS 规则自动发布，请手动添加 HY2 节点");
   if (!service?.method || !service?.password) throw new Error("最终落地 SS 配置不完整");
   const authority = isIP(entry) === 6 ? `[${entry}]` : entry;
   const auth = Buffer.from(`${service.method}:${service.password}`, "utf8").toString("base64url");

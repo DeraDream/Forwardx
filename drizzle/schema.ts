@@ -387,6 +387,8 @@ export const landingServices = table("landing_services", {
   previousPort: int("previousPort"),
   migrationSourceId: int("migrationSourceId"),
   recreatePending: boolean("recreatePending").notNull().default(false),
+  hy2ObfsPassword: text("hy2ObfsPassword"),
+  hy2Fingerprint: varchar("hy2Fingerprint", { length: 64 }),
   endpoint: text("endpoint"),
   latencyTargetHost: text("latencyTargetHost").notNull().default("www.gstatic.com"),
   latencyTargetPort: int("latencyTargetPort").notNull().default(443),

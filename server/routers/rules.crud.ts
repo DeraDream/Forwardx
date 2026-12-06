@@ -74,12 +74,15 @@ async function resolveSavedForwardResult(actor: { id: number; role: string }, ta
   return { id, targetIp, targetPort };
 }
 
-async function resolveLandingServiceTarget(actor: { id: number; role: string }, targetLandingServiceId: unknown) {
+async function resolveLandingServiceTarget(actor: { id: number; role: string }, targetLandingServiceId: unknown, forwardingProtocol: unknown) {
   const id = Number(targetLandingServiceId || 0);
   if (!Number.isInteger(id) || id <= 0) return null;
   const service = await db.getLandingServiceById(id, true) as any;
   if (!service || service.isFullChainManaged || !service.isEnabled || service.status === "removing") throw new Error("引用的落地服务不存在或未启用");
   if (actor.role !== "admin" && Number(service.userId) !== Number(actor.id)) throw new Error("无权引用该落地服务");
+  if (service.protocol === "hy2" && forwardingProtocol !== "udp" && forwardingProtocol !== "both") {
+    throw new Error("Hysteria2 落地服务要求 UDP 或 TCP+UDP 转发");
+  }
   const host = await db.getHostById(Number(service.hostId)) as any;
   // A landing SS may have an independent inbound address.  Its configured
   // endpoint takes precedence over the landing machine's public address.
@@ -951,7 +954,7 @@ export async function createDirectForwardRuleForActor(
     input = { ...input, targetLandingServiceId: Number(active.service.id) };
   }
   const savedResult = await resolveSavedForwardResult(actor, input.targetRuleId);
-  const landingTarget = await resolveLandingServiceTarget(actor, input.targetLandingServiceId);
+  const landingTarget = await resolveLandingServiceTarget(actor, input.targetLandingServiceId, input.protocol);
   if (savedResult && landingTarget) throw new Error("只能选择一种引用落地目标");
   if (savedResult) {
     input = { ...input, targetIp: savedResult.targetIp, targetPort: savedResult.targetPort, targetRuleId: savedResult.id };
@@ -1171,7 +1174,7 @@ export const crudRulesRouter = router({
       await requireRuleTelegramNotifyReady(input.telegramErrorNotifyEnabled);
       if (input.targetLandingGroupId && (input.forwardGroupId || input.tunnelId || input.targetRuleId || input.failoverEnabled)) throw new Error("落地组主备仅支持独立直达规则");
       if (input.targetLandingServiceId && !input.targetLandingGroupId) {
-        const landingTarget = await resolveLandingServiceTarget(ctx.user, input.targetLandingServiceId);
+        const landingTarget = await resolveLandingServiceTarget(ctx.user, input.targetLandingServiceId, input.protocol);
         if (landingTarget) Object.assign(input, {
           targetLandingServiceId: landingTarget.id,
           targetRuleId: null,
@@ -1479,8 +1482,12 @@ export const crudRulesRouter = router({
           ? { targetRuleId: savedResult.id, targetIp: savedResult.targetIp, targetPort: savedResult.targetPort }
           : { targetRuleId: null });
       }
+      if (input.protocol === "tcp" && input.targetLandingServiceId === undefined && (rule as any).targetLandingServiceId) {
+        const currentLanding = await db.getLandingServiceById(Number((rule as any).targetLandingServiceId));
+        if (currentLanding?.protocol === "hy2") throw new Error("Hysteria2 落地服务要求 UDP 或 TCP+UDP 转发");
+      }
       if (input.targetLandingServiceId !== undefined) {
-        const landingTarget = await resolveLandingServiceTarget(ctx.user, input.targetLandingServiceId);
+        const landingTarget = await resolveLandingServiceTarget(ctx.user, input.targetLandingServiceId, input.protocol ?? (rule as any).protocol);
         Object.assign(input, landingTarget
           ? { targetLandingServiceId: landingTarget.id, targetRuleId: null, targetIp: landingTarget.targetIp, targetPort: landingTarget.targetPort }
           : { targetLandingServiceId: null });
