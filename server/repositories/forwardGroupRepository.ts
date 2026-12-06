@@ -8,6 +8,9 @@ import {
   hosts,
   tunnels,
   userForwardGroupPermissions,
+  type ForwardGroup,
+  type ForwardGroupMember,
+  type ForwardRule,
   type InsertForwardGroup,
   type InsertForwardGroupMember,
 } from "../../drizzle/schema";
@@ -75,7 +78,7 @@ import {
   type HostPortReservation,
 } from "../portReservations";
 import { repairPortForwardRuleHostReferences } from "../portForwardRuleHosts";
-import { summarizeForwardGroupRuntime } from "../forwardGroupRuntimeStatus";
+import { summarizeForwardGroupRuntime, type ForwardGroupRuleRuntimeStatus } from "../forwardGroupRuntimeStatus";
 import { sqlBool } from "./repositoryUtils";
 import { normalizeExitGroupStrategy } from "@shared/exitStrategy";
 import { MAX_FORWARD_GROUP_MEMBERS } from "../../shared/forwardGroup";
@@ -916,6 +919,66 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
       members: groupMembers,
     };
   });
+}
+
+type RuntimeTemplateRule = Pick<ForwardRule, "id" | "forwardGroupId" | "isForwardGroupTemplate" | "isEnabled" | "pendingDelete">;
+
+/** Load only the managed listeners for the already-authorized rules on a page. */
+export async function getForwardGroupRuntimeForTemplates(rules: readonly RuntimeTemplateRule[]): Promise<Map<number, ForwardGroupRuleRuntimeStatus>> {
+  const byRuleId = new Map<number, ForwardGroupRuleRuntimeStatus>();
+  const templates = rules.filter((rule) => rule.isForwardGroupTemplate && !rule.pendingDelete && Number(rule.forwardGroupId) > 0);
+  if (templates.length === 0) return byRuleId;
+  // Topology and landing-reference lists can be larger than a rules page.
+  // Bound IN lists (including related entry groups) for all database drivers.
+  if (templates.length > 200) {
+    for (let index = 0; index < templates.length; index += 200) {
+      const batch = await getForwardGroupRuntimeForTemplates(templates.slice(index, index + 200));
+      for (const [id, status] of batch) byRuleId.set(id, status);
+    }
+    return byRuleId;
+  }
+  const database = await getDb();
+  if (!database) return byRuleId;
+
+  const groupIds = Array.from(new Set(templates.map((rule) => Number(rule.forwardGroupId))));
+  const groups: Pick<ForwardGroup, "id" | "groupMode" | "entryGroupId" | "isEnabled">[] = await database.select({
+    id: forwardGroups.id, groupMode: forwardGroups.groupMode,
+    entryGroupId: forwardGroups.entryGroupId, isEnabled: forwardGroups.isEnabled,
+  }).from(forwardGroups).where(inArray(forwardGroups.id, groupIds));
+  const memberGroupIds = Array.from(new Set([
+    ...groupIds,
+    ...groups.map((group) => Number(group.entryGroupId)).filter((id) => id > 0),
+  ]));
+  const [members, children]: [
+    Pick<ForwardGroupMember, "id" | "groupId" | "hostId" | "isEnabled">[],
+    Pick<ForwardRule, "hostId" | "forwardGroupId" | "forwardGroupRuleId" | "forwardGroupMemberId" | "isEnabled" | "isRunning">[],
+  ] = await Promise.all([
+    database.select({
+      id: forwardGroupMembers.id, groupId: forwardGroupMembers.groupId,
+      hostId: forwardGroupMembers.hostId, isEnabled: forwardGroupMembers.isEnabled,
+    }).from(forwardGroupMembers).where(inArray(forwardGroupMembers.groupId, memberGroupIds))
+      .orderBy(asc(forwardGroupMembers.priority), asc(forwardGroupMembers.id)),
+    database.select({
+      hostId: forwardRules.hostId, forwardGroupId: forwardRules.forwardGroupId,
+      forwardGroupRuleId: forwardRules.forwardGroupRuleId, forwardGroupMemberId: forwardRules.forwardGroupMemberId,
+      isEnabled: forwardRules.isEnabled, isRunning: forwardRules.isRunning,
+    }).from(forwardRules).where(and(
+      inArray(forwardRules.forwardGroupRuleId, templates.map((rule) => rule.id)),
+      eq(forwardRules.isForwardGroupTemplate, false),
+      eq(forwardRules.pendingDelete, false),
+    )),
+  ]);
+  for (const group of groups) {
+    const summary = summarizeForwardGroupRuntime({
+      group,
+      members: members.filter((member) => member.groupId === group.id),
+      entryMembers: members.filter((member) => member.groupId === group.entryGroupId),
+      templateRules: templates.filter((rule) => rule.forwardGroupId === group.id),
+      childRules: children.filter((rule) => rule.forwardGroupId === group.id),
+    });
+    for (const status of summary.ruleStatuses) byRuleId.set(status.templateRuleId, status);
+  }
+  return byRuleId;
 }
 
 export type ForwardGroupListQuery = PageRequest & {

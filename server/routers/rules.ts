@@ -22,6 +22,16 @@ async function withRuleResourceAccess<T extends any>(value: T, user: { id: numbe
   return (value ? decorate(value) : value) as T;
 }
 
+async function attachGroupRuntime(rows: any[]) {
+  const runtime = await db.getForwardGroupRuntimeForTemplates(rows.filter((rule) => rule.resourceAccessAllowed !== false));
+  return rows.map((rule) => ({ ...rule, groupRuntime: runtime.get(Number(rule.id)) ?? null }));
+}
+
+async function withRulePageRuntime<T extends { items: any[] }>(page: T, user: { id: number; role: string }, includeGroupRuntime: boolean) {
+  const visiblePage = await withRuleResourceAccess(page, user);
+  if (!includeGroupRuntime) return visiblePage;
+  return { ...visiblePage, items: await attachGroupRuntime(visiblePage.items) };
+}
 
 type RuleListCategory = "all" | "local" | "tunnel" | "chain" | "group";
 type RuleResourceType = "local" | "tunnel" | "chain" | "group";
@@ -72,6 +82,7 @@ export const rulesRouter = router({
       userId: z.number().optional(),
       scope: z.enum(["self", "all"]).optional(),
       tunnelId: z.number().nullable().optional(),
+      includeGroupRuntime: z.boolean().optional(),
     }).optional())
     .query(async ({ input, ctx }) => {
       const isAdmin = ctx.user.role === "admin";
@@ -86,12 +97,14 @@ export const rulesRouter = router({
         : input.tunnelId === null
           ? rules.filter((rule: any) => !rule.tunnelId)
           : rules.filter((rule: any) => Number(rule.tunnelId || 0) === Number(input.tunnelId));
-      return withRuleResourceAccess(filtered, ctx.user);
+      const visibleRules = await withRuleResourceAccess(filtered, ctx.user);
+      return input?.includeGroupRuntime ? attachGroupRuntime(visibleRules) : visibleRules;
     }),
   listPage: protectedProcedure
     .input(z.object({
       page: z.number().int().positive().default(1),
       pageSize: z.number().int().min(1).max(100).default(12),
+      includeGroupRuntime: z.boolean().default(false),
       userId: z.number().optional(),
       scope: z.enum(["self", "all"]).optional(),
       entryHostId: z.number().int().positive().nullable().optional(),
@@ -103,12 +116,13 @@ export const rulesRouter = router({
     .query(async ({ input, ctx }) => {
       const repositoryInput = await getRuleListRepositoryInput(input, ctx.user);
       const page = await db.getForwardRulesPage({ ...repositoryInput, page: input.page, pageSize: input.pageSize });
-      return withRuleResourceAccess(page, ctx.user);
+      return withRulePageRuntime(page, ctx.user, input.includeGroupRuntime);
     }),
   mapItems: protectedProcedure
     .input(z.object({
       cursor: z.number().int().min(0).optional(),
       limit: z.number().int().min(20).max(250).default(100),
+      includeGroupRuntime: z.boolean().default(false),
       userId: z.number().optional(),
       scope: z.enum(["self", "all"]).optional(),
       entryHostId: z.number().int().positive().nullable().optional(),
@@ -120,7 +134,7 @@ export const rulesRouter = router({
     .query(async ({ input, ctx }) => {
       const repositoryInput = await getRuleListRepositoryInput(input, ctx.user);
       const batch = await db.getForwardRuleMapBatch(repositoryInput, input.cursor || 0, input.limit);
-      return withRuleResourceAccess(batch, ctx.user);
+      return withRulePageRuntime(batch, ctx.user, input.includeGroupRuntime);
     }),
   listSummary: protectedProcedure
     .input(z.object({

@@ -8,6 +8,8 @@ import { reserveSpecificHostPort } from "../portReservations";
 import { getLandingPortCheck, requestLandingPortCheck } from "../landingPortChecks";
 import { assertPortNotSystemReserved, getSystemReservedPort } from "../systemReservedPorts";
 import { supportsManagedLandingSS } from "../landingHostEligibility";
+import { canUseForwardRuleResource, getLinkAccessScope } from "../linkAccessView";
+import { isManagedForwardGroupChildRule } from "../forwardRuleVisibility";
 import { getLandingGroup, listLandingGroups, removeLandingGroup, saveLandingGroup } from "../repositories/landingGroupRepository";
 import { resolveLandingGroupActiveService } from "../landingGroupTarget";
 import { landingGroupPathHealthAt } from "../landingGroupProbes";
@@ -181,7 +183,7 @@ export const landingRouter = router({
       let portForwardReferenceCount = 0;
       let forwardChainReferenceCount = 0;
       for (const rule of rules) {
-        if (!serviceIds.has(Number((rule as any).targetLandingServiceId || 0))) continue;
+        if (!serviceIds.has(Number(rule.targetLandingServiceId || 0)) || rule.pendingDelete || isManagedForwardGroupChildRule(rule)) continue;
         const kind = landingReferenceKind(rule, groupModes);
         if (kind === "port") portForwardReferenceCount += 1;
         if (kind === "chain") forwardChainReferenceCount += 1;
@@ -200,30 +202,40 @@ export const landingRouter = router({
     const marker = await db.getLandingHostByHostId(input.hostId) as any;
     if (!marker) throw new Error("该主机尚未标记为落地机");
     if (!isAdmin(ctx.user) && Number(marker.userId) !== Number(ctx.user.id)) throw new Error("无权查看该落地机");
-    const [allServices, rules, groups] = await Promise.all([
+    const [allServices, rules, groups, scope] = await Promise.all([
       db.getLandingServices(isAdmin(ctx.user) ? undefined : ctx.user.id),
       db.getForwardRules(isAdmin(ctx.user) ? undefined : ctx.user.id),
       db.getForwardGroups(isAdmin(ctx.user) ? undefined : ctx.user.id),
+      getLinkAccessScope(ctx.user),
     ]);
     const services = allServices.filter((service: any) => Number(service.hostId) === input.hostId);
     const groupModes = new Map<number, string>(groups.map((group: any) => [Number(group.id), String(group.groupMode || "").toLowerCase()]));
     const groupsById = new Map<number, any>(groups.map((group: any) => [Number(group.id), group]));
     const serviceIds = new Set(services.map((service: any) => Number(service.id)));
-    const servicesById = new Map<number, any>(services.map((service: any) => [Number(service.id), service]));
-    const referenced = rules.filter((rule: any) => serviceIds.has(Number(rule.targetLandingServiceId || 0)) && !rule.pendingDelete);
-    const hostIds: number[] = [...new Set<number>(referenced.map((rule: any) => Number(rule.hostId)).filter(Boolean))];
-    const hosts = await Promise.all(hostIds.map(async (id) => [id, await db.getHostById(id)] as const));
-    const hostNames = new Map(hosts.map(([id, host]: any) => [id, host?.name || `主机 #${id}`]));
+    const referenced = rules.filter((rule: any) => serviceIds.has(Number(rule.targetLandingServiceId || 0)) && !rule.pendingDelete && !isManagedForwardGroupChildRule(rule));
+    const hostIds: number[] = [...new Set<number>([input.hostId, ...referenced.map((rule: any) => Number(rule.hostId)).filter(Boolean)])];
+    const [hosts, groupRuntime] = await Promise.all([
+      Promise.all(hostIds.map(async (id) => [id, await db.getHostById(id)] as const)),
+      db.getForwardGroupRuntimeForTemplates(referenced.filter((rule: any) => canUseForwardRuleResource(rule, scope))),
+    ]);
+    const hostById = new Map(hosts);
+    const landingHost = hostById.get(input.hostId);
     const ruleDetail = (rule: any) => ({
       id: Number(rule.id), name: String(rule.name || `转发 #${rule.id}`), isEnabled: !!rule.isEnabled, isRunning: !!rule.isRunning,
       protocol: String(rule.protocol || "both").toUpperCase(), sourcePort: Number(rule.sourcePort), targetIp: String(rule.targetIp || "-"), targetPort: Number(rule.targetPort || 0),
-      sourceHost: hostNames.get(Number(rule.hostId)) || `主机 #${rule.hostId}`,
+      sourceHost: hostById.get(Number(rule.hostId))?.name || `主机 #${rule.hostId}`,
+      sourceAgentOnline: hostById.get(Number(rule.hostId))?.isOnline ?? null,
       groupName: Number(rule.forwardGroupId || 0) ? String(groupsById.get(Number(rule.forwardGroupId))?.name || `转发组 #${rule.forwardGroupId}`) : "",
-      targetServiceStatus: String(servicesById.get(Number(rule.targetLandingServiceId || 0))?.status || ""),
-      targetServiceEnabled: !!servicesById.get(Number(rule.targetLandingServiceId || 0))?.isEnabled,
+      resourceAccessAllowed: canUseForwardRuleResource(rule, scope),
+      protocolBlockReason: rule.protocolBlockReason,
+      groupRuntime: groupRuntime.get(Number(rule.id)) || null,
     });
     return {
-      services: services.map((service: any) => ({ id: Number(service.id), name: service.name, protocol: String(service.protocol || "ss").toUpperCase(), method: service.method, port: Number(service.port), endpoint: service.endpoint, isEnabled: !!service.isEnabled, status: service.status, latestLatencyMs: service.latestLatencyMs })),
+      services: services.map((service: any) => ({
+        id: Number(service.id), name: service.name, protocol: String(service.protocol || "ss").toUpperCase(), method: service.method,
+        port: Number(service.port), endpoint: service.endpoint, isEnabled: !!service.isEnabled, status: service.status, statusMessage: service.statusMessage,
+        latestLatencyMs: service.latestLatencyMs, agentOnline: landingHost?.isOnline ?? null, hostPaused: marker.isEnabled === false,
+      })),
       portForwards: referenced.filter((rule: any) => landingReferenceKind(rule, groupModes) === "port").map(ruleDetail),
       forwardChains: referenced.filter((rule: any) => landingReferenceKind(rule, groupModes) === "chain").map(ruleDetail),
     };
@@ -272,8 +284,11 @@ export const landingRouter = router({
     const service = await db.getLandingServiceById(input.id, false) as any;
     if (!service) throw new Error("落地服务不存在");
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权测试此服务");
-    if (service.isExternal || service.protocol === "hy2") throw new Error("此服务不支持面板发起的 TCP 延迟探测");
-    if (service.isEnabled === false || service.status === "removing") throw new Error("该落地服务未运行，无法探测");
+    if (service.isExternal) throw new Error("外部服务不支持面板发起的出口 TCP 延迟探测");
+    if (service.isEnabled === false || service.status !== "running") throw new Error("该落地服务未确认运行，无法探测");
+    const host = await db.getHostById(Number(service.hostId));
+    const marker = await db.getLandingHostByHostId(Number(service.hostId));
+    if (!host?.isOnline || marker?.isEnabled === false) throw new Error("落地机离线或已暂停，无法探测");
     requestHostTcping(Number(service.hostId));
     pushAgentRefresh(Number(service.hostId), "landing-service-tcping", { urgent: true });
     return { queued: true };
@@ -467,7 +482,7 @@ export const landingRouter = router({
     await assertLandingServiceNotMigrating(service);
     await db.updateLandingService(input.id, {
       isEnabled: input.isEnabled,
-      status: service.isExternal ? (input.isEnabled ? "external" : "disabled") : input.isEnabled ? "pending" : "disabled",
+      status: service.isExternal ? (input.isEnabled ? "external" : "disabled") : input.isEnabled ? "pending" : "stopping",
       statusMessage: service.isExternal ? "外部 SS，未由本面板托管" : input.isEnabled ? "等待 Agent 启动服务" : "等待 Agent 停止服务",
     });
     if (!service.isExternal) pushAgentRefresh(Number(service.hostId), input.isEnabled ? "landing-service-enable" : "landing-service-disable", { urgent: true });

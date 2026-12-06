@@ -174,7 +174,7 @@ import {
   type ForwardType,
   type ForwardProtocolKey,
 } from "@shared/forwardTypes";
-import { ruleLatencyProbeMethodForRule } from "@shared/latencyProbe";
+import { isUdpOnlyProtocol, ruleLatencyProbeMethodForRule } from "@shared/latencyProbe";
 import { formatTrafficMultiplier } from "@shared/trafficMultiplier";
 import {
   Fragment,
@@ -3237,6 +3237,7 @@ function RulesContent() {
       ...(effectiveRulesQuery || {}),
       page: rulePageRequest.page,
       pageSize: rulePageSize,
+      includeGroupRuntime: true,
       resourceType: rulePageResource.type,
       resourceId: rulePageResource.id,
       category: ruleCategory,
@@ -3265,6 +3266,7 @@ function RulesContent() {
     {
       ...(effectiveRulesQuery || {}),
       limit: 100,
+      includeGroupRuntime: true,
       resourceType: rulePageResource.type,
       resourceId: rulePageResource.id,
       category: ruleCategory,
@@ -3274,8 +3276,9 @@ function RulesContent() {
       enabled: isRuleGlobeView,
       initialCursor: 0,
       getNextPageParam: (lastPage) => lastPage.nextCursor,
+      refetchInterval: pollingInterval("slow", isRuleGlobeView),
       staleTime: 10_000,
-      refetchOnWindowFocus: false,
+      refetchOnWindowFocus: true,
       placeholderData: (previousData) => previousData,
     },
   );
@@ -6631,13 +6634,20 @@ function RulesContent() {
   const resolveRuleVisualStatus = useCallback(
     (rule: any): ReturnType<typeof resolveForwardRuleVisualStatus> => {
       const latest = stableProbeByRule.get(Number(rule.id));
+      const reported = {
+        ruleEnabled: !!rule.isEnabled,
+        ruleRunning: !!rule.isRunning,
+        ruleProtocol: rule.protocol,
+        pendingDelete: !!rule.pendingDelete,
+        protocolBlockReason: rule.protocolBlockReason,
+        resourceAccessAllowed: rule.resourceAccessAllowed,
+        latestLatencyMs: latest?.latestLatencyMs,
+        latestLatencyIsTimeout: latest?.latestLatencyIsTimeout,
+        latestLatencyAt: latest?.latestLatencyAt,
+      };
       if (rule.forwardGroupId) {
         const group = forwardGroupById.get(Number(rule.forwardGroupId));
-        const runtime = Array.isArray(group?.ruleRuntimeStatuses)
-          ? group.ruleRuntimeStatuses.find(
-              (item: any) => Number(item.templateRuleId) === Number(rule.id),
-            )
-          : null;
+        const runtime = rule.groupRuntime;
         const rawGroupStatus = group
           ? getForwardGroupConfigStatus(group)
           : forwardGroupsFetched || forwardGroupsError
@@ -6646,28 +6656,19 @@ function RulesContent() {
         const groupStatus =
           rawGroupStatus === "degraded" ? "available" : rawGroupStatus;
         return resolveForwardRuleVisualStatus({
-          ruleEnabled: !!rule.isEnabled,
-          ruleRunning: !!rule.isRunning,
-          resourceAccessAllowed: rule.resourceAccessAllowed,
+          ...reported,
           groupEnabled: group?.isEnabled !== false,
           groupConfigStatus: groupStatus,
           runtimeStatus: runtime?.status,
           runningCount: runtime?.runningRuleCount,
           expectedCount: runtime?.expectedRuleCount,
-          latestLatencyMs: latest?.latestLatencyMs,
-          latestLatencyIsTimeout: latest?.latestLatencyIsTimeout,
-          latestLatencyAt: latest?.latestLatencyAt,
         });
       }
       return resolveForwardRuleVisualStatus({
-        ruleEnabled: !!rule.isEnabled,
-        ruleRunning: !!rule.isRunning,
-        resourceAccessAllowed: rule.resourceAccessAllowed,
+        ...reported,
+        sourceAgentOnline: hostById.get(Number(rule.hostId))?.isOnline,
         groupEnabled: true,
         groupConfigStatus: "available",
-        latestLatencyMs: latest?.latestLatencyMs,
-        latestLatencyIsTimeout: latest?.latestLatencyIsTimeout,
-        latestLatencyAt: latest?.latestLatencyAt,
       });
     },
     [
@@ -6675,6 +6676,7 @@ function RulesContent() {
       forwardGroupsError,
       forwardGroupsFetched,
       getForwardGroupConfigStatus,
+      hostById,
       stableProbeByRule,
     ],
   );
@@ -6704,12 +6706,14 @@ function RulesContent() {
         current,
         lastKnown,
         invalidated,
-        display: preferLastKnownForwardRuleVisualStatus(current, lastKnown),
+        display: rule.groupRuntime || isUdpOnlyProtocol(rule.protocol) || rule.pendingDelete || hostById.get(Number(rule.hostId))?.isOnline === false
+          ? current : preferLastKnownForwardRuleVisualStatus(current, lastKnown),
       });
     }
     return statuses;
   }, [
     filteredRules,
+    hostById,
     resolveRuleVisualStatus,
     ruleProbeCacheRevision,
     user?.id,
@@ -8977,24 +8981,13 @@ function RulesContent() {
           未测试
         </span>
       );
-    if (t.latestLatencyIsTimeout) {
+    const isPing = isUdpOnlyProtocol(rule.protocol);
+    if (t.latestLatencyIsTimeout || (typeof t.latestLatencyMs === "number" && Number.isFinite(t.latestLatencyMs))) {
       return (
-        <LatencyRating
-          isTimeout
-          timeoutText="超时"
-          className="whitespace-nowrap"
-        />
-      );
-    }
-    if (
-      typeof t.latestLatencyMs === "number" &&
-      Number.isFinite(t.latestLatencyMs)
-    ) {
-      return (
-        <LatencyRating
-          latencyMs={t.latestLatencyMs}
-          className="whitespace-nowrap"
-        />
+        <span className="inline-flex items-center gap-1 whitespace-nowrap" title={isPing ? "ICMP Ping，仅用于观察地址可达性，不验证 UDP 端口" : undefined}>
+          {isPing && <span className="text-[10px] text-muted-foreground">Ping</span>}
+          <LatencyRating latencyMs={t.latestLatencyMs} isTimeout={t.latestLatencyIsTimeout} timeoutText="超时" className="whitespace-nowrap" />
+        </span>
       );
     }
     return (

@@ -342,8 +342,10 @@ test("database-backed list queries page, search, scope, and hydrate only request
         pageSize: 10,
         category: "all",
         search: "Chain Template",
+        includeGroupRuntime: true,
       });
       assert.deepEqual(revokedGroupRulePage.items.map((item) => Number(item.id)), [104]);
+      assert.equal(revokedGroupRulePage.items[0].groupRuntime, null);
       assert.equal(Number((await rulesCaller.getById({ id: 104 }))?.id), 104);
       assert.equal(await rulesCaller.getById({ id: 103 }), null);
       assert.ok((await rulesCaller.list()).some((item) => Number(item.id) === 104));
@@ -573,6 +575,32 @@ test("database-backed list queries page, search, scope, and hydrate only request
       assert.equal(mapBatch.totalItems, 5);
       assert.equal(mapBatch.items.length, 2);
       assert.equal(mapBatch.nextCursor, 4);
+
+      // The Rules page uses lightweight forwardGroups.options, which does not
+      // include listener status. Fetch scoped counts with the visible rule instead.
+      await insert("forward_rules", ruleColumns, [106, 1, "HY2 UDP Chain", "iptables", "udp", null, 16, null, null, 1, 10006, "192.0.2.30", 38892, 2, 1, 0, 5]);
+      await insert("forward_rules", ruleColumns, [107, 1, "First managed hop", "iptables", "udp", null, 16, 106, 1601, 0, 10006, "192.0.2.20", 10007, 2, 1, 0, 0]);
+      await insert("forward_rules", ruleColumns, [108, 2, "Last managed hop", "iptables", "udp", null, 16, 106, 1601, 0, 10007, "192.0.2.30", 38892, 2, 1, 0, 0]);
+      await insert("forward_rules", ruleColumns, [109, 1, "HY2 UDP Chain other owner", "iptables", "udp", null, 16, null, null, 1, 10008, "192.0.2.30", 38894, 1, 1, 0, 5]);
+      const listChain = () => rulesCaller.listPage({ category: "chain", search: "HY2 UDP Chain", includeGroupRuntime: true });
+      const expectedRuntime = (status, runningRuleCount) => ({
+        templateRuleId: 106, status, expectedRuleCount: 2, configuredRuleCount: 2,
+        runningRuleCount, failedRuleCount: 2 - runningRuleCount,
+      });
+      const beforeChain = await listChain();
+      assert.deepEqual(beforeChain.items.map((item) => Number(item.id)), [106]);
+      assert.equal(beforeChain.items[0].isRunning, false, "template itself is not deployed to an Agent");
+      assert.deepEqual(beforeChain.items[0].groupRuntime, expectedRuntime("pending", 0));
+      await rules.updateRuleRunningStatus(107, true);
+      assert.deepEqual((await listChain()).items[0].groupRuntime, expectedRuntime("degraded", 1));
+      await rules.updateRuleRunningStatus(108, true);
+      assert.deepEqual((await listChain()).items[0].groupRuntime, expectedRuntime("running", 2));
+      const chainMap = await rulesCaller.mapItems({ limit: 20, category: "chain", search: "HY2 UDP Chain", includeGroupRuntime: true });
+      assert.deepEqual(chainMap.items[0].groupRuntime, expectedRuntime("running", 2));
+      const topologyRules = await rulesCaller.list({ scope: "all", includeGroupRuntime: true });
+      assert.deepEqual(topologyRules.find((item) => Number(item.id) === 106).groupRuntime, expectedRuntime("running", 2));
+      assert.equal(topologyRules.some((item) => Number(item.id) === 109), false);
+      assert.equal("groupRuntime" in (await rulesCaller.listPage({ category: "chain", search: "HY2 UDP Chain" })).items[0], false);
 
       for (const [id, name, active, sortOrder] of [
         [30, "Basic", 1, 0],

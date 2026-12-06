@@ -788,7 +788,8 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
     const hostTraffic: AgentHostTrafficStat | null = isAgentHostTrafficStat(req.body?.hostTraffic)
       ? req.body.hostTraffic
       : compactHostTraffic(req.body?.h);
-    if (landingStats.length > 0) {
+    const persistLandingTraffic = async () => {
+      if (landingStats.length === 0) return;
       const services = await Promise.all(landingStats.map((stat: any) => db.getLandingServiceById(stat.landingServiceId)));
       const accepted = landingStats.flatMap((stat: any, index: number) => {
         const service: any = services[index];
@@ -796,7 +797,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
       });
       await db.recordLandingServiceTraffic(accepted.filter((item: any) => !item.isFullChainManaged));
       await db.recordFullChainTraffic(accepted.filter((item: any) => item.isFullChainManaged));
-    }
+    };
     if (!Array.isArray(req.body?.stats) && !Array.isArray(req.body?.s) && !hostTraffic) {
       res.status(400).json({ error: "stats array or hostTraffic is required" });
       return;
@@ -810,6 +811,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
           duplicateTrafficReport = true;
           return;
         }
+        await persistLandingTraffic();
         if (hostTraffic) {
           await db.recordHostTrafficSample(host.id, {
             bytesIn: Number(hostTraffic.bytesIn) || 0,
@@ -873,6 +875,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
         duplicateTrafficReport = true;
         return;
       }
+      await persistLandingTraffic();
       if (hostTraffic) {
         await db.recordHostTrafficSample(host.id, {
           bytesIn: Number(hostTraffic.bytesIn) || 0,
@@ -1694,12 +1697,14 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
         await Promise.all(landingServiceReports.map(async (report: any) => {
           const service = await db.getLandingServiceById(Number(report.landingServiceId), false) as any;
           if (!service || Number(service.hostId) !== Number(host.id) || service.isEnabled === false) return;
+          if (service.protocol === "hy2" && (service.status !== "running" || String(report.method || "tcping").toLowerCase() === "ping")) return;
           if (report.targetIp && !sameProbeTarget(report.targetIp, service.latencyTargetHost)) return;
           if (report.targetPort && Number(report.targetPort) !== Number(service.latencyTargetPort || 443)) return;
           const healthLatencyMs = typeof report.latencyMs === "number" && report.latencyMs >= 0 ? Math.round(report.latencyMs) : null;
-          const legacyLatencyMs = typeof report.latencyMs === "number" && report.latencyMs > 0 ? Math.round(report.latencyMs) : null;
           const { probeCount, probeSuccesses } = normalizeAgentProbeCounts(report, { legacyZeroAsSuccess: false });
           const isTimeout = !!report.isTimeout || probeSuccesses <= 0 || healthLatencyMs === null;
+          const legacyLatencyMs = service.protocol === "hy2" ? (isTimeout ? null : healthLatencyMs)
+            : typeof report.latencyMs === "number" && report.latencyMs > 0 ? Math.round(report.latencyMs) : null;
           const legacyIsTimeout = !!report.isTimeout || legacyLatencyMs === null;
           acceptedLandingStats.push({ serviceId: Number(service.id), hostId: Number(host.id), latencyMs: legacyLatencyMs, isTimeout: legacyIsTimeout });
           if (String(report.method || "tcping").toLowerCase() !== "ping") {

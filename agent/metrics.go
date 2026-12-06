@@ -2848,16 +2848,25 @@ func tcpLatencySamples(host string, port, count int, timeout time.Duration) (int
 	return total / len(values), true
 }
 
+var landingAccountingMarker = regexp.MustCompile(`/\* fwx-landing-([1-9][0-9]*):(in|out|conn)( hy2)? \*/`)
+
 func landingIptablesSnapshot() map[int]trafficCounters {
 	out := map[int]trafficCounters{}
-	raw, err := commandOutputWithTimeout(5*time.Second, "iptables", "-t", "mangle", "-nvxL")
-	if err != nil {
-		return out
+	for _, binary := range []string{"iptables", "ip6tables"} {
+		raw, err := commandOutputWithTimeout(5*time.Second, binary, "-t", "mangle", "-nvxL")
+		if err == nil {
+			// Legacy SS baselines only counted IPv4; do not add historical
+			// IPv6 SS bytes to the current reporting interval during upgrade.
+			appendLandingIptablesCounters(out, raw, binary == "ip6tables")
+		}
 	}
-	pattern := regexp.MustCompile(`fwx-landing-([0-9]+):(in|out|conn)`)
+	return out
+}
+
+func appendLandingIptablesCounters(out map[int]trafficCounters, raw []byte, onlyHY2 bool) {
 	for _, line := range strings.Split(string(raw), "\n") {
-		match := pattern.FindStringSubmatch(line)
-		if len(match) < 3 {
+		match := landingAccountingMarker.FindStringSubmatch(line)
+		if len(match) < 4 || (onlyHY2 && match[3] == "") {
 			continue
 		}
 		fields := strings.Fields(strings.TrimSpace(line))
@@ -2868,7 +2877,10 @@ func landingIptablesSnapshot() map[int]trafficCounters {
 		if parseErr != nil {
 			continue
 		}
-		id, _ := strconv.Atoi(match[1])
+		id, idErr := strconv.Atoi(match[1])
+		if idErr != nil {
+			continue
+		}
 		current := out[id]
 		if match[2] == "in" {
 			current.In += value
@@ -2879,7 +2891,6 @@ func landingIptablesSnapshot() map[int]trafficCounters {
 		}
 		out[id] = current
 	}
-	return out
 }
 
 func landingTrafficDelta(id int, current trafficCounters) (uint64, uint64, uint64, trafficPrevState) {

@@ -68,6 +68,18 @@ test("mobile total shows the probe source and labels UDP rule Ping honestly", ()
   assert.match(manual, /总延迟（TCP · 手动）/);
 });
 
+test("mobile chain shows the Agent deployment independently of a successful Ping", () => {
+  const chain = { ...path, category: "chain" as const };
+  const render = (rule: any) => renderToStaticMarkup(<MobileTopologyPathCard {...base} path={chain} rule={rule} />);
+  const pending = render({ protocol: "udp", isEnabled: true, groupRuntime: { status: "degraded", runningRuleCount: 1, expectedRuleCount: 2 } });
+  assert.match(pending, /待确认/);
+  assert.match(pending, /1 \/ 2 个托管转发规则/);
+  assert.match(pending, /Ping 9 ms/);
+  assert.doesNotMatch(pending, />已确认运行</);
+  assert.match(render({ protocol: "udp", isEnabled: true, groupRuntime: { status: "running", runningRuleCount: 2 } }), />已确认运行</);
+  assert.match(render({ isEnabled: false, isRunning: true }), />已停用</);
+});
+
 test("mobile local and chain cards have no throughput test action", () => {
   for (const category of ["local", "chain"] as const) {
     const html = renderToStaticMarkup(<MobileTopologyPathCard {...base} path={{ ...path, category }} />);

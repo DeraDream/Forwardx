@@ -4,6 +4,7 @@ import { LINK_PROBE_FRESH_MS } from "@shared/linkProbePolicy";
 import {
   preferLastKnownForwardRuleVisualStatus,
   resolveForwardRuleVisualStatus,
+  resolveReportedRuleDeployment,
 } from "./forwardRuleStatus";
 
 const now = Date.UTC(2026, 6, 16, 12, 0, 0);
@@ -31,6 +32,30 @@ test("partial child reports are pending rather than a hard failure", () => {
   const result = resolveForwardRuleVisualStatus(base, now);
   assert.equal(result.state, "pending");
   assert.match(result.title, /1 \/ 3/);
+});
+
+test("all managed hops confirmed does not require a probe or a running template", () => {
+  const result = resolveForwardRuleVisualStatus({
+    ...base,
+    ruleRunning: false,
+    runtimeStatus: "running",
+    runningCount: 3,
+  }, now);
+  assert.equal(result.state, "running");
+  assert.match(result.title, /全部 3 个托管转发规则/);
+});
+
+test("UDP Ping success or timeout does not override Agent deployment status", () => {
+  const input = { ...base, ruleProtocol: "udp", latestLatencyAt: now - 5_000 };
+  assert.equal(resolveForwardRuleVisualStatus({ ...input, latestLatencyMs: 12 }, now).state, "pending");
+  assert.equal(resolveForwardRuleVisualStatus({ ...input, runtimeStatus: "running", latestLatencyIsTimeout: true }, now).state, "running");
+});
+
+test("a reference to a running target cannot promote a stopped or unconfirmed rule", () => {
+  const reference = { isEnabled: false, isRunning: false, targetServiceStatus: "running" };
+  assert.equal(resolveReportedRuleDeployment(reference).state, "disabled");
+  assert.equal(resolveReportedRuleDeployment({ ...reference, isEnabled: true }).state, "pending");
+  assert.equal(resolveReportedRuleDeployment({ isEnabled: true, isRunning: true }, false).state, "pending");
 });
 
 test("a recent timeout remains an explicit failure", () => {

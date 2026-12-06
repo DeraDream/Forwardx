@@ -73,7 +73,7 @@ export async function getLandingServices(userId?: number, includeSecret = false,
   }]));
   const mapped = rows.filter((row: any) => !row.migrationSourceId).map((row: any) => mapLandingService(row, includeSecret));
   const summaries = await getLandingServiceTrafficSummaries(mapped.map((row: any) => row.id));
-  return mapped.map((row: any) => ({ ...row, migration: migrationBySource.get(row.id) ?? null, traffic: summaries.get(row.id) || { bytesIn24h: 0, bytesOut24h: 0, connections24h: 0, bytesInTotal: 0, bytesOutTotal: 0, connectionsTotal: 0 } }));
+  return mapped.map((row: any) => ({ ...row, migration: migrationBySource.get(row.id) ?? null, hasTrafficSamples: summaries.has(row.id), traffic: summaries.get(row.id) || { bytesIn24h: 0, bytesOut24h: 0, connections24h: 0, bytesInTotal: 0, bytesOutTotal: 0, connectionsTotal: 0, lastSampleAt: null } }));
 }
 
 async function getLandingServiceTrafficSummaries(ids: number[]) {
@@ -86,7 +86,7 @@ async function getLandingServiceTrafficSummaries(ids: number[]) {
   for (const row of rows) {
     const id = Number(row.serviceId), latest = newest.get(id), before = previous.get(id);
     const seconds = latest && before ? Math.max(1, Number(latest.recordedAt || 0) - Number(before.recordedAt || 0)) : 0;
-    result.set(id, { bytesIn24h: Number(row.bytesIn24h || 0), bytesOut24h: Number(row.bytesOut24h || 0), connections24h: Number(row.connections24h || 0), bytesInTotal: Number(row.bytesInTotal || 0), bytesOutTotal: Number(row.bytesOutTotal || 0), connectionsTotal: Number(row.connectionsTotal || 0), bytesInRate: seconds ? Number(latest.bytesIn || 0) / seconds : 0, bytesOutRate: seconds ? Number(latest.bytesOut || 0) / seconds : 0 });
+    result.set(id, { bytesIn24h: Number(row.bytesIn24h || 0), bytesOut24h: Number(row.bytesOut24h || 0), connections24h: Number(row.connections24h || 0), bytesInTotal: Number(row.bytesInTotal || 0), bytesOutTotal: Number(row.bytesOutTotal || 0), connectionsTotal: Number(row.connectionsTotal || 0), lastSampleAt: latest ? asDate(latest.recordedAt) : null, bytesInRate: seconds ? Number(latest.bytesIn || 0) / seconds : 0, bytesOutRate: seconds ? Number(latest.bytesOut || 0) / seconds : 0 });
   }
   return result;
 }

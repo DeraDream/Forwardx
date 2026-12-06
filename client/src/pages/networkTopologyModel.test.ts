@@ -24,14 +24,17 @@ test("nested multi-exit tunnel branches are expanded in rules and full chains", 
   assert.deepEqual(result.paths.filter((path) => path.name === "nested rule").map((path) => path.segmentRuleIds), [[1], [1]]);
 });
 
-test("nested target rules retain every segment rule ID", () => {
+test("nested target rules retain every segment ID and wait for unconfirmed downstream rules", () => {
   const rules = [
-    { id: 1, name: "entry", hostId: 1, targetRuleId: 2, targetIp: "192.0.2.2", targetPort: 1000 },
-    { id: 2, name: "chain", hostId: 2, forwardGroupId: 20, targetIp: "198.51.100.10", targetPort: 443 },
+    { id: 1, name: "entry", hostId: 1, targetRuleId: 2, targetIp: "192.0.2.2", targetPort: 1000, isEnabled: true, isRunning: true },
+    { id: 2, name: "chain", hostId: 2, forwardGroupId: 20, targetIp: "198.51.100.10", targetPort: 443, isEnabled: true, groupRuntime: { status: "degraded", runningRuleCount: 1, expectedRuleCount: 2 } },
   ];
   const groups = [{ id: 20, groupMode: "chain", members: [{memberType:"host",hostId:2,isEnabled:true},{memberType:"host",hostId:3,isEnabled:true}] }];
   const result = buildPhysicalPaths(rules, hosts, [], groups, [], [], "all", "");
-  assert.deepEqual(result.paths.find((path) => path.ruleId === 1)?.segmentRuleIds, [1, 2]);
+  const entry = result.paths.find((path) => path.ruleId === 1);
+  assert.deepEqual(entry?.segmentRuleIds, [1, 2]);
+  assert.equal(entry?.deployment?.state, "pending");
+  assert.match(entry?.deployment?.title || "", /chain：.*1 \/ 2/);
 });
 
 test("multi-entry chain remains separate graph paths but one list row", () => {

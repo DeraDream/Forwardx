@@ -197,17 +197,21 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         }
         return { status: 200, body: { success: true, removing: true } };
       }
-      if (!service.isEnabled) {
-        await db.updateLandingService(landingServiceId, { status: "disabled", statusMessage: message || (isRunning ? "等待 Agent 停止服务" : "Agent 已停止服务"),
-          ...(!isRunning && payload?.actionSucceeded === true && payload?.actionOp === "remove" ? { previousPort: null, recreatePending: false } : {}),
-        });
+      const hostPaused = (await db.getLandingHostByHostId(Number(host.id)))?.isEnabled === false;
+      const shouldStop = !service.isEnabled || hostPaused;
+      if (payload?.actionOp === "remove") {
+        if (!shouldStop) return { status: 200, body: { success: true, ignored: true } };
+        if (!isRunning && payload?.actionSucceeded === true) {
+          await db.updateLandingService(landingServiceId, {
+            status: "disabled", statusMessage: "Agent 已停止服务", previousPort: null, recreatePending: false,
+          });
+        } else if (payload?.actionSucceeded === false) {
+          await db.updateLandingService(landingServiceId, { status: "error", statusMessage: message || "Agent 停止服务失败，等待重试" });
+        }
         return { status: 200, body: { success: true } };
       }
+      if (shouldStop) return { status: 200, body: { success: true, ignored: true } };
       if (hy2Report) {
-        if (payload?.actionOp === "remove" && payload?.actionSucceeded === true) {
-          await db.updateLandingService(landingServiceId, { status: "disabled", statusMessage: "Agent 已停止 Hysteria2 服务" });
-          return { status: 200, body: { success: true } };
-        }
         const fingerprint = isRunning ? parseHy2RuntimeFingerprint(rawMessage) : null;
         const healthy = !!isRunning && !!(fingerprint || service.hy2Fingerprint);
         await db.updateLandingService(landingServiceId, {

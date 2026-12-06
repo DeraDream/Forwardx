@@ -263,7 +263,7 @@ function landingServiceAction(service: any) {
   const verifyRemoved = `if systemctl is-active --quiet ${shQuote(unitName)}.service; then echo '[landing] service still active after cleanup' >&2; exit 1; fi; test ! -e ${shQuote(`/etc/systemd/system/${unitName}.service`)} && test ! -e ${shQuote(configPath)} || exit 1; for bin in iptables ip6tables; do command -v $bin >/dev/null 2>&1 || continue; for table in filter mangle; do rules=$($bin -t $table -S 2>/dev/null) || { echo '[landing] cannot verify firewall cleanup' >&2; exit 1; }; if printf '%s\\n' "$rules" | grep -Fq 'fwx-landing-${id}:'; then echo '[landing] firewall cleanup incomplete' >&2; exit 1; fi; done; done; if command -v nft >/dev/null 2>&1 && nft list chain inet nft_manager_firewall input >/dev/null 2>&1; then if nft list chain inet nft_manager_firewall input | grep -Fq '${nftFirewallComment}'; then exit 1; fi; fi; if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then if ufw status | grep -Eq 'ForwardX landing ${id}([[:space:]]|$)'; then exit 1; fi; fi`;
   if (service.isEnabled === false) return {
     op: "remove", statusType: "runtime", forwardType: `landing-ss-service-${id}`, landingServiceId: id,
-    sourcePort: port, protocol: "both", reportStatus: true,
+    sourcePort: port, protocol: "both", reportStatus: true, forceRuntimeSync: service.status !== "disabled",
     commands: [`${previousPort !== port ? `${removeExistingService}; ` : ""}systemctl disable --now ${shQuote(unitName)}.service 2>/dev/null || true; ${removeUfwRules}; ${removeNativeNftInputRules}; ${removeInputRules}; for bin in iptables ip6tables; do command -v $bin >/dev/null 2>&1 || continue; $bin -t mangle -D PREROUTING -p tcp --dport ${port} -m conntrack --ctstate NEW -m comment --comment fwx-landing-${id}:conn -j CONNMARK --restore-mark 2>/dev/null || true; for proto in tcp udp; do $bin -t mangle -D PREROUTING -p $proto --dport ${port} -m comment --comment fwx-landing-${id}:in -j CONNMARK --restore-mark 2>/dev/null || true; $bin -t mangle -D POSTROUTING -p $proto -m conntrack --ctorigdstport ${port} -m comment --comment fwx-landing-${id}:out -j CONNMARK --restore-mark 2>/dev/null || true; done; done; rm -f ${shQuote(`/etc/systemd/system/${unitName}.service`)} ${shQuote(configPath)}; systemctl daemon-reload; ${verifyRemoved}`],
   };
   const config = JSON.stringify({ server: "0.0.0.0", server_port: port, password: String(service.password || ""), method: String(service.method || "aes-256-gcm"), mode: "tcp_and_udp" });
@@ -6291,7 +6291,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const hostProbeServices = await db.getHostProbeTasksForHost(host.id);
     if (landingHostEnabled) {
       for (const service of await db.getLandingServicesForHost(Number(host.id), false)) {
-        if (service.protocol === "hy2") continue;
+        if (service.protocol === "hy2" && service.status !== "running") continue;
         const targetIp = String((service as any).latencyTargetHost || "").trim();
         const targetPort = Number((service as any).latencyTargetPort || 443);
         if (!targetIp || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) continue;
