@@ -89,12 +89,13 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
         <DialogDescription>事件仅记录 Agent 的执行回报。保留最近 {AGENT_EXECUTION_EVENT_RETENTION_DAYS} 天，此处最多显示 {AGENT_EXECUTION_EVENT_LIMIT} 条。</DialogDescription>
       </DialogHeader>
       {!accessDenied && !denied(overview.error?.data?.code) && <div className="flex shrink-0 items-start gap-2">
-        <AgentDispatchProgressPanel hosts={overview.data?.hosts ?? []} targets={overview.data?.targets ?? []} events={events ?? []} loading={overview.isLoading} />
+        <AgentDispatchProgressPanel hosts={overview.data?.hosts ?? []} targets={overview.data?.targets ?? []} events={events ?? []}
+          loading={overview.isLoading} readError={overview.isError} truncated={overview.data?.truncated ?? false} />
         {canRunChecks && <Button size="sm" variant="outline" className="h-8 shrink-0 gap-1.5" aria-expanded={showingChecks} onClick={() => setCheckOpen(value => !value)}>
           {showingChecks ? "返回历史事件" : <>预设检查<ChevronDown className="size-3.5" /></>}
         </Button>}
       </div>}
-      {canRunChecks && <AgentExecutionChecksPanel target={target} targets={overview.data?.targets ?? []} truncated={overview.data?.truncated ?? false} visible={showingChecks} />}
+      {canRunChecks && <AgentExecutionChecksPanel key={`${target.kind}:${target.id}`} target={target} targets={overview.data?.targets ?? []} truncated={overview.data?.truncated ?? false} visible={showingChecks} />}
       {!showingChecks && <><div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
         <span role="status" className={query.isError ? "text-destructive" : "text-muted-foreground"}>
           {accessDenied ? "无查看权限" : query.isError ? (events?.length ? "刷新失败，保留上次记录" : "刷新失败") : paused ? "刷新已暂停" : "自动刷新 · 2 秒"}

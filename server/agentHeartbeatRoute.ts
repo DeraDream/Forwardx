@@ -138,7 +138,15 @@ const mimicRuntimeLogCache = new Map<number, { signature: string; loggedAt: numb
 const dnsRuntimeGenerations = new DnsRuntimeGenerationTracker();
 const agentActionBatchCache = new Map<number, { signature: string; issuedAt: number; seenAt: number }>();
 const agentDesiredStateSendCache = new Map<number, { signature: string; sentAt: number }>();
-const agentDesiredDispatchAuditHash = new Map<number, string>();
+const agentDesiredDispatchAuditKey = new Map<number, string>();
+
+export type AgentDispatchReceipt = {
+  agentLastReceivedRevision: number | null;
+  agentLastReceivedHash: string | null;
+  agentLastAppliedRevision: number | null;
+  agentLastAppliedHash: string | null;
+};
+const agentDispatchReceipts = new Map<number, { receipt: AgentDispatchReceipt; observedAt: number; processStartedAt: number }>();
 const agentRuntimeSyncActionCache = new Map<string, { signature: string; sentAt: number }>();
 const agentPluginSyncActionCache = new Map<string, { signature: string; sentAt: number }>();
 const fxpUdpTargetSignatureCache = new Map<string, string>();
@@ -203,6 +211,7 @@ export function pruneAgentHeartbeatCaches(now = Date.now()) {
   pruneMapEntries(agentRuntimeDriftLogCache, (loggedAt) => stale(loggedAt));
   pruneMapEntries(agentHeartbeatSummaryLogCache, (loggedAt) => stale(loggedAt));
   pruneMapEntries(agentLocalRuntimeStateCache, (entry) => stale(entry.updatedAt));
+  pruneMapEntries(agentDispatchReceipts, (entry) => stale(entry.observedAt));
 }
 
 const agentCacheCleanupTimer = setInterval(() => pruneAgentHeartbeatCaches(), 10 * 60 * 1000);
@@ -712,6 +721,36 @@ function normalizeAgentStateSignatures(input: any): AgentStateSignatures {
   return output;
 }
 
+export function getAgentDispatchReceipt(hostId: number) {
+  return agentDispatchReceipts.get(hostId)?.receipt;
+}
+
+function rememberAgentDispatchReceipt(hostId: number, payload: any, observedAt: number) {
+  const received = payload?.agentLastReceivedRevision;
+  const applied = payload?.agentLastAppliedRevision;
+  const receivedHash = payload?.agentLastReceivedHash;
+  const appliedHash = payload?.agentLastAppliedHash;
+  const validHash = (value: string) => /^[a-f0-9]{64}$/i.test(value);
+  // Ignore clients without batch receipts. Zero with an empty hash is an
+  // explicit reset in current Agents, not a reason to show an old DB receipt.
+  if (!Number.isSafeInteger(received) || received < 0 || !Number.isSafeInteger(applied) || applied < 0
+    || typeof receivedHash !== "string" || typeof appliedHash !== "string") return;
+  const startedAt = payload.agentProcessStartedAt;
+  const processStartedAt = Number.isSafeInteger(startedAt) && startedAt > 0 ? startedAt : 0;
+  const previous = agentDispatchReceipts.get(hostId);
+  if (previous && (observedAt < previous.observedAt
+    || (processStartedAt && previous.processStartedAt && processStartedAt < previous.processStartedAt))) return;
+  setBoundedMapValue(agentDispatchReceipts, hostId, {
+    observedAt, processStartedAt,
+    receipt: {
+      agentLastReceivedRevision: received || null,
+      agentLastReceivedHash: validHash(receivedHash) ? receivedHash.toLowerCase() : null,
+      agentLastAppliedRevision: applied || null,
+      agentLastAppliedHash: validHash(appliedHash) ? appliedHash.toLowerCase() : null,
+    },
+  }, AGENT_HOST_CACHE_MAX);
+}
+
 function normalizeRuntimeStateSignature(input: any) {
   const value = String(input || "").trim();
   return /^[a-f0-9]{1,128}$/i.test(value) ? value.toLowerCase() : "";
@@ -744,7 +783,7 @@ function normalizeAgentLocalRuntimeState(input: any): AgentLocalRuntimeState | n
           : String(item?.transportVersion || "").trim().toLowerCase() === "v1"
             ? "v1" as const
             : undefined,
-        ready: item?.ready !== false,
+        ready: typeof item?.ready === "boolean" ? item.ready : undefined,
       }))
       .filter((item: AgentLocalRuntimeRuleState) => item.port > 0)
     : [];
@@ -809,6 +848,9 @@ function resolveAgentLocalRuntimeState(hostId: number, signature: string, report
     setBoundedMapValue(agentLocalRuntimeStateCache, id, refreshed, AGENT_HOST_CACHE_MAX);
     return { state: refreshed.state, requestLocalState: false };
   }
+  // A newer signature supersedes the cached state even before the full
+  // replacement snapshot has arrived. Do not expose it as a fresh check.
+  if (cached) agentLocalRuntimeStateCache.delete(id);
   return { state: null as AgentLocalRuntimeState | null, requestLocalState: true };
 }
 
@@ -1475,6 +1517,7 @@ export function buildNginxRuntimeRetirementPlan() {
 
 export function registerAgentHeartbeatRoute(agentRouter: Router) {
 agentRouter.post("/api/agent/presence", async (req: Request, res: Response) => {
+  const observedAt = Date.now();
   try {
     const host = await getAgentPresenceHostFromRequest(req);
     if (!host) {
@@ -1484,6 +1527,9 @@ agentRouter.post("/api/agent/presence", async (req: Request, res: Response) => {
     const wasOnline = isHostStatusOnline(host);
     recordAuthenticatedAgentActivity(host.id);
     registerPresenceCapableHost(host.id);
+    // Presence already carries these host-wide receipts. Keep the fast path
+    // memory-only so a progress dialog sees them without extra DB writes.
+    rememberAgentDispatchReceipt(host.id, req.body, observedAt);
     if (shouldPersistAgentPresence({ wasOnline, lastHeartbeat: (host as any).lastHeartbeat })) {
       await db.touchHostHeartbeat(host.id);
     }
@@ -1506,6 +1552,7 @@ agentRouter.post("/api/agent/presence", async (req: Request, res: Response) => {
 });
 
 agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => {
+  const observedAt = Date.now();
   let logHostId = 0;
   let logHostName = "";
   let releaseHeartbeatReconciliation: (() => void) | null = null;
@@ -1531,6 +1578,8 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     logHostId = Number((host as any).id || 0);
     logHostName = String((host as any).name || "").trim();
     updateAgentPluginInventory(logHostId, req.body?.pluginVersions, req.body?.pluginSyncSignatures);
+    rememberAgentDispatchReceipt(logHostId, req.body, observedAt);
+    const localRuntimeStateSignature = normalizeRuntimeStateSignature(req.body?.localStateSignature);
 
     const compactMetrics = Array.isArray(req.body?.m) ? req.body.m : [];
     const heartbeatMetric = (key: string, index: number) => req.body?.[key] ?? compactMetrics[index];
@@ -1555,6 +1604,10 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     if (!busyHeartbeat) {
       releaseHeartbeatReconciliation = agentHeartbeatGate.tryAcquire(logHostId, { force: forceReconcile });
       if (!releaseHeartbeatReconciliation) {
+        const cached = agentLocalRuntimeStateCache.get(logHostId);
+        if (cached && localRuntimeStateSignature && cached.signature !== localRuntimeStateSignature) {
+          agentLocalRuntimeStateCache.delete(logHostId);
+        }
         await db.touchHostHeartbeat(logHostId);
         const topologyTrafficWatching = isHostTopologyTrafficWatching(logHostId);
         const nextInterval = topologyTrafficWatching ? 1 : 5;
@@ -1569,7 +1622,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           });
         }
         const panelMigration = await getPanelMigrationAgentDirective(logHostId);
-        const coalescedRequestLocalState = !!normalizeRuntimeStateSignature(req.body?.localStateSignature);
+        const coalescedRequestLocalState = !!localRuntimeStateSignature;
         logAgentHeartbeatSummary({
           hostId: logHostId,
           hostName: logHostName,
@@ -1618,7 +1671,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const reportedAddress = mergeAgentReportedAddress(req.body, host);
     const dnsChangedReports = Array.isArray(req.body?.dnsChanged) ? req.body.dnsChanged : [];
     let agentStateSignatures = normalizeAgentStateSignatures(req.body?.stateSignatures);
-    const localRuntimeStateSignature = normalizeRuntimeStateSignature(req.body?.localStateSignature);
     const localRuntimeState = resolveAgentLocalRuntimeState(
       Number(host.id),
       localRuntimeStateSignature,
@@ -6895,8 +6947,9 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     // 无需等待下一个心跳周期即可执行转发规则变更。
     // heartbeat response 里仍携带 desiredState 作为兜底（SSE 断开时的最终一致保证）。
     if (desiredState) {
-      if (agentDesiredDispatchAuditHash.get(Number(host.id)) !== desiredState.configHash) {
-        setBoundedMapValue(agentDesiredDispatchAuditHash, Number(host.id), desiredState.configHash, AGENT_HOST_CACHE_MAX);
+      const dispatchKey = `${configRevision}:${desiredState.configHash}`;
+      if (agentDesiredDispatchAuditKey.get(Number(host.id)) !== dispatchKey) {
+        setBoundedMapValue(agentDesiredDispatchAuditKey, Number(host.id), dispatchKey, AGENT_HOST_CACHE_MAX);
         void recordConfigAuditEvent({
           resourceType: "runtime",
           resourceId: Number(host.id),

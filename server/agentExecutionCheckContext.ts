@@ -7,10 +7,13 @@ import {
   type AgentExecutionCheckTarget,
   type ReadOnlyCheckResult,
 } from "../shared/agentReadOnlyChecks";
-import { getAgentLocalRuntimeStateSnapshot } from "./agentHeartbeatRoute";
+import { getAgentDispatchReceipt, getAgentLocalRuntimeStateSnapshot, normalizeAgentRuntimeBoolean, type AgentDispatchReceipt } from "./agentHeartbeatRoute";
 import { isAgentVersionAtLeast, isIptablesOnlyAgentVersion } from "./agentRouteUtils";
 import { startLightweightConflictCheck, startStandardReadOnlyCheck, type ReadOnlyRuleCheck } from "./agentReadOnlyCheckTasks";
 import { getDb } from "./dbRuntime";
+import { getForwardProtocolSettings, isRuleProtocolEnabled } from "./forwardProtocolSettings";
+import { gateForwardRulesForRuntime } from "./linkAccessView";
+import { getLandingHostByHostId } from "./repositories/landingRepository";
 
 export const CHECK_TARGET_LIMIT = 100;
 const SNAPSHOT_FRESHNESS_MS = 120_000;
@@ -23,7 +26,7 @@ export type ExecutionCheckScope =
   | { kind: "landing"; service: ManagedLanding };
 
 type CheckSource = AgentExecutionCheckTarget & ({ type: "rule"; rule: Rule } | { type: "landing"; service: ManagedLanding });
-type DispatchHost = Pick<typeof hosts.$inferSelect, "id" | "name" | "agentVersion" | "agentLastReceivedRevision" | "agentLastReceivedHash" | "agentLastAppliedRevision" | "agentLastAppliedHash">;
+type DispatchHost = Pick<typeof hosts.$inferSelect, "id" | "name" | "agentVersion"> & AgentDispatchReceipt;
 
 function int(value: unknown) {
   const n = Number(value);
@@ -142,7 +145,7 @@ export async function getExecutionCheckOverview(scope: ExecutionCheckScope, admi
   return {
     truncated,
     canRunChecks: admin,
-    hosts: hostRows.map(host => describeAgentDispatch(host, dispatches.get(host.id) ?? null)),
+    hosts: hostRows.map(host => describeAgentDispatch({ ...host, ...getAgentDispatchReceipt(host.id) }, dispatches.get(host.id) ?? null)),
     // Do not return the saved rule/landing row, which may include credentials.
     targets: sources.map(({ sourceId, resourceId, hostId, hostName, label, light, presets }): AgentExecutionCheckTarget => ({
       sourceId, resourceId, hostId, hostName, label, light, presets: admin ? presets : [],
@@ -155,13 +158,14 @@ function knownTargetIp(value: string) {
   return normalized.length <= 253 && /^[a-z\d\-_.:]+$/i.test(normalized) ? normalized : "";
 }
 
-function ruleCheckInput(rule: Rule): ReadOnlyRuleCheck | null {
+function ruleCheckInput(rule: Rule, protocolEnabled: boolean): ReadOnlyRuleCheck | null {
   const protocol = checkProtocol(rule.protocol);
   if (!protocol || !isCheckForwardType(rule.forwardType)) return null;
-  const dynamic = !!rule.targetLandingGroupId || !!rule.failoverEnabled || !!rule.landingSwitchPending;
+  const enabledFlag = (value: unknown) => normalizeAgentRuntimeBoolean(value) === true;
+  const dynamic = !!rule.targetLandingGroupId || enabledFlag(rule.failoverEnabled) || !!rule.landingSwitchPending;
   return {
     id: rule.id, port: rule.sourcePort, protocol, forwardType: rule.forwardType,
-    enabled: !!rule.isEnabled && !rule.pendingDelete && !rule.disabledByGroup && !rule.disabledByTunnel && !rule.disabledByUser,
+    enabled: protocolEnabled && enabledFlag(rule.isEnabled) && ![rule.pendingDelete, rule.disabledByGroup, rule.disabledByTunnel, rule.disabledByUser].some(enabledFlag),
     targetIp: dynamic ? "" : knownTargetIp(rule.targetIp), targetPort: dynamic ? 0 : rule.targetPort,
   };
 }
@@ -181,14 +185,18 @@ function readSnapshotRule(source: CheckSource, rule: ReadOnlyRuleCheck): ReadOnl
     lines: ["使用面板收到的 Agent 运行快照，没有重新执行命令。"],
   };
   if (!snapshot) return { ...base, status: "error", lines: [...base.lines, "暂无该主机的运行快照；不能判断规则是否在本机。"] };
-  if (Date.now() - snapshot.updatedAt > SNAPSHOT_FRESHNESS_MS) {
-    return { ...base, lines: [...base.lines, "最近快照已超过 2 分钟，暂不把旧快照当成当前规则状态。"] };
-  }
+  const stale = Date.now() - snapshot.updatedAt > SNAPSHOT_FRESHNESS_MS;
   const reported = snapshot.state.rules.find(row => row.ruleId === rule.id && row.port === rule.port);
-  if (!reported) return { ...base, lines: [...base.lines, "最近快照没有这条规则的本地记录，不能据此确认已应用或已清理。"] };
+  const lines = [...base.lines];
+  if (reported) {
+    const protocol = checkProtocol(reported.protocol) ?? "未回报协议";
+    lines.push(`快照记录：入口 ${reported.port}/${protocol}，目标端口 ${int(reported.targetPort) || "未回报"}。`);
+  }
+  if (stale) return { ...base, lines: [...lines, "最近快照已超过 2 分钟；仅供参考，无法确认当前状态。请等下一次完整心跳。"] };
+  if (!reported) return { ...base, lines: [...lines, "最近快照没有这条规则的本地记录，不能据此确认已应用或已清理。"] };
   const observedProtocol = checkProtocol(reported.protocol);
-  const lines = [...base.lines, `快照记录：入口 ${reported.port}/${observedProtocol ?? "未回报协议"}，目标端口 ${int(reported.targetPort) || "未回报"}。`];
   if (!rule.enabled) return { ...base, lines: [...lines, "面板期望停用；快照中仍能看到该规则的本地记录。"] };
+  if (reported.forwardType === "guard") return { ...base, lines: [...lines, "快照上报的是守卫运行模式；本预设无法用普通转发配置核对该模式。"] };
   if ((observedProtocol && observedProtocol !== rule.protocol) || reported.forwardType !== rule.forwardType || (rule.targetPort && reported.targetPort && rule.targetPort !== reported.targetPort)) {
     return { ...base, lines: [...lines, "快照记录与面板配置的工具、协议或目标端口不一致。"] };
   }
@@ -209,10 +217,13 @@ export async function runExecutionPreset(scope: ExecutionCheckScope, sourceId: n
   const jobInput = { hostId: source.hostId, hostName: source.hostName, resourceLabel: source.label, userId };
   if (source.type === "landing" && (presetId === "service_status" || presetId === "service_errors")) {
     const service = source.service;
-    return startStandardReadOnlyCheck(jobInput, { preset: presetId, service: { id: service.id, port: service.port, protocol: service.protocol === "hy2" ? "hy2" : "ss", enabled: service.isEnabled } });
+    const landingHost = await getLandingHostByHostId(source.hostId);
+    const enabled = service.isEnabled && landingHost?.isEnabled !== false;
+    return startStandardReadOnlyCheck(jobInput, { preset: presetId, service: { id: service.id, port: service.port, protocol: service.protocol === "hy2" ? "hy2" : "ss", enabled } });
   }
   if (source.type !== "rule" || (presetId !== "verify_rule" && presetId !== "port_conflict")) return null;
-  const rule = ruleCheckInput(source.rule);
+  const [[gatedRule], settings] = await Promise.all([gateForwardRulesForRuntime([source.rule]), getForwardProtocolSettings()]);
+  const rule = ruleCheckInput(gatedRule, isRuleProtocolEnabled(settings, gatedRule));
   if (!rule) return null;
   if (preset.source === "snapshot") return readSnapshotRule(source, rule);
   if (preset.source === "lightweight") return startLightweightConflictCheck(jobInput, rule);

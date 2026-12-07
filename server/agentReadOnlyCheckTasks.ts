@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { pushAgentReadOnlyCheck } from "./agentEvents";
 import { requestExternalForwardPortCheck } from "./externalForwardPorts";
@@ -62,11 +63,13 @@ function prune(now = Date.now()) {
 function createJob(input: { hostId: number; hostName: string; resourceLabel: string; userId: number }, preset: ReadOnlyCheckPreset, source: ReadOnlyCheckSource) {
   const now = Date.now();
   prune(now);
-  if (Array.from(jobs.values()).some(job => job.hostId === input.hostId && active(job))) throw new Error("这台主机已有检查正在执行，请稍后再试。");
+  if (Array.from(jobs.values()).some(job => job.hostId === input.hostId && active(job))) {
+    throw new TRPCError({ code: "CONFLICT", message: "这台主机已有检查正在执行，请稍后再试。" });
+  }
   if (jobs.size >= MAX_TASKS) {
     const expiredFirst = Array.from(jobs.entries()).find(([, job]) => !active(job));
     if (expiredFirst) jobs.delete(expiredFirst[0]);
-    else throw new Error("当前检查任务较多，请稍后再试。");
+    else throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "当前检查任务较多，请稍后再试。" });
   }
   const id = randomUUID();
   const job: CheckJob = {
