@@ -24,6 +24,10 @@ type externalForwardPort struct {
 var externalIptablesDport = regexp.MustCompile(`(?:^| )--dport ([0-9]+)(?: |$)`)
 
 func externalForwardPorts() externalForwardPortsReport {
+	return inspectExternalForwardPorts(commandOutputWithTimeout)
+}
+
+func inspectExternalForwardPorts(inspect func(time.Duration, string, ...string) ([]byte, error)) externalForwardPortsReport {
 	result := externalForwardPortsReport{Ports: []externalForwardPort{}}
 	seen := map[string]bool{}
 	ownNftRules := map[string]int{}
@@ -40,7 +44,7 @@ func externalForwardPorts() externalForwardPortsReport {
 	}
 	nftRulesLoaded := commandExists("nft")
 	if nftRulesLoaded {
-		raw, err := commandOutputWithTimeout(5*time.Second, "nft", "-j", "list", "ruleset")
+		raw, err := inspect(5*time.Second, "nft", "-j", "list", "ruleset")
 		if err != nil {
 			result.Error = "nft ruleset unavailable"
 			return result
@@ -141,10 +145,13 @@ func externalForwardPorts() externalForwardPortsReport {
 		// iptables-nft rules are already present in the nft JSON ruleset. Avoid
 		// dumping the same NAT chain twice on every interactive port check.
 		// Legacy backends still need their own inspection.
-		if nftRulesLoaded && iptablesUsesNftBackend(binary) {
-			continue
+		if nftRulesLoaded {
+			version, err := inspect(2*time.Second, binary, "-V")
+			if err == nil && iptablesNftVersionOutput(string(version)) {
+				continue
+			}
 		}
-		raw, err := commandOutputWithTimeout(5*time.Second, binary, "-t", "nat", "-S", "PREROUTING")
+		raw, err := inspect(5*time.Second, binary, "-t", "nat", "-S", "PREROUTING")
 		if err != nil {
 			result.Error = binary + " nat rules unavailable"
 			return result
@@ -186,11 +193,6 @@ func externalForwardPorts() externalForwardPortsReport {
 
 func iptablesNftVersionOutput(text string) bool {
 	return strings.Contains(strings.ToLower(text), "nf_tables")
-}
-
-func iptablesUsesNftBackend(binary string) bool {
-	version, err := commandOutputWithTimeout(2*time.Second, binary, "-V")
-	return err == nil && iptablesNftVersionOutput(string(version))
 }
 
 func forwardxNftCompatDnat(port int, proto string, raw json.RawMessage) bool {

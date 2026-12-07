@@ -37,6 +37,7 @@ import { isTunnelRelayFailover, tunnelRelayCandidates } from "../shared/tunnelRe
 import { exitGroupUsesMultipleExits } from "../shared/exitStrategy";
 import { isRuleLatencyReportMethodCompatible } from "../shared/latencyProbe";
 import { completeSupportBundleHost } from "./supportBundle";
+import { receiveReadOnlyCheckReport } from "./agentReadOnlyCheckTasks";
 import {
   combineTunnelRuleLatencySample,
   directRuleLatencyTopologyKey,
@@ -562,6 +563,21 @@ agentRouter.post("/api/agent/external-port-check-result", async (req: Request, r
     res.status(500).json({ error: "Internal server error" });
   }
 });
+agentRouter.post("/api/agent/read-only-check-report", async (req: Request, res: Response) => {
+  try {
+    const host = await getAgentHostIdentityFromRequest(req);
+    if (!host) { res.status(401).json({ error: "Invalid token" }); return; }
+    if (!receiveReadOnlyCheckReport(Number(host.id), req.body)) {
+      res.status(404).json({ error: "Read-only check result not accepted" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error("[Agent Read-only Check] Error:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 agentRouter.post("/api/agent/support-bundle-result", async (req: Request, res: Response) => {
   try {
     const host = await getAgentHostIdentityFromRequest(req);

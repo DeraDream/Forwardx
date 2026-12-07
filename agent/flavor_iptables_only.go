@@ -17,6 +17,10 @@ var iptablesOnlyVersion = "dev"
 
 func reportedAgentVersion() string { return Version + "-iptables-only." + iptablesOnlyVersion }
 
+// Lightweight Agents never run the standard presets. The panel reuses their
+// normal snapshots and the existing strictly scoped external DNAT check.
+func handleAgentReadOnlyCheckEvent(_ Config, _ string, _ []byte) {}
+
 // Only ordinary kernel DNAT rules are accepted. In particular no service
 // unit, tunnel, plugin, failover, or managed runtime may be provisioned.
 func captureKernelActionRuntimeSnapshot(a action) localActionRuntimeSnapshot {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Pause, Play, Terminal } from "lucide-react";
+import { ChevronDown, FileText, Pause, Play, Terminal } from "lucide-react";
+import { AgentDispatchProgressPanel, AgentExecutionChecksPanel } from "@/components/AgentExecutionChecksPanel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { pollingInterval } from "@/lib/polling";
@@ -41,6 +42,7 @@ function AgentExecutionLine({ event, targetKind }: { event: AgentExecutionEvent;
 
 export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentExecutionEventsTarget; onClose: () => void }) {
   const [paused, setPaused] = useState(false);
+  const [checkOpen, setCheckOpen] = useState(false);
   const [hostId, setHostId] = useState("");
   const screen = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -53,6 +55,16 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
     gcTime: 0,
   });
   const accessDenied = denied(query.error?.data?.code);
+  const overview = trpc.agentExecutionEvents.overview.useQuery({ kind: target.kind, id: target.id }, {
+    enabled: !accessDenied,
+    refetchInterval: overview => pollingInterval("fast", !paused && !accessDenied && !denied(overview.state.error?.data?.code)),
+    refetchOnWindowFocus: !paused,
+    refetchIntervalInBackground: false,
+    retry: false,
+    gcTime: 0,
+  });
+  const canRunChecks = !accessDenied && !denied(overview.error?.data?.code) && overview.data?.canRunChecks === true;
+  const showingChecks = canRunChecks && checkOpen;
   const events = accessDenied ? undefined : query.data;
   const hostOptions = useMemo(() => Array.from(new Map(events?.map(event => [String(event.hostId), event.hostName])).entries()), [events]);
   const visible = useMemo(() => events?.filter(event => !hostId || String(event.hostId) === hostId) || [], [events, hostId]);
@@ -74,9 +86,16 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
     <DialogContent className="flex max-h-[90svh] min-h-0 max-w-3xl flex-col gap-3">
       <DialogHeader className="min-w-0 shrink-0 pr-9 text-left">
         <DialogTitle className="flex min-w-0 items-center gap-2"><Terminal className="size-5 shrink-0 text-primary" /><span className="truncate" title={target.name}>Agent 事件 · {target.name}</span></DialogTitle>
-        <DialogDescription>仅显示 Agent 的执行回报。保留最近 {AGENT_EXECUTION_EVENT_RETENTION_DAYS} 天，此处最多显示 {AGENT_EXECUTION_EVENT_LIMIT} 条。</DialogDescription>
+        <DialogDescription>事件仅记录 Agent 的执行回报。保留最近 {AGENT_EXECUTION_EVENT_RETENTION_DAYS} 天，此处最多显示 {AGENT_EXECUTION_EVENT_LIMIT} 条。</DialogDescription>
       </DialogHeader>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
+      {!accessDenied && !denied(overview.error?.data?.code) && <div className="flex shrink-0 items-start gap-2">
+        <AgentDispatchProgressPanel hosts={overview.data?.hosts ?? []} targets={overview.data?.targets ?? []} events={events ?? []} loading={overview.isLoading} />
+        {canRunChecks && <Button size="sm" variant="outline" className="h-8 shrink-0 gap-1.5" aria-expanded={showingChecks} onClick={() => setCheckOpen(value => !value)}>
+          {showingChecks ? "返回历史事件" : <>预设检查<ChevronDown className="size-3.5" /></>}
+        </Button>}
+      </div>}
+      {canRunChecks && <AgentExecutionChecksPanel target={target} targets={overview.data?.targets ?? []} truncated={overview.data?.truncated ?? false} visible={showingChecks} />}
+      {!showingChecks && <><div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
         <span role="status" className={query.isError ? "text-destructive" : "text-muted-foreground"}>
           {accessDenied ? "无查看权限" : query.isError ? (events?.length ? "刷新失败，保留上次记录" : "刷新失败") : paused ? "刷新已暂停" : "自动刷新 · 2 秒"}
         </span>
@@ -92,7 +111,7 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
         following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
       }} className="h-[min(50svh,28rem)] min-h-0 overflow-y-auto overscroll-contain rounded-md border border-slate-800 bg-slate-950 font-mono text-xs leading-relaxed text-slate-100">
         {visible.length ? <ol>{visible.map(event => <AgentExecutionLine key={event.id} event={event} targetKind={target.kind} />)}</ol> : <p className="p-4 text-slate-400">{empty}</p>}
-      </div>
+      </div></>}
     </DialogContent>
   </Dialog>;
 }

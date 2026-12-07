@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.256"
+var Version = "2.2.257"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -1456,6 +1456,7 @@ func localTunnelStateReady(tunnelID int, port int, forwardType string, readiness
 }
 
 type kernelForwardSnapshot struct {
+	inspect                 func(time.Duration, string, ...string) ([]byte, error)
 	nftLoaded               bool
 	nftTable                string
 	iptablesLoaded          map[string]bool
@@ -1471,6 +1472,13 @@ func newKernelForwardSnapshot() *kernelForwardSnapshot {
 		iptablesNatRule:         map[string]string{},
 		iptablesForwardxMarkers: map[int]bool{},
 	}
+}
+
+func (s *kernelForwardSnapshot) read(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	if s.inspect != nil {
+		return s.inspect(timeout, name, args...)
+	}
+	return commandOutputWithTimeout(timeout, name, args...)
 }
 
 func actionRequiresKernelForwardConsistency(a action) bool {
@@ -1871,7 +1879,7 @@ func (s *kernelForwardSnapshot) nftTableText() string {
 	if !commandExists("nft") {
 		return ""
 	}
-	raw, err := commandOutputWithTimeout(5*time.Second, "nft", "-a", "list", "table", "inet", "forwardx")
+	raw, err := s.read(5*time.Second, "nft", "-a", "list", "table", "inet", "forwardx")
 	if err != nil {
 		return ""
 	}
@@ -1896,7 +1904,7 @@ func (s *kernelForwardSnapshot) iptablesNatPreroutingText(binary string) string 
 	if binary == "ip6tables" && !commandExists("ip6tables") {
 		return ""
 	}
-	raw, err := commandOutputWithTimeout(5*time.Second, binary, "-t", "nat", "-S", "PREROUTING")
+	raw, err := s.read(5*time.Second, binary, "-t", "nat", "-S", "PREROUTING")
 	if err != nil {
 		return ""
 	}
@@ -1974,7 +1982,7 @@ func (s *kernelForwardSnapshot) iptablesAuxText(binary, table, chain string) str
 	if text, exists := s.iptablesAuxRule[key]; exists {
 		return text
 	}
-	raw, err := commandOutputWithTimeout(5*time.Second, binary, "-t", table, "-S", chain)
+	raw, err := s.read(5*time.Second, binary, "-t", table, "-S", chain)
 	text := ""
 	if err == nil {
 		text = string(raw)
@@ -5093,6 +5101,8 @@ func runAgentEventStream(cfg Config) error {
 					} else if handlePanelMigrationDirective(cfg, &directive) {
 						return io.EOF
 					}
+				} else if msg.Type == "agent-read-only-check" {
+					handleAgentReadOnlyCheckEvent(cfg, panelURL, msg.Data)
 				} else if msg.Type == "agent-support-bundle" {
 					var request supportBundleRequest
 					if err := json.Unmarshal(msg.Data, &request); err != nil {

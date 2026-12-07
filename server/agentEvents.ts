@@ -386,6 +386,10 @@ export function pushAgentPanelMigration(
   return sendAgentEvent(hostId, "agent-panel-migration", data);
 }
 
+export function pushAgentReadOnlyCheck(hostId: number, task: import("./agentReadOnlyCheckTasks").ReadOnlyCheckTask) {
+  return sendAgentEvent(hostId, "agent-read-only-check", task);
+}
+
 export function pushAgentSupportBundle(hostId: number, taskId: string) {
   return sendAgentEvent(hostId, "agent-support-bundle", { taskId, requestedAt: new Date().toISOString() });
 }
