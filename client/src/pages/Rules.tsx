@@ -3,6 +3,7 @@ import AnimatedStatValue from "@/components/AnimatedStatValue";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
 import DashboardLayout from "@/components/DashboardLayout";
 import { LatencyRating } from "@/components/LatencyRating";
+import { AgentExecutionEventsButton, AgentExecutionEventsDialog, type AgentExecutionEventsTarget } from "@/components/AgentExecutionEventsDialog";
 import { LinkQualityDialog, type LinkQualityTarget } from "@/components/observability/LinkQualityDialog";
 import { HostNetworkProfileDialog } from "@/components/HostNetworkProfileDialog";
 import {
@@ -3481,6 +3482,7 @@ function RulesContent() {
     },
   );
   const [qualityRule, setQualityRule] = useState<LinkQualityTarget | null>(null);
+  const [agentEventsTarget, setAgentEventsTarget] = useState<AgentExecutionEventsTarget | null>(null);
   const [networkProfileTarget, setNetworkProfileTarget] = useState<{ hostId: number; hostName: string } | null>(null);
 
   useEffect(() => {
@@ -8997,11 +8999,19 @@ function RulesContent() {
     );
   };
 
-  const renderRuleActions = (rule: any) => {
+  const renderAgentEventsButton = (rule: any, className?: string) => {
+    const category = getRuleCategory(rule, forwardGroupById);
+    if (rule.resourceAccessAllowed === false || (category !== "local" && category !== "chain")) return null;
+    return <AgentExecutionEventsButton className={className} onClick={() => setAgentEventsTarget({ kind: "rule", id: Number(rule.id), name: rule.name })} />;
+  };
+
+  const renderRuleActions = (rule: any, includeEvents = false) => {
+    const events = includeEvents ? renderAgentEventsButton(rule) : null;
     const supported = isRuleSupported(rule);
     if (!supported) {
       return (
         <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+          {events}
           <Button
             variant="ghost"
             size="icon"
@@ -9028,6 +9038,7 @@ function RulesContent() {
     const probeMethod = ruleLatencyProbeMethodForRule(rule);
     return (
       <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+        {events}
         <Button
           variant="ghost"
           size="icon"
@@ -9379,7 +9390,7 @@ function RulesContent() {
           </div>
         </TableCell>
         <TableCell className="px-3 py-2 text-right">
-          {renderRuleActions(rule)}
+          {renderRuleActions(rule, true)}
         </TableCell>
       </TableRow>
     );
@@ -9429,6 +9440,7 @@ function RulesContent() {
                     className="bg-card/70"
                   />
                 )}
+                {renderAgentEventsButton(rule, "-my-1")}
                 {renderRuleEnabledSwitch(rule)}
               </div>
             </div>
@@ -9539,6 +9551,7 @@ function RulesContent() {
                   className="bg-card/70"
                 />
               )}
+              {renderAgentEventsButton(rule, "-my-1")}
               {renderRuleEnabledSwitch(rule)}
             </div>
           </div>
@@ -10467,6 +10480,7 @@ function RulesContent() {
         />
       )}
 
+      {agentEventsTarget && <AgentExecutionEventsDialog target={agentEventsTarget} onClose={() => setAgentEventsTarget(null)} />}
       <LinkQualityDialog
         target={qualityRule}
         open={!!qualityRule}

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import QRCode from "qrcode";
-import { Activity, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, CheckCircle2, ChevronRight, Copy, GitBranch, Globe2, Link2, Loader2, Pencil, QrCode, RotateCcw, Server, Stethoscope, Trash2, XCircle } from "lucide-react";
+import { Activity, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, CheckCircle2, ChevronRight, Copy, Fingerprint, GitBranch, Globe2, Link2, Loader2, Pencil, QrCode, RotateCcw, Server, Stethoscope, Trash2, XCircle } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -12,6 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LandingLatencyDialog } from "@/components/LandingLatencyDialog";
+import { AgentExecutionEventsButton, AgentExecutionEventsDialog, type AgentExecutionEventsTarget } from "@/components/AgentExecutionEventsDialog";
 import { LandingHy2DraftForm } from "@/components/LandingHy2DraftForm";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HostNetworkProfileDialog } from "@/components/HostNetworkProfileDialog";
@@ -38,11 +39,23 @@ function formatBytes(value: unknown) {
   const bytes = Number(value || 0);
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
-  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const index = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1));
   return `${(bytes / 1024 ** index).toFixed(index ? 2 : 0)} ${units[index]}`;
 }
 function formatRate(value: unknown) {
-  return Number(value || 0) > 0 ? `${formatBytes(value)}/s` : "暂无数据";
+  const rate = Number(value || 0);
+  if (!Number.isFinite(rate) || rate <= 0) return "暂无数据";
+  return rate < 1 ? "<1 B/s" : `${formatBytes(rate)}/s`;
+}
+
+function landingServiceLink(service: any) {
+  if (service?.protocol !== "hy2") return ssUri(service);
+  return service.status === "running" ? buildPinnedHy2Uri(service, endpointOf(service), Number(service.port), service.name) : "";
+}
+
+function hostPort(address: string, port: number) {
+  const host = address.trim();
+  return `${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
 }
 function displayLatencyTarget(service: any) {
   const host = String(service?.latencyTargetHost || "www.gstatic.com").trim();
@@ -91,6 +104,123 @@ export type LandingEditService = { id: number; hostId: number; userId: number; i
   isFullChainManaged?: boolean; landingGroupId?: number | null; name: string; protocol: string; method: string;
   password: string; port: number; endpoint?: string; latencyTargetHost?: string; latencyTargetPort?: number;
   host?: { name?: string; ip?: string; exitIp?: string } };
+
+type LandingCardService = Pick<LandingEditService, "host" | "hostId" | "name" | "endpoint" | "port" | "protocol"> & Parameters<typeof resolveLandingServiceStatus>[0] & {
+  hasTrafficSamples?: boolean;
+  latestLatencyMs?: number | null;
+  latestLatencyIsTimeout?: boolean;
+  latestLatencyAt?: Date | string | null;
+  traffic?: {
+    bytesIn24h?: number;
+    bytesOut24h?: number;
+    bytesInTotal?: number;
+    bytesOutTotal?: number;
+    bytesInRate?: number;
+    bytesOutRate?: number;
+    lastSampleAt?: Date | string | null;
+  };
+};
+
+export function LandingServiceCard({ service, link, compact = false, latencyMs, togglePending, onToggle, onCopyAddress, onCopyLink, eventAction, actions }: {
+  service: LandingCardService;
+  link: string;
+  compact?: boolean;
+  latencyMs?: number | null;
+  togglePending?: boolean;
+  onToggle: (isEnabled: boolean) => void;
+  onCopyAddress: (address: string) => void;
+  onCopyLink: () => void;
+  eventAction?: ReactNode;
+  actions: ReactNode;
+}) {
+  const isHy2 = service.protocol === "hy2";
+  const endpoint = endpointOf(service);
+  const exitHost = service.isExternal ? endpoint : service.host?.exitIp || service.host?.ip || endpoint;
+  const exit = exitHost ? hostPort(exitHost, service.port) : "";
+  const linkLabel = isHy2 ? "HY2 直连链接" : "SS 链接";
+  // The HY2 password and optional obfuscation password are only revealed by copying the link.
+  const linkPreview = isHy2 && link ? `hysteria2://••••••@${hostPort(endpoint, service.port)}` : link;
+  const chainLabel = `${service.host?.name || "落地机"} + ${isHy2 ? "HY2" : "SS"}`;
+  const visual = resolveLandingServiceStatus(service);
+  const dotClass = visual.variant === "default" ? "bg-chart-2 shadow-sm shadow-chart-2/50 animate-pulse" : visual.variant === "destructive" ? "bg-destructive/70 shadow-sm shadow-destructive/40" : "bg-muted-foreground/40";
+  const panelClass = compact ? "rounded-md border border-border/50 px-2 py-1.5" : "rounded-md border border-border/50 px-2.5 py-2";
+  const traffic = service.traffic;
+  const hasSamples = !isHy2 || !!service.hasTrafficSamples;
+  const sampledAt = traffic?.lastSampleAt ? new Date(traffic.lastSampleAt).toLocaleString() : null;
+  const useServiceLatency = isHy2 || latencyMs === undefined;
+  const latencyLabel = isHy2 ? "落地出口 TCP 延迟" : useServiceLatency ? "延迟" : "链路延迟";
+  const latencyHint = isHy2 ? "落地机出口探测，不代表客户端 HY2 链路延迟" : null;
+  const latencyAt = useServiceLatency && service.latestLatencyAt ? new Date(service.latestLatencyAt).toLocaleString() : null;
+  const copyRows = [
+    { label: "出口（公网）", value: exit, copyLabel: "复制公网地址", onCopy: () => onCopyAddress(exit), highlight: false },
+    { label: linkLabel, value: linkPreview, copyLabel: `复制 ${linkLabel}`, onCopy: onCopyLink, highlight: true },
+  ];
+  const directions = [
+    { label: "24H 入向", bytes: traffic?.bytesIn24h, rate: traffic?.bytesInRate, Icon: ArrowDownToLine, color: "text-emerald-600 dark:text-emerald-400" },
+    { label: "24H 出向", bytes: traffic?.bytesOut24h, rate: traffic?.bytesOutRate, Icon: ArrowUpFromLine, color: "text-amber-600 dark:text-amber-400" },
+  ];
+
+  return <Card className="action-card w-full min-w-0 border-border/40 bg-card/60 backdrop-blur-md">
+    <CardContent className={`action-card-content ${compact ? "gap-2.5 p-3" : "gap-3 p-4"}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2">
+          <span role="img" aria-label={visual.label} title={visual.title} className={`mt-2 h-2.5 w-2.5 shrink-0 rounded-full ${dotClass}`} />
+          <div className="min-w-0">
+            <div className="truncate font-medium">{service.name}</div>
+            <p className="mt-1 truncate text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {eventAction}
+          <Switch checked={service.isEnabled !== false} disabled={togglePending || service.status === "removing"} onCheckedChange={onToggle} aria-label={`${service.name} 启用状态`} />
+        </div>
+      </div>
+      <div className="min-w-0 space-y-1.5 font-mono text-xs">
+        {copyRows.map(({ label, value, copyLabel, onCopy, highlight }) => <div key={label} className={`${panelClass} ${highlight ? "border-emerald-500/20 bg-emerald-500/5" : "bg-background/55"}`}>
+          <div className="mb-1 text-[10px] font-medium text-muted-foreground">{label}</div>
+          <button type="button" disabled={!value} aria-label={copyLabel} onClick={onCopy} className={`group flex w-full min-w-0 items-center justify-between gap-1.5 rounded px-1.5 py-1 text-left disabled:cursor-not-allowed disabled:text-muted-foreground ${highlight ? "bg-background/70 enabled:hover:bg-background" : "bg-muted/35 enabled:hover:bg-muted/70"}`}>
+            <code className="min-w-0 truncate text-[11px]">{value || "暂不可用"}</code>
+            <Copy className="h-3 w-3 shrink-0 text-muted-foreground opacity-60 group-hover:opacity-100" />
+          </button>
+        </div>)}
+      </div>
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        <div className="min-w-0">
+          <div className="mb-1 text-muted-foreground">链路</div>
+          <Badge variant="outline" className="h-5 max-w-full border-emerald-500/30 px-1.5 text-[10px] text-emerald-600 dark:text-emerald-400"><span className="truncate" title={chainLabel}>{chainLabel}</span></Badge>
+        </div>
+        <div className="min-w-0">
+          <div className="mb-1 text-muted-foreground">协议</div>
+          <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">{isHy2 ? "UDP" : "TCP + UDP"}</Badge>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/40 pt-2 text-xs">
+        {directions.map(({ label, bytes, rate, Icon, color }) => {
+          const recentRate = isHy2 && hasSamples ? formatRate(rate) : null;
+          const rateHint = recentRate ? `最近采样速率：${recentRate}${sampledAt ? ` · ${sampledAt}` : ""}` : undefined;
+          return <div className="min-w-0" key={label} title={rateHint}>
+            <div className="mb-1 flex items-baseline justify-between gap-1 text-muted-foreground">
+              <span className="shrink-0">{label}</span>
+              {recentRate && <span className="min-w-0 truncate text-[10px] tabular-nums">{recentRate}</span>}
+            </div>
+            <div className={`flex items-center gap-1 ${color}`}>
+              <Icon className="h-3 w-3 shrink-0" />{hasSamples ? formatBytes(bytes) : "未采样"}
+            </div>
+          </div>;
+        })}
+        <div className="min-w-0">
+          <div className="mb-1 text-muted-foreground">累计流量</div>
+          <div className="flex items-center gap-1"><ArrowRightLeft className="h-3 w-3 shrink-0" />{hasSamples ? formatBytes(Number(traffic?.bytesInTotal || 0) + Number(traffic?.bytesOutTotal || 0)) : "—"}</div>
+        </div>
+        <div className="min-w-0" title={[latencyHint, latencyAt].filter(Boolean).join(" · ") || undefined}>
+          <div className="mb-1 text-muted-foreground">{latencyLabel}</div>
+          <LatencyRating latencyMs={useServiceLatency ? service.latestLatencyMs : latencyMs} isTimeout={useServiceLatency && service.latestLatencyIsTimeout} emptyText={isHy2 ? "未采样" : "未测试"} timeoutText="超时" />
+        </div>
+      </div>
+      <div className="action-card-footer border-t border-border/40 pt-2">{actions}</div>
+    </CardContent>
+  </Card>;
+}
 
 type LandingCreateFormProps = { onCancel: () => void; onCreated: () => void; service?: LandingEditService };
 
@@ -312,6 +442,7 @@ export function LandingManagement({ viewMode = "card", serviceId, serviceIds, sh
   const servicesQuery = trpc.landing.list.useQuery(undefined, { refetchInterval: 5000 });
   const [qrService, setQrService] = useState<any>(null);
   const [qrData, setQrData] = useState("");
+  const [agentEventsTarget, setAgentEventsTarget] = useState<AgentExecutionEventsTarget | null>(null);
   const [historyService, setHistoryService] = useState<any>(null);
   const [testingService, setTestingService] = useState<any>(null);
   const [networkProfileHost, setNetworkProfileHost] = useState<any>(null);
@@ -328,7 +459,7 @@ export function LandingManagement({ viewMode = "card", serviceId, serviceIds, sh
   const cancelMigration = trpc.landing.cancelMigration.useMutation({ onSuccess: () => { void servicesQuery.refetch(); toast.success("已取消迁移，原服务保留"); }, onError: error => toast.error(error.message) });
   const toggle = trpc.landing.toggle.useMutation({ onSuccess: (_data, input) => { void servicesQuery.refetch(); toast.success(services.find((item: any) => Number(item.id) === input.id)?.isExternal ? "外部 SS 状态已更新" : "已下发给 Agent 执行"); }, onError: error => toast.error(error.message) });
   const remove = trpc.landing.remove.useMutation({ onSuccess: (_data, input) => { void servicesQuery.refetch(); toast.success(services.find((item: any) => Number(item.id) === input.id)?.isExternal ? "外部 SS 已删除" : "已下发删除任务，正在等待 Agent 清理"); }, onError: error => toast.error(error.message) });
-  const forceRemove = trpc.landing.forceRemove.useMutation({ onSuccess: () => { void servicesQuery.refetch(); toast.success("已从面板移除落地 SS"); }, onError: error => toast.error(error.message) });
+  const forceRemove = trpc.landing.forceRemove.useMutation({ onSuccess: () => { void servicesQuery.refetch(); toast.success("已从面板移除落地服务"); }, onError: error => toast.error(error.message) });
   const resetTraffic = trpc.landing.resetTraffic.useMutation({ onSuccess: () => { void servicesQuery.refetch(); toast.success("该落地 SS 的流量统计已清除"); }, onError: error => toast.error(error.message) });
   const trafficTotals = useMemo(() => services.reduce((total: any, service: any) => ({
     bytesIn24h: total.bytesIn24h + Number(service.traffic?.bytesIn24h || 0),
@@ -352,26 +483,15 @@ export function LandingManagement({ viewMode = "card", serviceId, serviceIds, sh
     if (!await confirmDialog({ title: "重置落地 SS 数据", description: <>确认清除落地 SS“{service.name}”的所有流量统计？其他 SS 的统计不会被清除。</>, confirmText: "确认重置", tone: "destructive" })) return;
     resetTraffic.mutate({ id: Number(service.id) });
   };
-  const copyService = (service: any) => void copyTextToClipboard(ssUri(service)).then(() => toast.success("SS 链接已复制")).catch(() => toast.error("复制失败"));
-  const copyAddress = (address: string, label: string) => void copyTextToClipboard(address).then(() => toast.success(`已复制${label}: ${address}`)).catch(() => toast.error("复制失败"));
-  const actionButtons = (service: any, table = false) => {
+  const copyService = (service: any, link = landingServiceLink(service)) => void copyTextToClipboard(link).then(copied => {
+    if (!copied) toast.error("复制失败");
+    else if (service.protocol === "hy2") toast.success("HY2 直连链接已复制", { description: "请使用支持 pinSHA256 的客户端。" });
+    else toast.success("SS 链接已复制");
+  }).catch(() => toast.error("复制失败"));
+  const copyAddress = (address: string) => void copyTextToClipboard(address).then(copied => copied ? toast.success(`已复制公网地址: ${address}`) : toast.error("复制失败")).catch(() => toast.error("复制失败"));
+  const actionButtons = (service: any, link: string) => {
+    const isHy2 = service.protocol === "hy2";
     const canProbe = !service.isExternal && !service.hostPaused && service.agentOnline === true && service.isEnabled !== false && service.status === "running";
-    if (service.protocol === "hy2") {
-      const link = service.status === "running" ? buildPinnedHy2Uri(service, endpointOf(service), Number(service.port), service.name) : "";
-      return <div className="flex flex-wrap items-center justify-end gap-1">
-        <Button size="icon" variant="ghost" title="落地出口 TCP 延迟历史" aria-label="落地出口 TCP 延迟历史" onClick={() => setHistoryService(service)}><Activity className="h-3.5 w-3.5" /></Button>
-        <Button size="icon" variant="ghost" title="探测落地出口 TCP 延迟" aria-label="探测落地出口 TCP 延迟" disabled={!canProbe} onClick={() => setTestingService(service)}><Stethoscope className="h-3.5 w-3.5" /></Button>
-        {testingService?.id === service.id && <LandingProbeDialog open service={testingService} onOpenChange={value => { if (!value) setTestingService(null); }} />}
-        <Button size="sm" variant="ghost" disabled={!link} onClick={() => void copyTextToClipboard(link).then(copied => {
-          if (copied) toast.success("HY2 直连链接已复制", { description: "请使用支持 pinSHA256 的客户端。" });
-          else toast.error("复制失败");
-        })}>复制直连</Button>
-        <Button size="sm" variant="ghost" disabled={!service.hy2Fingerprint} onClick={() => void copyTextToClipboard(service.hy2Fingerprint).then(copied => copied ? toast.success("证书指纹已复制") : toast.error("复制失败"))}>复制指纹</Button>
-        {service.status === "removing" && service.host?.isOnline === false
-          ? <Button size="sm" variant="destructive" disabled={forceRemove.isPending} onClick={() => void confirmForceRemove(service)}>强制移除</Button>
-          : <Button size="icon" variant="ghost" title="删除" aria-label="删除" className="text-destructive" disabled={remove.isPending || service.status === "removing"} onClick={() => void confirmRemove(service)}><Trash2 className="h-4 w-4" /></Button>}
-      </div>;
-    }
     if (service.migration) {
       const { hostId, status, message } = service.migration;
       const hostName = eligible.find(item => Number(item.hostId) === hostId)?.host.name || `主机 #${hostId}`;
@@ -380,30 +500,35 @@ export function LandingManagement({ viewMode = "card", serviceId, serviceIds, sh
         {status !== "removing" && <Button size="sm" variant="ghost" disabled={cancelMigration.isPending} onClick={() => cancelMigration.mutate({ id: service.id })}>取消迁移</Button>}
       </div>;
     }
+    const history = isHy2 ? undefined : onLatencyHistory;
+    const probe = isHy2 ? undefined : onLatencyProbe;
+    const historyTitle = isHy2 ? "落地出口 TCP 延迟历史" : history ? "全链路延迟记录" : "TCP 延迟探测历史";
+    const probeTitle = isHy2 ? "探测落地出口 TCP 延迟" : probe ? "全链路延迟探测" : "立即 TCP 延迟探测";
+    const copyTitle = isHy2 ? "复制 HY2 直连链接" : "复制 SS 链接";
     const canForceRemove = !service.isExternal && service.status === "removing" && service.host?.isOnline === false;
-    return <div className={table ? "flex justify-end gap-1" : "flex flex-wrap justify-end gap-1"}><Button size="icon" variant="ghost" title={onLatencyHistory ? "全链路延迟记录" : "TCP 延迟探测历史"} disabled={service.isExternal} onClick={() => onLatencyHistory ? onLatencyHistory() : setHistoryService(service)}><Activity className="h-3.5 w-3.5" /></Button><Button size="icon" variant="ghost" title={onLatencyProbe ? "全链路延迟探测" : "立即 TCP 延迟探测"} disabled={onLatencyProbe ? service.status === "removing" || service.isExternal : !canProbe} onClick={() => onLatencyProbe ? onLatencyProbe() : setTestingService(service)}><Stethoscope className="h-3.5 w-3.5" /></Button>{table && <Button size="icon" variant="ghost" title="编辑" disabled={!!service.migration} onClick={() => onEdit?.(service)}><Pencil className="h-4 w-4" /></Button>}<Button size="icon" variant="ghost" title="复制 SS 链接" onClick={() => copyService(service)}><Copy className="h-4 w-4" /></Button><Button size="icon" variant="ghost" title="显示二维码" onClick={() => setQrService(service)}><QrCode className="h-4 w-4" /></Button>{!service.isExternal && Number(service.hostId) > 0 && <Button size="icon" variant="ghost" title="所属落地机网络画像" onClick={() => setNetworkProfileHost(service.host || { id: service.hostId, name: `主机 #${service.hostId}` })}><Globe2 className="h-4 w-4" /></Button>}<Button size="icon" variant="ghost" title="重置流量统计" disabled={resetTraffic.isPending} onClick={() => void confirmResetTraffic(service)}><RotateCcw className="h-4 w-4" /></Button>{canForceRemove ? <Button size="sm" variant="destructive" disabled={forceRemove.isPending} onClick={() => void confirmForceRemove(service)}>强制移除</Button> : <Button size="icon" variant="ghost" title="删除" className="text-destructive" disabled={remove.isPending || service.status === "removing"} onClick={() => void confirmRemove(service)}><Trash2 className="h-4 w-4" /></Button>}{testingService && Number(testingService.id) === Number(service.id) && <LandingProbeDialog open service={testingService} onOpenChange={value => { if (!value) setTestingService(null); }} />}</div>;
+    const table = viewMode === "table";
+    // On narrow cards, fit eight icon actions and seven gap-1 spacers without reducing the button height.
+    const iconBtn = { size: "icon", variant: "ghost", className: table ? "" : "w-[clamp(1.5rem,(100%_-_1.75rem)/8,2.5rem)]" } as const;
+    return <div className={`flex items-center justify-end gap-1 ${table ? "" : "flex-wrap"}`}>
+      {!isHy2 && <Button {...iconBtn} title="编辑" disabled={service.status === "removing"} onClick={() => onEdit?.(service)}><Pencil className="h-4 w-4" /></Button>}
+      <Button {...iconBtn} title={historyTitle} aria-label={historyTitle} disabled={service.isExternal} onClick={() => history ? history() : setHistoryService(service)}><Activity className="h-3.5 w-3.5" /></Button>
+      <Button {...iconBtn} title={probeTitle} aria-label={probeTitle} disabled={probe ? service.status === "removing" || service.isExternal : !canProbe} onClick={() => probe ? probe() : setTestingService(service)}><Stethoscope className="h-3.5 w-3.5" /></Button>
+      <Button {...iconBtn} title={copyTitle} aria-label={copyTitle} disabled={!link} onClick={() => copyService(service, link)}><Copy className="h-4 w-4" /></Button>
+      {isHy2 ? <Button {...iconBtn} title="复制证书指纹" aria-label="复制证书指纹" disabled={!service.hy2Fingerprint} onClick={() => void copyTextToClipboard(service.hy2Fingerprint).then(copied => copied ? toast.success("证书指纹已复制") : toast.error("复制失败")).catch(() => toast.error("复制失败"))}><Fingerprint className="h-4 w-4" /></Button> : <>
+        <Button {...iconBtn} title="显示二维码" onClick={() => setQrService(service)}><QrCode className="h-4 w-4" /></Button>
+        {!service.isExternal && Number(service.hostId) > 0 && <Button {...iconBtn} title="所属落地机网络画像" onClick={() => setNetworkProfileHost(service.host || { id: service.hostId, name: `主机 #${service.hostId}` })}><Globe2 className="h-4 w-4" /></Button>}
+        <Button {...iconBtn} title="重置流量统计" disabled={resetTraffic.isPending} onClick={() => void confirmResetTraffic(service)}><RotateCcw className="h-4 w-4" /></Button>
+      </>}
+      {canForceRemove ? <Button size="sm" variant="destructive" disabled={forceRemove.isPending} onClick={() => void confirmForceRemove(service)}>强制移除</Button> : <Button {...iconBtn} title="删除" aria-label="删除" className={`${iconBtn.className} text-destructive`} disabled={remove.isPending || service.status === "removing"} onClick={() => void confirmRemove(service)}><Trash2 className="h-4 w-4" /></Button>}
+      {testingService && Number(testingService.id) === Number(service.id) && <LandingProbeDialog open service={testingService} onOpenChange={value => { if (!value) setTestingService(null); }} />}
+    </div>;
   };
+  const eventButton = (service: any, className?: string) => service.isExternal ? null : <AgentExecutionEventsButton className={className} onClick={() => setAgentEventsTarget({ kind: "landing", id: Number(service.id), name: service.name })} />;
   const card = (service: any) => {
-    if (service.protocol === "hy2") return <Card key={service.id} className="action-card w-full border-border/40 bg-card/60">
-      <CardContent className="space-y-3 p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0"><div className="truncate font-medium">{service.name}</div><p className="mt-1 truncate text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</p></div>
-          <Switch checked={service.isEnabled !== false} disabled={toggle.isPending || service.status === "removing"} onCheckedChange={isEnabled => toggle.mutate({ id: service.id, isEnabled })} aria-label={`${service.name} 启用状态`} />
-        </div>
-        <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">Hysteria2 · UDP</Badge>{landingStatusBadge(service)}</div>
-        <code className="block break-all text-xs">{endpointOf(service) || "-"}:{service.port}</code>
-        <p className="break-words text-xs text-muted-foreground">{resolveLandingServiceStatus(service).title}</p>
-        <Hy2LandingTelemetry service={service} />
-        <div className="border-t pt-2">{actionButtons(service)}</div>
-      </CardContent>
-    </Card>;
-    const entry = `${endpointOf(service) || "-"}:${service.port}`;
-    const exit = `${service.isExternal ? endpointOf(service) : service.host?.exitIp || service.host?.ip || "-"}:${service.port}`;
-    const visual = resolveLandingServiceStatus(service);
-    const dotClass = visual.variant === "default" ? "bg-chart-2 shadow-sm shadow-chart-2/50 animate-pulse" : visual.variant === "destructive" ? "bg-destructive/70 shadow-sm shadow-destructive/40" : "bg-muted-foreground/40";
-    const panelClass = viewMode === "compact" ? "rounded-md border border-border/50 bg-background/55 px-2 py-1.5" : "rounded-md border border-border/50 bg-background/55 px-2.5 py-2";
-    const displayedLatency = latencyMs === undefined ? service.latestLatencyMs : latencyMs;
-    return <Card key={service.id} className="action-card w-full border-border/40 bg-card/60 backdrop-blur-md"><CardContent className={`action-card-content ${viewMode === "compact" ? "space-y-2.5 p-3" : "space-y-3 p-4"}`}><div className="flex items-start justify-between gap-3"><div className="flex min-w-0 items-start gap-2"><span title={visual.title} aria-label={visual.label} className={`mt-2 h-2.5 w-2.5 shrink-0 rounded-full ${dotClass}`} /><div className="min-w-0"><div className="truncate font-medium">{service.name}</div><p className="mt-1 truncate text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</p></div></div><Switch checked={service.isEnabled !== false} disabled={toggle.isPending || service.status === "removing"} onCheckedChange={isEnabled => toggle.mutate({ id: service.id, isEnabled })} aria-label={`${service.name} 启用状态`} /></div><div className="min-w-0 space-y-1.5 font-mono text-xs"><div className={panelClass}><div className="mb-1 text-[10px] font-medium text-muted-foreground">出口（公网）</div><button type="button" className="group flex w-full min-w-0 items-center justify-between gap-1.5 rounded bg-muted/35 px-1.5 py-1 text-left hover:bg-muted/70" onClick={() => copyAddress(exit, "公网地址")}><code className="min-w-0 truncate text-[11px]">{exit}</code><Copy className="h-3 w-3 shrink-0 text-muted-foreground opacity-60 group-hover:opacity-100" /></button></div><div className={`${panelClass} border-emerald-500/20 bg-emerald-500/5`}><div className="mb-1 text-[10px] font-medium text-muted-foreground">SS 链接</div><button type="button" className="group flex w-full min-w-0 items-center justify-between gap-1.5 rounded bg-background/70 px-1.5 py-1 text-left hover:bg-background" onClick={() => copyService(service)}><code className="min-w-0 truncate text-[11px]">{ssUri(service) || "暂不可用"}</code><Copy className="h-3 w-3 shrink-0 text-muted-foreground opacity-60 group-hover:opacity-100" /></button></div></div><div className="grid grid-cols-2 gap-3 text-xs"><div className="min-w-0"><div className="mb-1 text-muted-foreground">链路</div><Badge variant="outline" className="h-5 border-emerald-500/30 px-1.5 text-[10px] text-emerald-600">{service.host?.name || "落地机"} + SS</Badge></div><div className="min-w-0"><div className="mb-1 text-muted-foreground">协议</div><Badge variant="secondary" className="h-5 px-1.5 text-[10px]">TCP + UDP</Badge></div></div><div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border/40 pt-2 text-xs"><div className="min-w-0"><div className="mb-1 text-muted-foreground">24H 入向</div><div className="flex items-center gap-1 text-emerald-600"><ArrowDownToLine className="h-3 w-3" />{formatBytes(service.traffic?.bytesIn24h)}</div></div><div className="min-w-0"><div className="mb-1 text-muted-foreground">24H 出向</div><div className="flex items-center gap-1 text-amber-600"><ArrowUpFromLine className="h-3 w-3" />{formatBytes(service.traffic?.bytesOut24h)}</div></div><div className="min-w-0"><div className="mb-1 text-muted-foreground">累计流量</div><div className="flex items-center gap-1"><ArrowRightLeft className="h-3 w-3" />{formatBytes(Number(service.traffic?.bytesInTotal || 0) + Number(service.traffic?.bytesOutTotal || 0))}</div></div><div className="min-w-0"><div className="mb-1 text-muted-foreground">{latencyMs === undefined ? "延迟" : "链路延迟"}</div>{displayedLatency ? <LatencyRating latencyMs={displayedLatency} isTimeout={latencyMs === undefined && service.latestLatencyIsTimeout} timeoutText="超时" /> : <span className="text-xs text-muted-foreground">未测试</span>}</div></div><div className="mt-auto flex justify-end border-t border-border/40 pt-2"><Button size="icon" variant="ghost" title="编辑" disabled={!!service.migration || service.status === "removing"} onClick={() => onEdit?.(service)}><Pencil className="h-4 w-4" /></Button>{actionButtons(service)}</div></CardContent></Card>;
+    const link = landingServiceLink(service);
+    return <LandingServiceCard key={service.id} service={service} link={link} compact={viewMode === "compact"} latencyMs={latencyMs}
+      togglePending={toggle.isPending} onToggle={isEnabled => toggle.mutate({ id: service.id, isEnabled })}
+      onCopyAddress={copyAddress} onCopyLink={() => copyService(service, link)} eventAction={eventButton(service, "-my-1")} actions={actionButtons(service, link)} />;
   };
-  return <div className="space-y-5">{showTraffic && <div className="grid gap-3 md:grid-cols-3"><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">入向流量</div><div className="mt-1 flex items-baseline gap-2 text-emerald-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesInTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesIn24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">出向流量</div><div className="mt-1 flex items-baseline gap-2 text-amber-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesOutTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesOut24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">连接次数</div><div className="mt-1 flex items-baseline gap-2"><span className="font-semibold">累计 {trafficTotals.connectionsTotal.toLocaleString()}</span><span className="text-xs text-muted-foreground">24H {trafficTotals.connections24h.toLocaleString()} · TCP</span></div></CardContent></Card></div>}{showServices && (viewMode === "table" ? <Card className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>启用</TableHead><TableHead>状态</TableHead><TableHead>名称 / 用户</TableHead><TableHead>落地机</TableHead><TableHead>入口</TableHead><TableHead>出口</TableHead><TableHead>协议</TableHead><TableHead>24H / 速度 / 延迟</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{services.map((service: any) => <TableRow key={service.id}><TableCell><Switch checked={service.isEnabled !== false} disabled={toggle.isPending || service.status === "removing"} onCheckedChange={isEnabled => toggle.mutate({ id: service.id, isEnabled })} /></TableCell><TableCell>{landingStatusBadge(service)}</TableCell><TableCell><div className="font-medium">{service.name}</div><div className="text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</div></TableCell><TableCell>{service.host?.name || `主机 #${service.hostId}`}</TableCell><TableCell className="font-mono text-xs">{endpointOf(service)}:{service.port}</TableCell><TableCell className="font-mono text-xs">{service.host?.ip || "-"}:{service.port}</TableCell><TableCell>{service.protocol === "hy2" ? "Hysteria2 · UDP" : `${String(service.protocol).toUpperCase()} · TCP + UDP`}</TableCell><TableCell className="text-xs">{service.protocol === "hy2" ? <Hy2LandingTelemetry service={service} /> : <>↓ {formatBytes(service.traffic?.bytesIn24h)} / ↑ {formatBytes(service.traffic?.bytesOut24h)}<br />↓ {formatRate(service.traffic?.bytesInRate)} · ↑ {formatRate(service.traffic?.bytesOutRate)} · <span className={service.latestLatencyIsTimeout ? "text-destructive" : "text-emerald-600"}>{service.latestLatencyIsTimeout ? "超时" : service.latestLatencyMs != null ? `${service.latestLatencyMs}ms` : "未采样"}</span></>}</TableCell><TableCell>{actionButtons(service, true)}</TableCell></TableRow>)}</TableBody></Table></Card> : <div className={viewMode === "compact" ? "standard-card-grid-compact gap-3" : "standard-card-grid gap-4"}>{services.map(card)}</div>)}<LandingLatencyDialog open={!!historyService} onOpenChange={value => { if (!value) setHistoryService(null); }} service={historyService} /><Dialog open={!!qrService} onOpenChange={value => { if (!value) setQrService(null); }}><DialogContent className="max-w-sm"><DialogTitle>{qrService?.name || "落地 SS"} 二维码</DialogTitle><DialogDescription>使用 Shadowsocks 客户端扫码添加。</DialogDescription><div className="flex justify-center py-3">{qrData ? <img className="h-60 w-60 rounded-md bg-white p-2" src={qrData} alt="SS 二维码" /> : <div className="grid h-60 w-60 place-items-center text-sm text-muted-foreground">二维码生成中…</div>}</div><DialogFooter><Button variant="outline" onClick={() => copyService(qrService)}>复制 SS 链接</Button><Button onClick={() => setQrService(null)}>关闭</Button></DialogFooter></DialogContent></Dialog>{networkProfileHost && <HostNetworkProfileDialog hostId={Number(networkProfileHost.id || networkProfileHost.hostId)} hostName={networkProfileHost.name} open onOpenChange={(value) => { if (!value) setNetworkProfileHost(null); }} />}</div>;
+  return <div className="space-y-5">{showTraffic && <div className="grid gap-3 md:grid-cols-3"><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">入向流量</div><div className="mt-1 flex items-baseline gap-2 text-emerald-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesInTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesIn24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">出向流量</div><div className="mt-1 flex items-baseline gap-2 text-amber-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesOutTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesOut24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">连接次数</div><div className="mt-1 flex items-baseline gap-2"><span className="font-semibold">累计 {trafficTotals.connectionsTotal.toLocaleString()}</span><span className="text-xs text-muted-foreground">24H {trafficTotals.connections24h.toLocaleString()} · TCP</span></div></CardContent></Card></div>}{showServices && (viewMode === "table" ? <Card className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>启用</TableHead><TableHead>状态</TableHead><TableHead>名称 / 用户</TableHead><TableHead>落地机</TableHead><TableHead>入口</TableHead><TableHead>出口</TableHead><TableHead>协议</TableHead><TableHead>24H / 速度 / 延迟</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{services.map((service: any) => <TableRow key={service.id}><TableCell><Switch checked={service.isEnabled !== false} disabled={toggle.isPending || service.status === "removing"} onCheckedChange={isEnabled => toggle.mutate({ id: service.id, isEnabled })} /></TableCell><TableCell>{landingStatusBadge(service)}</TableCell><TableCell><div className="font-medium">{service.name}</div><div className="text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</div></TableCell><TableCell>{service.host?.name || `主机 #${service.hostId}`}</TableCell><TableCell className="font-mono text-xs">{endpointOf(service)}:{service.port}</TableCell><TableCell className="font-mono text-xs">{service.host?.ip || "-"}:{service.port}</TableCell><TableCell>{service.protocol === "hy2" ? "Hysteria2 · UDP" : `${String(service.protocol).toUpperCase()} · TCP + UDP`}</TableCell><TableCell className="text-xs">{service.protocol === "hy2" ? <Hy2LandingTelemetry service={service} /> : <>↓ {formatBytes(service.traffic?.bytesIn24h)} / ↑ {formatBytes(service.traffic?.bytesOut24h)}<br />↓ {formatRate(service.traffic?.bytesInRate)} · ↑ {formatRate(service.traffic?.bytesOutRate)} · <span className={service.latestLatencyIsTimeout ? "text-destructive" : "text-emerald-600"}>{service.latestLatencyIsTimeout ? "超时" : service.latestLatencyMs != null ? `${service.latestLatencyMs}ms` : "未采样"}</span></>}</TableCell><TableCell><div className="flex items-center justify-end gap-1">{eventButton(service)}{actionButtons(service, landingServiceLink(service))}</div></TableCell></TableRow>)}</TableBody></Table></Card> : <div className={viewMode === "compact" ? "standard-card-grid-compact gap-3" : "standard-card-grid gap-4"}>{services.map(card)}</div>)}{agentEventsTarget && <AgentExecutionEventsDialog target={agentEventsTarget} onClose={() => setAgentEventsTarget(null)} />}<LandingLatencyDialog open={!!historyService} onOpenChange={value => { if (!value) setHistoryService(null); }} service={historyService} /><Dialog open={!!qrService} onOpenChange={value => { if (!value) setQrService(null); }}><DialogContent className="max-w-sm"><DialogTitle>{qrService?.name || "落地 SS"} 二维码</DialogTitle><DialogDescription>使用 Shadowsocks 客户端扫码添加。</DialogDescription><div className="flex justify-center py-3">{qrData ? <img className="h-60 w-60 rounded-md bg-white p-2" src={qrData} alt="SS 二维码" /> : <div className="grid h-60 w-60 place-items-center text-sm text-muted-foreground">二维码生成中…</div>}</div><DialogFooter><Button variant="outline" onClick={() => copyService(qrService)}>复制 SS 链接</Button><Button onClick={() => setQrService(null)}>关闭</Button></DialogFooter></DialogContent></Dialog>{networkProfileHost && <HostNetworkProfileDialog hostId={Number(networkProfileHost.id || networkProfileHost.hostId)} hostName={networkProfileHost.name} open onOpenChange={(value) => { if (!value) setNetworkProfileHost(null); }} />}</div>;
 }

@@ -2,6 +2,7 @@ import { systemRouter } from "./_core/systemRouter";
 import { paymentRouter } from "./payment";
 import { router } from "./_core/trpc";
 import { agentTokensRouter } from "./routers/agentTokens";
+import { agentExecutionEventsRouter } from "./routers/agentExecutionEvents";
 import { agentLinksRouter } from "./routers/agentLinks";
 import { announcementsRouter } from "./routers/announcements";
 import { authRouter } from "./routers/auth";
@@ -39,6 +40,7 @@ export const appRouter = router({
   users: usersRouter,
   hosts: hostsRouter,
   agentLinks: agentLinksRouter,
+  agentExecutionEvents: agentExecutionEventsRouter,
   lookingGlass: lookingGlassRouter,
   landing: landingRouter,
   fullChains: fullChainsRouter,

@@ -1,6 +1,7 @@
 import DashboardLayout from "@/components/DashboardLayout";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import { LatencyRating } from "@/components/LatencyRating";
+import { AgentExecutionEventsButton, AgentExecutionEventsDialog, type AgentExecutionEventsTarget } from "@/components/AgentExecutionEventsDialog";
 import { LinkQualityDialog, type LinkQualityTarget } from "@/components/observability/LinkQualityDialog";
 import { LatencyPeakCutToggle } from "@/components/LatencyPeakCutToggle";
 import { LatencyStabilityStats } from "@/components/LatencyStabilityStats";
@@ -922,6 +923,7 @@ export function ForwardGroupsContent({
   const [dragMemberKey, setDragMemberKey] = useState<string | null>(null);
   const [internalViewMode, setInternalViewMode] = useState<ForwardGroupViewMode>(() => getStoredForwardGroupViewMode());
   const [latencyGroup, setLatencyGroup] = useState<{ id: number; name: string } | null>(null);
+  const [agentEventsTarget, setAgentEventsTarget] = useState<AgentExecutionEventsTarget | null>(null);
   const [testGroup, setTestGroup] = useState<{ id: number; name: string } | null>(null);
   const [qualityGroup, setQualityGroup] = useState<LinkQualityTarget | null>(null);
   const [deleteGroup, setDeleteGroup] = useState<any | null>(null);
@@ -1612,7 +1614,8 @@ export function ForwardGroupsContent({
     const groupId = Number(group?.id || 0);
     const enabled = !!group?.isEnabled;
     const resourceLabel = groupModeDisplayLabel(group?.groupMode);
-    return (
+    const mode = normalizeGroupMode(group?.groupMode);
+    const enabledSwitch = (
       <OptimisticSwitch
         checked={enabled}
         disabled={!groupId}
@@ -1624,6 +1627,11 @@ export function ForwardGroupsContent({
         aria-label={`${enabled ? "停用" : "启用"}${group?.name || "链路资源"}`}
       />
     );
+    if (!groupId || (mode !== "port" && mode !== "chain")) return enabledSwitch;
+    return <div className="flex shrink-0 items-center">
+      <AgentExecutionEventsButton className="-my-1" onClick={() => setAgentEventsTarget({ kind: "forward_group", id: groupId, name: group.name })} />
+      {enabledSwitch}
+    </div>;
   };
 
   const groupStatusBadge = (group: any) => {
@@ -2815,6 +2823,7 @@ export function ForwardGroupsContent({
           onOpenChange={(open) => !open && setLatencyGroup(null)}
         />
       )}
+      {agentEventsTarget && <AgentExecutionEventsDialog target={agentEventsTarget} onClose={() => setAgentEventsTarget(null)} />}
       <LinkQualityDialog
         target={qualityGroup}
         open={!!qualityGroup}

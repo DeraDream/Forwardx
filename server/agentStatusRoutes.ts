@@ -138,6 +138,7 @@ const AGENT_STATUS_BATCH_MAX_SIZE = 200;
 type AgentStatusApplyResult = {
   status: number;
   body: Record<string, any>;
+  execution?: db.AgentExecutionSubject;
 };
 
 function safeStatusLogText(value: unknown, limit = 96) {
@@ -178,9 +179,13 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       if (!current || Number(current.hostId) !== Number(host.id) || (current.protocol === "hy2") !== hy2Report) {
         return { status: 404, body: { error: "landing service not found" } };
       }
+      const reportedPort = Number(payload?.sourcePort || 0);
+      const execution: db.AgentExecutionSubject | undefined = current.isFullChainManaged || (reportedPort && reportedPort !== Number(current.port))
+        ? undefined
+        : { resourceType: "landing", resourceId: landingServiceId, sourceId: landingServiceId, userId: Number(current.userId), groupId: 0 };
       if (current.migrationSourceId && current.status !== "removing") {
         await applyLandingMigrationStatus(Number(current.migrationSourceId), landingServiceId, Number(host.id), !!isRunning, message);
-        return { status: 200, body: { success: true, migration: true } };
+        return { status: 200, body: { success: true, migration: true }, execution: payload?.actionOp === "apply" ? execution : undefined };
       }
       return withLandingServiceLock(Number(current.migrationSourceId || landingServiceId), async () => {
       const service = await db.getLandingServiceById(landingServiceId);
@@ -195,7 +200,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         } else if (message || payload?.actionSucceeded === false) {
           await db.updateLandingService(landingServiceId, { statusMessage: message || "Agent 清理失败，等待重试" });
         }
-        return { status: 200, body: { success: true, removing: true } };
+        return { status: 200, body: { success: true, removing: true }, execution: payload?.actionOp === "remove" ? execution : undefined };
       }
       const hostPaused = (await db.getLandingHostByHostId(Number(host.id)))?.isEnabled === false;
       const shouldStop = !service.isEnabled || hostPaused;
@@ -208,7 +213,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         } else if (payload?.actionSucceeded === false) {
           await db.updateLandingService(landingServiceId, { status: "error", statusMessage: message || "Agent 停止服务失败，等待重试" });
         }
-        return { status: 200, body: { success: true } };
+        return { status: 200, body: { success: true }, execution };
       }
       if (shouldStop) return { status: 200, body: { success: true, ignored: true } };
       if (hy2Report) {
@@ -219,7 +224,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
           statusMessage: healthy ? "Agent 已启动 Hysteria2 服务" : isRunning ? "Agent 未回报 TLS 证书指纹" : message || "Agent 未能启动 Hysteria2 服务",
           ...(fingerprint ? { hy2Fingerprint: fingerprint } : {}),
         });
-        return { status: 200, body: { success: true } };
+        return { status: 200, body: { success: true }, execution };
       }
       await db.updateLandingService(landingServiceId, {
         status: isRunning ? "running" : "error",
@@ -230,7 +235,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       if (shouldLogStatus(`landing:${landingServiceId}:${host.id}`, `running=${!!isRunning}`, !isRunning || !!message)) {
         appendPanelLog(isRunning ? "info" : "warn", `[Landing] service=${landingServiceId} host=${host.id} running=${!!isRunning}${logMessage !== "-" ? ` message=${logMessage}` : ""}`);
       }
-      return { status: 200, body: { success: true } };
+      return { status: 200, body: { success: true }, execution };
       });
     }
     // Error details can contain dynamic errno/addresses. Use the runtime state
@@ -405,6 +410,11 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     return { status: 200, body: { success: true, ignored: true, stale: true } };
   }
 
+  const groupId = Number(rule.forwardGroupId || 0);
+  const execution: db.AgentExecutionSubject | undefined = Number(rule.hostId) === Number(host.id)
+    && !rule.isForwardGroupTemplate && (!statusType || statusType === "rule") && (groupId > 0 || !currentRuleTunnelId)
+    ? { resourceType: "rule", resourceId: Number(rule.forwardGroupRuleId || rule.id), sourceId: rule.id, userId: rule.userId, groupId }
+    : undefined;
   const pendingSwitch = readPendingSwitch(rule as any);
   if (pendingSwitch && (rule as any).isEnabled && !(rule as any).pendingDelete) {
     if (Number(host.id) !== Number(rule.hostId) || Number(payload?.issuedAt) !== pendingSwitch.issuedAt || payload?.actionOp !== "apply") {
@@ -412,7 +422,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     }
     if (isRunning && payload?.actionSucceeded === true) {
       await db.acknowledgeLandingSwitch(ruleId, (rule as any).landingSwitchPending);
-      return { status: 200, body: { success: true } };
+      return { status: 200, body: { success: true }, execution };
     }
     if (isRunning) return { status: 200, body: { success: true, ignored: true } }; // No positive action confirmation.
   }
@@ -464,7 +474,21 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         `[Rule] status rule=${ruleId} name=${safeStatusLogText((rule as any).name)} tunnel=${Number((rule as any).tunnelId || tunnelId || 0) || "-"} ${hostLogText} port=${Number((rule as any).sourcePort || 0) || "-"} type=${safeStatusLogText((rule as any).forwardType, 32)} proto=${safeStatusLogText((rule as any).protocol, 32)} target=${safeStatusLogText((rule as any).targetIp)}:${Number((rule as any).targetPort || 0) || "-"} running=${!!isRunning}${logMessage !== "-" ? ` message=${logMessage}` : ""}`,
     );
   }
-  return { status: 200, body: { success: true } };
+  return { status: 200, body: { success: true }, execution };
+}
+
+async function acceptAgentRuleStatus(host: any, payload: Record<string, any>) {
+  const result = await applyAgentRuleStatus(host, payload);
+  if (result.execution && result.status === 200 && !result.body.ignored) {
+    // The event viewer must never make an already applied status fail or make
+    // an Agent retry its action because an optional history write failed.
+    await db.recordAgentExecutionEvent(result.execution, { id: Number(host.id), name: host.name }, payload).catch(() => {
+      if (shouldLogStatus("agent-execution-history:write", "failed", true, 60_000)) {
+        appendPanelLog("warn", "[AgentExecutionHistory] Failed to save accepted Agent result");
+      }
+    });
+  }
+  return result;
 }
 
 export function registerAgentStatusRoutes(agentRouter: Router) {
@@ -550,7 +574,7 @@ agentRouter.post("/api/agent/rule-status-batch", async (req: Request, res: Respo
       const statusPayload = payload as Record<string, any>;
       const result = await withKeyedTaskLock(
         agentStatusOrderingKey(host.id, statusPayload),
-        () => applyAgentRuleStatus(host, statusPayload),
+        () => acceptAgentRuleStatus(host, statusPayload),
       );
       return { index, result };
     });
@@ -601,7 +625,7 @@ agentRouter.post("/api/agent/rule-status", async (req: Request, res: Response) =
       : {};
     const result = await withKeyedTaskLock(
       agentStatusOrderingKey(host.id, statusPayload),
-      () => applyAgentRuleStatus(host, statusPayload),
+      () => acceptAgentRuleStatus(host, statusPayload),
     );
     res.status(result.status).json(result.body);
   } catch (error) {

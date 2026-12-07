@@ -238,6 +238,7 @@ export const ESSENTIAL_MIGRATION_OMITTED_TABLES = new Set<(typeof MIGRATION_TABL
   "forward_group_events",
   "ip_geo_cache",
   "config_audit_events",
+  "agent_execution_events",
 ]);
 
 export type MigrationSnapshotExportProgress = {
@@ -786,6 +787,7 @@ const IMPORT_TABLE_ORDER = [
   "plugin_assets",
   "plugin_agent_states",
   "config_audit_events",
+  "agent_execution_events",
   "system_settings",
 ] as const;
 
@@ -809,6 +811,7 @@ const BEST_EFFORT_MIGRATION_TABLES = new Set<MigrationTableName>([
   "forward_tests",
   "forward_group_events",
   "config_audit_events",
+  "agent_execution_events",
   "system_settings",
 ]);
 
@@ -1482,6 +1485,20 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
       row.groupId = mapRequiredId(maps, "forward_groups", source.groupId);
       row.memberId = mapOptionalId(maps, "forward_group_members", source.memberId);
       return { row };
+
+    case "agent_execution_events": {
+      const resourceTable = source.resourceType === "rule" ? "forward_rules" : source.resourceType === "landing" ? "landing_services" : null;
+      if (!resourceTable || !source.reportKey) return null;
+      // Drop history whose owning resource was deleted before export. A chain
+      // can still retain the result of a deleted child under its live parent.
+      row.resourceId = mapId(maps, resourceTable, source.resourceId);
+      row.userId = mapId(maps, "users", source.userId);
+      row.hostId = mapId(maps, "hosts", source.hostId);
+      row.groupId = toNumberId(source.groupId) ? mapId(maps, "forward_groups", source.groupId) : 0;
+      if (!row.resourceId || !row.userId || !row.hostId || row.groupId === null) return null;
+      row.sourceId = mapId(maps, resourceTable, source.sourceId);
+      return { row, existingWhere: { reportKey: row.reportKey } };
+    }
 
     case "subscription_plan_hosts":
       row.planId = mapRequiredId(maps, "subscription_plans", source.planId);

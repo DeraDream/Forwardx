@@ -1452,6 +1452,22 @@ export const configAuditEvents = table("config_audit_events", {
 export type ConfigAuditEvent = typeof configAuditEvents.$inferSelect;
 export type InsertConfigAuditEvent = typeof configAuditEvents.$inferInsert;
 
+export const agentExecutionEvents = table("agent_execution_events", {
+  id: serial("id"),
+  resourceType: varchar("resourceType", { length: 16 }).notNull(),
+  resourceId: int("resourceId").notNull(),
+  sourceId: int("sourceId"),
+  userId: int("userId").notNull(),
+  groupId: int("groupId").notNull().default(0),
+  hostId: int("hostId").notNull(),
+  hostName: varchar("hostName", { length: 128 }).notNull(),
+  operation: varchar("operation", { length: 16 }).notNull(),
+  outcome: varchar("outcome", { length: 16 }).notNull(),
+  detail: varchar("detail", { length: 160 }),
+  reportKey: varchar("reportKey", { length: 64 }).notNull().unique(),
+  recordedAt: epoch("recordedAt").notNull().default(nowDefault()),
+});
+
 // ===== 用户-主机权限表（管理员指定用户可使用哪些 Agent/主机） =====
 export const userHostPermissions = table("user_host_permissions", {
   id: serial("id"),

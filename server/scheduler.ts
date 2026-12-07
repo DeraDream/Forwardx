@@ -389,6 +389,7 @@ async function runTcpingCleanup() {
       // Chain rules without automatic entry probes use completed forward tests as history.
       db.cleanOldForwardTests(7 * 24),
       db.cleanOldForwardGroupEvents(72),
+      db.cleanOldAgentExecutionEvents(),
       db.cleanOldHostProbeServiceStats(72),
       db.cleanOldAgentLinkStats(30 * 24),
       db.cleanOldProbeOutcomeStats(30 * 24),
