@@ -129,6 +129,7 @@ type SyncForwardGroupRulesOptions = {
   deferRefresh?: boolean;
   templateRuleId?: number;
   requireValidChainPath?: boolean;
+  keepReplacedListener?: boolean;
 };
 
 function nullableNumber(value: unknown) {
@@ -2058,12 +2059,13 @@ export async function getForwardGroupRuleEntryHostIds(groupId: number, range?: F
     .sort((left, right) => left - right);
 }
 
-async function existingChildRule(templateRuleId: number, memberId: number, hostId?: number | null) {
+async function existingChildRule(templateRuleId: number, memberId: number, hostId?: number | null, activeOnly = false) {
   const db = await getDb();
   const conds: any[] = [
     eq(forwardRules.forwardGroupRuleId, templateRuleId),
     eq(forwardRules.forwardGroupMemberId, memberId),
   ];
+  if (activeOnly) conds.push(eq(forwardRules.pendingDelete, false));
   if (hostId) conds.push(eq(forwardRules.hostId, Number(hostId)));
   const rows = await db.select().from(forwardRules).where(and(...conds)).limit(1);
   return rows[0];
@@ -3051,7 +3053,7 @@ async function reserveChainMemberListenerPort(
   options: Pick<SyncForwardGroupRulesOptions, "createMissing"> = {},
   retiredRuleIds: readonly number[] = [],
 ) {
-  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), hostId);
+  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), hostId, true);
   if (!dbBool(templateRule?.isEnabled) || (!existing && options.createMissing === false)) return null;
   const entry = await entryPortPolicyForMember(member);
   if (entry.hostId !== hostId) throw new Error("Port forwarding chain member host changed during allocation");
@@ -3102,7 +3104,7 @@ async function ensureChainRuleForTemplate(
   const sourceMember = overrides.sourceMember || member;
   if (sourceMember.memberType !== "host") throw new Error("Port forwarding chain only supports host members");
   const sourceHostId = Number(overrides.sourceHost?.id || sourceMember.hostId || 0);
-  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), sourceHostId);
+  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), sourceHostId, true);
   if (!existing && options.createMissing === false) return null;
   const enabled = dbBool(group?.isEnabled)
     && dbBool(templateRule?.isEnabled)
@@ -3204,19 +3206,49 @@ async function ensureChainRuleForTemplate(
     userId: Number(templateRule.userId),
   };
 
+  let replacedListenerId = 0;
   if (existing) {
     if (canPreserveChildRuleRuntime(existing, payload, options)) {
       await syncPreservedChildRuleMetadata(existing, payload);
       return Number(existing.id);
     }
-    await updateForwardRule(Number(existing.id), payload);
-    if (!options.deferRefresh) {
-      await refreshRuleEndpoints({ ...existing, ...payload, id: existing.id }, "forward-chain-child-updated");
+    if (options.keepReplacedListener && options.createMissing !== false && Number(existing.sourcePort) !== sourcePort) {
+      // A listener with a different port needs its own identity. Preserve the
+      // old row for cleanup without treating a port edit as a billing delete.
+      replacedListenerId = Number(existing.id);
+      await markForwardRulePendingDelete(replacedListenerId, { fenceStaleRemoval: true });
+    } else {
+      await updateForwardRule(Number(existing.id), payload);
+      if (!options.deferRefresh) {
+        await refreshRuleEndpoints({ ...existing, ...payload, id: existing.id }, "forward-chain-child-updated");
+      }
+      return Number(existing.id);
     }
-    return Number(existing.id);
   }
 
   const ruleId = await createForwardRule(payload);
+  if (replacedListenerId && existing) {
+    // The business rule has not been deleted: keep its accumulated traffic
+    // and billing usage under the new listener identity without rebilling.
+    // This runs in the rule edit transaction while the user's billing row is
+    // locked, before any post-commit Agent refresh can report the new ID.
+    const q = quoteIdentifier;
+    for (const table of ["traffic_stats", "traffic_stat_buckets", "forward_rule_traffic_counters", "traffic_billing_rule_usage", "traffic_billing_records"]) {
+      await executeRaw(`UPDATE ${q(table)} SET ${q("ruleId")} = ? WHERE ${q("ruleId")} = ?`, [ruleId, replacedListenerId]);
+    }
+    // A persisted Agent traffic batch can arrive after the old listener has
+    // been deleted. Preserve its accounting identity without retaining the
+    // port reservation or moving/deleting any data twice.
+    const oldPath = resolveForwardChainRange<any>(group, existing);
+    const first = oldPath.error ? undefined : oldPath.members[0];
+    const wasAccounting = !!first && Number(first.id) === Number(existing.forwardGroupMemberId)
+      && (!Number(first.hostId || 0) || Number(first.hostId) === Number(existing.hostId));
+    await executeRaw(`UPDATE ${q("forward_rule_traffic_redirects")} SET ${q("targetRuleId")} = ? WHERE ${q("targetRuleId")} = ?`, [ruleId, replacedListenerId]);
+    await insertAndGetId("forward_rule_traffic_redirects", {
+      sourceRuleId: replacedListenerId, targetRuleId: ruleId, parentRuleId: Number(templateRule.id),
+      groupId: Number(group.id), memberId: Number(member.id), hostId, wasAccounting,
+    });
+  }
   if (!options.deferRefresh) await refreshRuleEndpoints({ ...payload, id: ruleId }, "forward-chain-child-created");
   return ruleId;
 }
@@ -3260,7 +3292,8 @@ async function removeManagedRule(
   const fallback = trafficBillingResourceCandidatesForRule(rule)[0];
   const resource = billingResource || fallback;
   if (options.deferRefresh) {
-    await markForwardRulePendingDelete(Number(rule.id));
+    // A result from before this listener was retired cannot release its port.
+    await markForwardRulePendingDelete(Number(rule.id), { fenceStaleRemoval: true });
     await afterDatabaseCommit(async () => {
       const billed = resource
         ? await withKeyedTaskLock(trafficBillingUserLockKey(rule?.userId), () => settleTrafficBillingRuleOnDelete({
@@ -3414,7 +3447,7 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
         const existingListeners = await Promise.all(activeChainMembers.map(async (member: any) => {
           const hostId = await memberEntryHostId(member);
           return hostId > 0
-            ? existingChildRule(Number(template.id), Number(member.id), hostId)
+            ? existingChildRule(Number(template.id), Number(member.id), hostId, true)
             : null;
         }));
         if (existingListeners.some((listener) => !listener)) continue;
@@ -3522,16 +3555,20 @@ async function syncForwardGroupRulesWithLockHeld(groupId: number, options: SyncF
 export async function withForwardGroupSyncTransaction<T>(
   groupId: number,
   work: () => Promise<T>,
-  options: SyncForwardGroupRulesOptions & { templateIdFromResult?: (result: T) => number } = {},
+  options: SyncForwardGroupRulesOptions & {
+    templateIdFromResult?: (result: T) => number;
+    beforeCommit?: (result: T) => Promise<void>;
+  } = {},
 ): Promise<T> {
   if (isDatabaseTransactionActive()) {
     throw new Error("Forward group sync transaction must start before a database transaction");
   }
   return withKeyedTaskLock(`forward-group-sync:${groupId}`, () => withDatabaseTransaction(async () => {
     const result = await work();
-    const { templateIdFromResult, ...syncOptions } = options;
+    const { templateIdFromResult, beforeCommit, ...syncOptions } = options;
     if (templateIdFromResult) syncOptions.templateRuleId = templateIdFromResult(result);
     await syncForwardGroupRulesWithLockHeld(groupId, syncOptions);
+    await beforeCommit?.(result);
     return result;
   }));
 }

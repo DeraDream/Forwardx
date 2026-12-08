@@ -46,6 +46,9 @@ import {
 import { toast } from "sonner";
 import { EgernVisualEditor } from "@/components/subscriptions/EgernVisualEditor";
 import { LoonVisualEditor } from "@/components/subscriptions/LoonVisualEditor";
+import { SurgeVisualEditor } from "./SurgeVisualEditor";
+import { detectIniClient } from "./iniTemplate";
+import { ensureSurgeIdentity, validateSurgeEditorTemplate } from "./surgeTemplateModel";
 import { RuleSetVisualEditor } from "@/components/subscriptions/RuleSetVisualEditor";
 import { ModuleVisualEditor } from "@/components/subscriptions/ModuleVisualEditor";
 import { useTemplatePhone } from "./templatePhone";
@@ -163,12 +166,13 @@ const ruleTypeDescriptions: Record<string, string> = {
 const editorFieldClass =
   "border border-border bg-background text-foreground shadow-sm placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-primary/30";
 
-type CodeLanguage = "clash" | "egern" | "loon";
+type CodeLanguage = "clash" | "egern" | "loon" | "surge";
 type TemplateKind = CodeLanguage | "unknown";
 
-function detectTemplateKind(value: string): TemplateKind {
+function detectTemplateKind(value: string, filename = ""): TemplateKind {
   const source = value.replace(/\r/g, "");
-  if (/^\s*\[(?:Proxy Group|Rule|General|Proxy|Plugin|Rewrite|Url Rewrite|Script|MITM)\]\s*$/im.test(source)) return "loon";
+  const ini = detectIniClient(source, filename);
+  if (ini) return ini;
   const document = parseYamlDocument(source, { prettyErrors: false, strict: false });
   const root = document.toJS();
   if (!root || Array.isArray(root) || typeof root !== "object") return "unknown";
@@ -192,7 +196,7 @@ function stableTemplateValue(value: unknown): unknown {
 }
 
 function comparableTemplate(kind: TemplateKind, value: string) {
-  if (kind === "loon") return value.replace(/\r/g, "").split("\n").map((line) => line.trim()).filter((line) => line && !/^[#;]/.test(line)).map((line) => {
+  if (kind === "loon" || kind === "surge") return value.replace(/\r/g, "").split("\n").map((line) => line.trim()).filter((line) => line && !/^[#;]/.test(line)).map((line) => {
     const heading = line.match(/^\[([^\]]+)\]$/); if (heading) return `[${heading[1].trim().toLowerCase()}]`;
     const equal = line.indexOf("="); if (equal < 0) return line;
     const left = line.slice(0, equal).trim(); const right = line.slice(equal + 1).split(",").map((part) => part.trim()).join(",");
@@ -202,6 +206,7 @@ function comparableTemplate(kind: TemplateKind, value: string) {
 }
 
 function validateTemplate(kind: TemplateKind, value: string) {
+  if (kind === "surge") return validateSurgeEditorTemplate(value);
   if (kind === "loon") {
     const sections = Array.from(value.matchAll(/^\s*\[([^\]]+)\]\s*$/gm)).map((match) => match[1].trim().toLowerCase());
     if (!sections.length) return { valid: false, message: "Loon 配置至少需要一个 INI 分段，例如 [Proxy Group]" };
@@ -936,12 +941,12 @@ export function TemplateVisualEditorDialog({
     setGroups((items) => { const next = [...items]; next.splice(to, 0, next.splice(from, 1)[0]); return next; });
   };
   const groupPointerSort = usePointerListSort(reorderGroups, (index) => <div className="w-[min(720px,calc(100vw-3rem))] rounded-lg border border-primary/60 bg-card px-4 py-3 shadow-2xl"><b>{groups[index]?.name || "未命名策略组"}</b><span className="ml-3 rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{groups[index]?.type}</span></div>);
-  const templateKind = detectTemplateKind(source);
-  const codeLanguage: CodeLanguage = templateKind === "loon" ? "loon" : templateKind === "egern" ? "egern" : "clash";
-  const codeFormatLabel = templateKind === "loon" ? "Loon INI" : templateKind === "egern" ? "Egern YAML" : templateKind === "clash" ? "Clash YAML" : "未识别配置";
+  const templateKind = detectTemplateKind(source, initialFilename);
+  const codeLanguage: CodeLanguage = templateKind === "surge" ? "surge" : templateKind === "loon" ? "loon" : templateKind === "egern" ? "egern" : "clash";
+  const codeFormatLabel = templateKind === "surge" ? "Surge INI" : templateKind === "loon" ? "Loon INI" : templateKind === "egern" ? "Egern YAML" : templateKind === "clash" ? "Clash YAML" : "未识别配置";
   const visualAvailable = templateKind === "clash";
   const currentOutput =
-    templateKind === "clash" && mode !== "code" ? yaml : source;
+    templateKind === "clash" && mode !== "code" ? yaml : templateKind === "surge" ? ensureSurgeIdentity(source) : source;
   const validation = useMemo(
     () => validateTemplate(templateKind, currentOutput),
     [templateKind, currentOutput],
@@ -975,9 +980,9 @@ export function TemplateVisualEditorDialog({
       .filter((name) => !keyword || name.toLowerCase().includes(keyword));
   }, [groups, memberPickerGroup?.name, memberQuery]);
   const formatSource = () => {
-    if (templateKind === "loon") {
+    if (templateKind === "loon" || templateKind === "surge") {
       setSource((value) => value.replace(/[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n");
-      toast.success("已整理 Loon INI 的空白与行尾空格");
+      toast.success(`已整理 ${templateKind === "surge" ? "Surge" : "Loon"} INI 的空白与行尾空格`);
       return;
     }
     const document = parseYamlDocument(source, { prettyErrors: false, strict: true });
@@ -1016,7 +1021,7 @@ export function TemplateVisualEditorDialog({
       }
     }
     if (externalVisualDirty) {
-      toast.error("Egern / Loon 的可视化修改尚未应用，请先点击“应用更改”");
+      toast.error("Egern / Loon / Surge 的可视化修改尚未应用，请先点击“应用更改”");
       return;
     }
     if (!validation.valid) return toast.error(`配置校验失败：${validation.message}`);
@@ -1045,42 +1050,49 @@ export function TemplateVisualEditorDialog({
         ? list.filter((item) => item !== value)
         : [...list, value],
     );
+  const switchEditorMode = (next: typeof mode) => {
+    if (templateKind === "surge" && externalVisualDirty && next !== mode) {
+      toast.error("请先应用 Surge 更改，再切换编辑页签");
+      return;
+    }
+    setMode(next);
+  };
   const editorTabs = (
     <div className="flex gap-1 font-medium">
       <button
         className={`border-b-2 px-1 py-2 text-sm transition-colors ${mode === "visual" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
-        onClick={() => setMode("visual")}
+        onClick={() => switchEditorMode("visual")}
       >
         <Network className="mr-1 inline h-3.5 w-3.5" />
         策略组
       </button>
       {templateKind !== "unknown" && <button
         className={`border-b-2 px-1 py-2 text-sm transition-colors ${mode === "ruleSets" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
-        onClick={() => setMode("ruleSets")}
+        onClick={() => switchEditorMode("ruleSets")}
       >
         <FolderTree className="mr-1 inline h-3.5 w-3.5" />
         规则集
       </button>}
       {templateKind !== "unknown" && <button
         className={`border-b-2 px-1 py-2 text-sm transition-colors ${mode === "rules" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
-        onClick={() => setMode("rules")}
+        onClick={() => switchEditorMode("rules")}
       >
         <Route className="mr-1 inline h-3.5 w-3.5" />
         流量规则 {templateKind === "clash" && <span className="ml-1 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px]">{rules.length}</span>}
       </button>}
-      {(templateKind === "egern" || templateKind === "loon") && <button
+      {(templateKind === "egern" || templateKind === "loon" || templateKind === "surge") && <button
         className={`border-b-2 px-1 py-2 text-sm transition-colors ${mode === "modules" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
-        onClick={() => setMode("modules")}
+        onClick={() => switchEditorMode("modules")}
       >
         <PackagePlus className="mr-1 inline h-3.5 w-3.5" />
         模块
       </button>}
       <button
         className={`border-b-2 px-1 py-2 text-sm transition-colors ${mode === "code" ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}
-        onClick={() => setMode("code")}
+        onClick={() => switchEditorMode("code")}
       >
         <Code2 className="mr-1 inline h-3.5 w-3.5" />
-        {templateKind === "loon" ? "INI 代码" : "YAML 代码"}
+        {templateKind === "loon" || templateKind === "surge" ? "INI 代码" : "YAML 代码"}
       </button>
     </div>
   );
@@ -1188,7 +1200,15 @@ export function TemplateVisualEditorDialog({
           </DialogHeader>}
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="template-phone-tabs flex items-center justify-between border-b border-border bg-muted/15 px-6 py-2.5"><div className="flex gap-6">{editorTabs}</div><div className="hidden items-center gap-5 font-mono text-[11px] text-muted-foreground md:flex"><span className={`inline-flex items-center gap-2 ${validation.valid ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}><i className={`size-2 rounded-full ${validation.valid ? "bg-emerald-500" : "bg-destructive"}`} />{validation.valid ? "语法校验通过" : validation.message}</span><span>UTF-8</span></div></div>
-            {mode === "modules" && (templateKind === "egern" || templateKind === "loon") ? (
+            {templateKind === "surge" && mode !== "code" ? (
+              <div className="grid min-h-0 flex-1 overflow-hidden bg-muted/20 lg:grid-cols-[minmax(420px,1fr)_minmax(420px,.95fr)]">
+                <SurgeVisualEditor key={mode} view={mode === "visual" ? "groups" : mode} value={source} onChange={setSource} onDirtyChange={setExternalVisualDirty} onError={(message) => { if (message) toast.error(message); }} onOpenRuleSet={() => switchEditorMode("ruleSets")} onFocusLine={(line) => setVisualYamlFocus({ line, nonce: Date.now() })} />
+                <section className="hidden min-h-0 flex-col overflow-hidden border-l border-border bg-background lg:flex">
+                  <header className="border-b border-border bg-muted/30 px-4 py-3 text-sm font-semibold">Surge 原生配置预览 · 应用更改后同步</header>
+                  <CodeSurface value={source} language="surge" readOnly focusLine={visualYamlFocus?.line} focusNonce={visualYamlFocus?.nonce} />
+                </section>
+              </div>
+            ) : mode === "modules" && (templateKind === "egern" || templateKind === "loon") ? (
               <div className="grid min-h-0 flex-1 overflow-hidden bg-muted/20 lg:grid-cols-[minmax(420px,1fr)_minmax(420px,.95fr)]">
                 <ModuleVisualEditor
                   kind={templateKind}
@@ -1251,7 +1271,7 @@ export function TemplateVisualEditorDialog({
                   <CodeSurface value={templateKind === "clash" ? (codePreview || "# 暂无代理组配置") : source} language={codeLanguage} readOnly />
                 </section>}
               </div>
-            ) : mode === "ruleSets" && templateKind !== "unknown" ? (
+            ) : mode === "ruleSets" && templateKind !== "unknown" && templateKind !== "surge" ? (
               <div className="grid min-h-0 flex-1 overflow-hidden bg-muted/20 lg:grid-cols-[minmax(420px,1fr)_minmax(420px,1fr)]">
                 <RuleSetVisualEditor
                   kind={templateKind}
@@ -1404,7 +1424,7 @@ export function TemplateVisualEditorDialog({
                     </div>
                   ) : !visualAvailable ? (
                     <div className="m-4 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
-                      未识别为 Clash、Egern 或 Loon 模板。请在代码模式中补齐格式特有字段后再编辑；不会根据文件后缀猜测格式。
+                      未识别为 Clash、Egern、Loon 或 Surge 模板。请在代码模式中补齐格式特有字段后再编辑；不会根据文件后缀猜测格式。
                     </div>
                   ) : (
                     <div className="min-h-0 flex-1 overflow-auto p-3" onPointerMove={groupPointerSort.move} onPointerUp={groupPointerSort.end} onPointerCancel={groupPointerSort.end}>

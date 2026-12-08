@@ -105,7 +105,7 @@ test("backup import reports partial success after row-level failures instead of 
   }
 });
 
-test("essential migration skips rebuildable history while SQLite direct migration copies the full database", () => {
+test("migration preserves full SQLite history but never imports panel-local deployment attempts", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-scope-migration-"));
   const sourcePath = path.join(directory, "source.db");
   const targetPath = path.join(directory, "target.db");
@@ -129,11 +129,15 @@ test("essential migration skips rebuildable history while SQLite direct migratio
     source.prepare("INSERT INTO hosts (id, name, ip, userId, isOnline, lastHeartbeat) VALUES (1, 'edge', '192.0.2.1', 1, 1, ?)").run(now);
     source.prepare("INSERT INTO tunnels (id, name, entryHostId, exitHostId, listenPort, userId, isEnabled, isRunning) VALUES (1, 'tunnel', 1, 1, 22000, 1, 1, 1)").run();
     source.prepare("INSERT INTO forward_rules (id, hostId, name, forwardType, protocol, tunnelId, sourcePort, targetIp, targetPort, userId, isEnabled, isRunning, pendingDelete) VALUES (1, 1, 'rule', 'gost', 'tcp', 1, 12000, 'example.com', 443, 1, 1, 1, 0), (2, 1, 'deleted-rule', 'gost', 'tcp', 1, 12001, 'deleted.example.com', 443, 1, 0, 1, 1)").run();
+    source.prepare("UPDATE forward_rules SET forwardGroupRuleId = 1 WHERE id = 2").run();
     source.prepare("INSERT INTO host_metrics (id, hostId, cpuUsage, recordedAt) VALUES (1, 1, 77, ?)").run(now);
     source.prepare("INSERT INTO tcping_stats (id, ruleId, hostId, latencyMs, isTimeout, recordedAt) VALUES (1, 1, 1, 33, 0, ?)").run(now);
     source.prepare("INSERT INTO host_traffic_counters (id, hostId, bytesIn, bytesOut) VALUES (1, 1, 1000, 2000)").run();
     source.prepare("INSERT INTO traffic_stat_buckets (id, bucketStart, bucketMinutes, userId, ruleId, hostId, bytesIn, bytesOut, connections) VALUES (1, ?, 30, 1, 1, 1, 500, 600, 2)").run(now);
     source.prepare("INSERT INTO agent_traffic_reports (id, hostId, producerId, reportId, receivedAt) VALUES (1, 1, 'agent-producer', 'pending-report', ?)").run(now);
+    source.prepare("INSERT INTO forward_rule_deployments (id, ruleId, userId, startedAt, savedAt, revision) VALUES (1, 1, 1, ?, ?, 18)").run(Date.now(), Date.now());
+    source.prepare("INSERT INTO forward_rule_deployment_tasks (id, deploymentId, sourceId, hostId, kind, planJson, progressJson) VALUES (1, 1, 1, 1, 'retire', '{}', '{}')").run();
+    source.prepare("INSERT INTO forward_rule_traffic_redirects (sourceRuleId, targetRuleId, parentRuleId, groupId, memberId, hostId, wasAccounting) VALUES (42, 1, 1, 1, 1, 1, 1)").run();
     source.prepare("UPDATE system_settings SET value = 'https://old.example.com' WHERE key = 'panelPublicUrl'").run();
     source.close();
 
@@ -157,10 +161,13 @@ test("essential migration skips rebuildable history while SQLite direct migratio
       assert.equal(exportProgress.at(-1).tableIndex, exportProgress.at(-1).tableTotal);
       const full = await migration.exportMigrationSnapshot("https://old.example.com", { dataScope: "full" });
       assert.equal(full.tables.traffic_stat_buckets.length, 1);
+      assert.equal(full.tables.forward_rule_deployments, undefined);
+      assert.equal(full.tables.forward_rule_deployment_tasks, undefined);
+      assert.equal(full.tables.forward_rule_traffic_redirects, undefined);
       await runtime.closeDatabase();
 
       const legacySource = new BetterSqlite3(sourcePath);
-      legacySource.exec("DROP TABLE agent_traffic_reports; DROP TABLE agent_enrollment_claims; DROP TABLE agent_enrollment_keys");
+      legacySource.exec("DROP TABLE agent_traffic_reports; DROP TABLE agent_enrollment_claims; DROP TABLE agent_enrollment_keys; ALTER TABLE forward_rules DROP COLUMN pendingDeleteSinceMs");
       legacySource.close();
 
       await runtime.connectDatabase({ type: "sqlite", sqlite: { path: targetPath } });
@@ -191,6 +198,11 @@ test("essential migration skips rebuildable history while SQLite direct migratio
       assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM auth_sessions"))[0].count, 1);
       assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM agent_enrollment_keys"))[0].count, 0);
       assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM agent_enrollment_claims"))[0].count, 0);
+      assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM forward_rule_deployments"))[0].count, 0);
+      assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM forward_rule_deployment_tasks"))[0].count, 0);
+      assert.equal((await runtime.queryRaw("SELECT COUNT(*) AS count FROM forward_rule_traffic_redirects"))[0].count, 0);
+      assert.ok(Number((await runtime.queryRaw("SELECT pendingDeleteSinceMs FROM forward_rules WHERE id = 2"))[0].pendingDeleteSinceMs) > Date.now() - 60_000,
+        "a migrated pending listener must reject source-panel cleanup reports");
       assert.equal(Number((await runtime.queryRaw("SELECT isOnline FROM hosts WHERE id = 1"))[0].isOnline), 0);
       assert.equal(Number((await runtime.queryRaw("SELECT isRunning FROM tunnels WHERE id = 1"))[0].isRunning), 0);
       assert.deepEqual(

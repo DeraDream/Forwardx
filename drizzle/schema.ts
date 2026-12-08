@@ -499,6 +499,7 @@ export const forwardRules = table("forward_rules", {
   disabledByUser: boolean("disabledByUser").notNull().default(false),
   isRunning: boolean("isRunning").notNull().default(false),
   pendingDelete: boolean("pendingDelete").notNull().default(false),
+  pendingDeleteSinceMs: bigint("pendingDeleteSinceMs", { mode: "number" }),
   sortOrder: int("sortOrder").notNull().default(0),
   userId: int("userId").notNull(),
   createdAt: epoch("createdAt").notNull().default(nowDefault()),
@@ -1469,6 +1470,41 @@ export const agentExecutionEvents = table("agent_execution_events", {
   detail: varchar("detail", { length: 160 }),
   reportKey: varchar("reportKey", { length: 64 }).notNull().unique(),
   recordedAt: epoch("recordedAt").notNull().default(nowDefault()),
+});
+
+// Panel-local task journal. Agent execution history remains a separate feed.
+export const forwardRuleDeployments = table("forward_rule_deployments", {
+  id: serial("id"),
+  ruleId: int("ruleId").notNull(),
+  userId: int("userId").notNull(),
+  revision: bigint("revision", { mode: "number" }).notNull(),
+  startedAt: bigint("startedAt", { mode: "number" }).notNull(),
+  savedAt: bigint("savedAt", { mode: "number" }).notNull(),
+  supersededAt: bigint("supersededAt", { mode: "number" }),
+});
+
+export const forwardRuleDeploymentTasks = table("forward_rule_deployment_tasks", {
+  id: serial("id"),
+  deploymentId: int("deploymentId").notNull(),
+  sourceId: int("sourceId").notNull(),
+  hostId: int("hostId").notNull(),
+  kind: varchar("kind", { length: 24 }).notNull(),
+  planJson: text("planJson").notNull(),
+  progressJson: text("progressJson").notNull(),
+  settled: boolean("settled").notNull().default(false),
+});
+
+// A local listener ID can change while its delayed traffic report is still
+// in flight. Retain a non-secret mapping to the same business rule.
+export const forwardRuleTrafficRedirects = table("forward_rule_traffic_redirects", {
+  id: serial("id"),
+  sourceRuleId: int("sourceRuleId").notNull().unique(),
+  targetRuleId: int("targetRuleId").notNull(),
+  parentRuleId: int("parentRuleId").notNull(),
+  groupId: int("groupId").notNull(),
+  memberId: int("memberId").notNull(),
+  hostId: int("hostId").notNull(),
+  wasAccounting: boolean("wasAccounting").notNull(),
 });
 
 // ===== 用户-主机权限表（管理员指定用户可使用哪些 Agent/主机） =====

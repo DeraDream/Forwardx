@@ -13,7 +13,7 @@ import { applyLandingMigrationStatus, withLandingServiceLock } from "./landingSe
 import { notifyForwardRuleError } from "./forwardRuleErrorNotifier";
 import { mapWithConcurrency } from "./asyncPool";
 import { withKeyedTaskLock } from "./keyedTaskLock";
-import { agentStatusOrderGuard, agentStatusOrderingKey } from "./agentStatusOrdering";
+import { agentStatusOrderGuard, agentStatusOrderingKey, normalizeAgentStatusIssuedAt } from "./agentStatusOrdering";
 import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 import { completeLandingPortCheck } from "./landingPortChecks";
 import { parseHy2RuntimeFingerprint } from "./landingHy2Runtime";
@@ -139,6 +139,7 @@ type AgentStatusApplyResult = {
   status: number;
   body: Record<string, any>;
   execution?: db.AgentExecutionSubject;
+  releasedReservation?: boolean;
 };
 
 function safeStatusLogText(value: unknown, limit = 96) {
@@ -415,6 +416,18 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     && !rule.isForwardGroupTemplate && (!statusType || statusType === "rule") && (groupId > 0 || !currentRuleTunnelId)
     ? { resourceType: "rule", resourceId: Number(rule.forwardGroupRuleId || rule.id), sourceId: rule.id, userId: rule.userId, groupId }
     : undefined;
+  const pendingSince = Number(rule.pendingDeleteSinceMs || 0);
+  if (payload?.actionOp === "remove" && execution && execution.sourceId !== execution.resourceId && !currentRuleTunnelId
+    && rule.pendingDelete && pendingSince > 0) {
+    const issuedAt = normalizeAgentStatusIssuedAt(payload.issuedAt);
+    // Keep the runtime fence even after the seven-day journal expires. Old
+    // Agents without an action timestamp cannot confirm this new retirement.
+    if (!issuedAt || issuedAt <= pendingSince) return { status: 200, body: { success: true, stale: true, ignored: true } };
+  }
+  if (payload?.actionOp === "apply" && execution && execution.sourceId !== execution.resourceId && !currentRuleTunnelId
+    && await db.isEarlierRuleDeploymentApply(Number(host.id), rule, payload.issuedAt).catch(() => false)) {
+    return { status: 200, body: { success: true, stale: true, ignored: true } };
+  }
   const pendingSwitch = readPendingSwitch(rule as any);
   if (pendingSwitch && (rule as any).isEnabled && !(rule as any).pendingDelete) {
     if (Number(host.id) !== Number(rule.hostId) || Number(payload?.issuedAt) !== pendingSwitch.issuedAt || payload?.actionOp !== "apply") {
@@ -427,7 +440,9 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     if (isRunning) return { status: 200, body: { success: true, ignored: true } }; // No positive action confirmation.
   }
   const wasRunning = !!(rule as any).isRunning;
-  await db.updateRuleRunningStatus(ruleId, !!isRunning, !isRunning && payload?.actionSucceeded === true && payload?.actionOp === "remove");
+  const releasedReservation = await db.updateRuleRunningStatus(
+    ruleId, !!isRunning, !isRunning && payload?.actionSucceeded === true && payload?.actionOp === "remove",
+  );
   await applyFullChainRuleStatus(ruleId, !!isRunning, message);
   // Probe only after the new/changed listener has actually been applied.
   // An immediate probe from the create/update handler can race deployment and
@@ -474,17 +489,39 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
         `[Rule] status rule=${ruleId} name=${safeStatusLogText((rule as any).name)} tunnel=${Number((rule as any).tunnelId || tunnelId || 0) || "-"} ${hostLogText} port=${Number((rule as any).sourcePort || 0) || "-"} type=${safeStatusLogText((rule as any).forwardType, 32)} proto=${safeStatusLogText((rule as any).protocol, 32)} target=${safeStatusLogText((rule as any).targetIp)}:${Number((rule as any).targetPort || 0) || "-"} running=${!!isRunning}${logMessage !== "-" ? ` message=${logMessage}` : ""}`,
     );
   }
-  return { status: 200, body: { success: true }, execution };
+  return { status: 200, body: { success: true }, execution, releasedReservation };
 }
 
-async function acceptAgentRuleStatus(host: any, payload: Record<string, any>) {
+async function acceptAgentRuleStatus(host: any, payload: Record<string, any>, receivedAt: number, receivedOrder: number) {
   const result = await applyAgentRuleStatus(host, payload);
-  if (result.execution && result.status === 200 && !result.body.ignored) {
+  const execution = result.execution;
+  if (execution && result.status === 200 && !result.body.ignored) {
+    if (execution.resourceType === "rule" && execution.sourceId !== execution.resourceId && !payload.tunnelId) {
+      const hostId = Number(host.id);
+      await db.withRuleDeploymentDelivery(hostId, () => db.recordRuleDeploymentResult({
+        hostId, payload, releasedReservation: result.releasedReservation, now: receivedAt, order: receivedOrder,
+      })).catch(() => {
+        if (shouldLogStatus("rule-deployment:result", "failed", true, 60_000)) {
+          appendPanelLog("warn", "[RuleDeployment] Failed to record Agent task outcome");
+        }
+      });
+    }
     // The event viewer must never make an already applied status fail or make
     // an Agent retry its action because an optional history write failed.
-    await db.recordAgentExecutionEvent(result.execution, { id: Number(host.id), name: host.name }, payload).catch(() => {
+    await db.recordAgentExecutionEvent(execution, { id: Number(host.id), name: host.name }, payload).catch(() => {
       if (shouldLogStatus("agent-execution-history:write", "failed", true, 60_000)) {
         appendPanelLog("warn", "[AgentExecutionHistory] Failed to save accepted Agent result");
+      }
+    });
+  } else if (result.status === 200 && result.body.ignored && Number(payload.ruleId) > 0 && !Number(payload.tunnelId || 0)) {
+    // A late or mismatched runtime status must not alter the current rule,
+    // but an exact issuedAt/endpoint match can still complete its old trace.
+    const hostId = Number(host.id);
+    await db.withRuleDeploymentDelivery(hostId, () => db.recordRuleDeploymentResult({
+      hostId, payload, ignoredForRuntime: true, now: receivedAt, order: receivedOrder,
+    })).catch(() => {
+      if (shouldLogStatus("rule-deployment:result", "failed", true, 60_000)) {
+        appendPanelLog("warn", "[RuleDeployment] Failed to record Agent task outcome");
       }
     });
   }
@@ -572,9 +609,10 @@ agentRouter.post("/api/agent/rule-status-batch", async (req: Request, res: Respo
         return { index, result: { status: 400, body: { error: "invalid status payload" } } as AgentStatusApplyResult };
       }
       const statusPayload = payload as Record<string, any>;
+      const receivedOrder = db.nextRuleDeploymentStepOrder();
       const result = await withKeyedTaskLock(
         agentStatusOrderingKey(host.id, statusPayload),
-        () => acceptAgentRuleStatus(host, statusPayload),
+        () => acceptAgentRuleStatus(host, statusPayload, requestStartedAt, receivedOrder),
       );
       return { index, result };
     });
@@ -613,6 +651,8 @@ agentRouter.post("/api/agent/rule-status-batch", async (req: Request, res: Respo
 });
 
 agentRouter.post("/api/agent/rule-status", async (req: Request, res: Response) => {
+  const requestStartedAt = Date.now();
+  const receivedOrder = db.nextRuleDeploymentStepOrder();
   try {
     const host = await getAgentHostFromRequest(req);
     if (!host) {
@@ -625,7 +665,7 @@ agentRouter.post("/api/agent/rule-status", async (req: Request, res: Response) =
       : {};
     const result = await withKeyedTaskLock(
       agentStatusOrderingKey(host.id, statusPayload),
-      () => acceptAgentRuleStatus(host, statusPayload),
+      () => acceptAgentRuleStatus(host, statusPayload, requestStartedAt, receivedOrder),
     );
     res.status(result.status).json(result.body);
   } catch (error) {

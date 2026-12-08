@@ -385,7 +385,7 @@ const tables: TableDef[] = [
       c("disabledByTunnel", "bool", { notNull: true, default: false }), c("disabledByGroup", "bool", { notNull: true, default: false }),
       c("disabledByUser", "bool", { notNull: true, default: false }),
       c("isRunning", "bool", { notNull: true, default: false }), c("pendingDelete", "bool", { notNull: true, default: false }),
-      c("sortOrder", "int", { notNull: true, default: 0 }),
+      c("pendingDeleteSinceMs", "bigint"), c("sortOrder", "int", { notNull: true, default: 0 }),
       c("userId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" }),
       c("updatedAt", "epoch", { notNull: true, default: "now" }),
     ],
@@ -607,6 +607,32 @@ const tables: TableDef[] = [
     ],
     unique: [["reportKey"]],
     indexes: [["resourceType", "resourceId", "id"], ["groupId", "id"], ["recordedAt"]],
+  },
+  // Dispatch stamps refer to this panel's timeline only. Omit from portable migration.
+  {
+    name: "forward_rule_deployments",
+    columns: [
+      c("id", "id"), c("ruleId", "int", { notNull: true }), c("userId", "int", { notNull: true }),
+      c("revision", "bigint", { notNull: true }), c("startedAt", "bigint", { notNull: true }),
+      c("savedAt", "bigint", { notNull: true }), c("supersededAt", "bigint"),
+    ],
+    indexes: [["ruleId", "userId", "id"], ["savedAt"]],
+  },
+  {
+    name: "forward_rule_deployment_tasks",
+    columns: [
+      c("id", "id"), c("deploymentId", "int", { notNull: true }), c("sourceId", "int", { notNull: true }), c("hostId", "int", { notNull: true }),
+      c("kind", "varchar", { length: 24, notNull: true }), c("planJson", "text", { notNull: true }),
+      c("progressJson", "text", { notNull: true }), c("settled", "bool", { notNull: true, default: false }),
+    ],
+    indexes: [["deploymentId", "id"], ["hostId", "sourceId", "settled"]],
+  },
+  {
+    name: "forward_rule_traffic_redirects",
+    columns: [c("id", "id"), c("sourceRuleId", "int", { notNull: true }), c("targetRuleId", "int", { notNull: true }),
+      c("parentRuleId", "int", { notNull: true }), c("groupId", "int", { notNull: true }), c("memberId", "int", { notNull: true }),
+      c("hostId", "int", { notNull: true }), c("wasAccounting", "bool", { notNull: true })],
+    unique: [["sourceRuleId"]], indexes: [["targetRuleId"], ["parentRuleId"]],
   },
 ];
 

@@ -191,7 +191,9 @@ const MIGRATION_RUNTIME_TIMEOUT_MS = Math.max(
     : 15 * 60 * 1000,
 );
 const MIGRATION_RUNTIME_POLL_MS = 2_000;
+const LOCAL_DEPLOYMENT_JOURNAL_TABLES = new Set(["forward_rule_deployments", "forward_rule_deployment_tasks", "forward_rule_traffic_redirects"]);
 const DIRECT_SQLITE_OPTIONAL_SOURCE_TABLES = new Set([
+  ...LOCAL_DEPLOYMENT_JOURNAL_TABLES,
   "agent_enrollment_keys",
   "agent_enrollment_claims",
   "agent_traffic_reports",
@@ -1793,6 +1795,12 @@ async function resetImportedRuntimeState(maps: ImportMaps) {
     await updateByIds("tunnels", tunnelIds, { isRunning: false, updatedAt: now });
     // Deletion tombstones are durable data; only the Agent runtime state resets after import.
     await updateByIds("forward_rules", ruleIds, { isRunning: false, updatedAt: now });
+    // A removal report issued on the source panel must not free a migrated
+    // managed listener before the new panel has issued its own cleanup.
+    for (const chunk of chunkValues(ruleIds, MIGRATION_ID_BATCH_SIZE)) {
+      await executeRaw(`UPDATE ${quote("forward_rules")} SET ${quote("pendingDeleteSinceMs")} = CASE WHEN ${quote("pendingDelete")} = ? AND ${quote("forwardGroupRuleId")} IS NOT NULL THEN ? ELSE NULL END WHERE ${quote("id")} IN (${chunk.map(() => "?").join(", ")})`,
+        [normalizeValue(true), Date.now(), ...chunk]);
+    }
   });
 }
 
@@ -1834,6 +1842,7 @@ export async function importDirectSqliteBackup(
       runtimeSnapshot.tables.users = sqlite.prepare("SELECT * FROM migration_source.users").all() as Record<string, any>[];
       runtimeSnapshot.tables.forward_groups = sqlite.prepare("SELECT * FROM migration_source.forward_groups").all() as Record<string, any>[];
 
+      const sourceRuleColumns = new Set((sqlite.prepare('PRAGMA migration_source.table_info("forward_rules")').all() as Array<{ name: string }>).map(column => column.name));
       sqlite.exec("BEGIN IMMEDIATE");
       try {
         sqlite.pragma("defer_foreign_keys = ON");
@@ -1841,10 +1850,13 @@ export async function importDirectSqliteBackup(
           sqlite.exec(`DELETE FROM main.${sqliteIdentifier(table.name)}`);
         }
         for (const table of tableDefs) {
-          if (!sourceTables.has(table.name)) continue;
+          if (!sourceTables.has(table.name) || LOCAL_DEPLOYMENT_JOURNAL_TABLES.has(table.name)) continue;
           const columns = table.columns.map((column) => sqliteIdentifier(column.name)).join(", ");
+          // SQLite backups from before the cleanup fence have no such column.
+          const sourceColumns = table.columns.map(column => table.name === "forward_rules" && column.name === "pendingDeleteSinceMs" && !sourceRuleColumns.has(column.name)
+            ? "NULL" : sqliteIdentifier(column.name)).join(", ");
           sqlite.exec(
-            `INSERT INTO main.${sqliteIdentifier(table.name)} (${columns}) SELECT ${columns} FROM migration_source.${sqliteIdentifier(table.name)}`,
+            `INSERT INTO main.${sqliteIdentifier(table.name)} (${columns}) SELECT ${sourceColumns} FROM migration_source.${sqliteIdentifier(table.name)}`,
           );
         }
         const foreignKeyErrors = sqlite.pragma("foreign_key_check") as unknown[];

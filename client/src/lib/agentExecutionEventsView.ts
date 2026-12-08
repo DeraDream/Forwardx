@@ -1,6 +1,6 @@
 import type { AgentExecutionTargetKind } from "@shared/agentExecutionEvents";
 
-export type AgentExecutionEventsTarget = { kind: AgentExecutionTargetKind; id: number; name: string };
+export type AgentExecutionEventsTarget = { kind: AgentExecutionTargetKind; id: number; name: string; deploymentId?: number };
 export type AgentExecutionFollow = "create" | "rebuild" | "sync" | "migration";
 export type AgentExecutionEventsView = {
   targets: readonly [AgentExecutionEventsTarget, ...AgentExecutionEventsTarget[]];
@@ -26,7 +26,8 @@ export function forwardRuleEventsTarget(
   id: number,
   name: string,
   enabled = true,
+  deploymentId?: number,
 ): AgentExecutionEventsTarget | null {
   if (!enabled || (category !== "local" && category !== "chain")) return null;
-  return { kind: "rule", id, name };
+  return { kind: "rule", id, name, ...(deploymentId ? { deploymentId } : {}) };
 }

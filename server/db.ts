@@ -36,6 +36,7 @@ export * from "./repositories/tunnelRepository";
 export * from "./repositories/metricsRepository";
 export * from "./repositories/agentLinkRepository";
 export * from "./repositories/agentExecutionEventRepository";
+export * from "./repositories/ruleDeploymentRepository";
 export * from "./repositories/probeOutcomeRepository";
 export * from "./repositories/tokenRepository";
 export * from "./forwardGroupRuleIntegrity";

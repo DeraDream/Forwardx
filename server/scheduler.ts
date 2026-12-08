@@ -390,6 +390,7 @@ async function runTcpingCleanup() {
       db.cleanOldForwardTests(7 * 24),
       db.cleanOldForwardGroupEvents(72),
       db.cleanOldAgentExecutionEvents(),
+      db.cleanOldRuleDeployments(),
       db.cleanOldHostProbeServiceStats(72),
       db.cleanOldAgentLinkStats(30 * 24),
       db.cleanOldProbeOutcomeStats(30 * 24),

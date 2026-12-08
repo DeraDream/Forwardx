@@ -298,6 +298,9 @@ func templateFingerprint(configText string, format string) (string, bool) {
 // template field, whereas SublinkX expects a concrete local path and would
 // otherwise attempt to open an empty filename.
 func normalizeSubscriptionTemplateConfig(config *node.SqlConfig) {
+	if strings.TrimSpace(config.Surge) == "" {
+		config.Surge = "./template/surge.conf"
+	}
 	if strings.TrimSpace(config.Clash) == "" {
 		config.Clash = "./template/clash.yaml"
 	}

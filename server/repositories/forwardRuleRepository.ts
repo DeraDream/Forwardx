@@ -1,6 +1,6 @@
 ﻿import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { forwardGroupMembers, forwardGroups, forwardRuleTunnelExits, forwardRules, InsertForwardRule, tunnels } from "../../drizzle/schema";
-import { executeRaw, getDb, insertAndGetId, nowDate } from "../dbRuntime";
+import { forwardGroupMembers, forwardGroups, forwardRuleTrafficRedirects, forwardRuleTunnelExits, forwardRules, InsertForwardRule, tunnels } from "../../drizzle/schema";
+import { executeRaw, getDb, insertAndGetId, nowDate, rawAffectedRows } from "../dbRuntime";
 import { assertIntegerConfigPorts } from "../portValidation";
 import { queryRaw } from "../dbRuntime";
 import { boolLiteral, boolValue, inList, quoteIdentifier } from "../dbCompat";
@@ -598,7 +598,7 @@ export async function getForwardRulesByIds(ruleIds: number[]) {
   return rows;
 }
 
-export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
+export async function getForwardRuleTrafficContextsByIds(ruleIds: number[], includeRedirects = true): Promise<any[]> {
   const db = await getDb();
   if (!db) return [];
   const ids = Array.from(new Set(ruleIds
@@ -622,6 +622,7 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         isEnabled: forwardRules.isEnabled,
         isRunning: forwardRules.isRunning,
         pendingDelete: forwardRules.pendingDelete,
+        pendingDeleteSinceMs: forwardRules.pendingDeleteSinceMs,
         trafficTunnelId: tunnels.id,
         trafficTunnelEntryHostId: tunnels.entryHostId,
         trafficTunnelEntryGroupId: tunnels.entryGroupId,
@@ -692,7 +693,7 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
     members.sort((a, b) => Number(a.priority) - Number(b.priority));
   }
 
-  return rows.map((row) => {
+  const contexts = rows.map((row) => {
     const parent = parentByRuleId.get(Number(row.forwardGroupRuleId || 0));
     const inheritedUserId = parent?.isTemplate
       && parent.groupId > 0
@@ -715,6 +716,7 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         isEnabled: row.isEnabled,
         isRunning: row.isRunning,
         pendingDelete: row.pendingDelete,
+        pendingDeleteSinceMs: row.pendingDeleteSinceMs,
       },
       tunnel: Number(row.trafficTunnelId || 0) > 0 ? {
         id: row.trafficTunnelId,
@@ -735,6 +737,31 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
       } : null,
     };
   });
+  const foundIds = new Set(rows.map(row => Number(row.id)));
+  const missingIds = includeRedirects ? ids.filter(id => !foundIds.has(id)) : [];
+  if (missingIds.length) {
+    const redirects: any[] = [];
+    for (let index = 0; index < missingIds.length; index += 400) {
+      redirects.push(...await db.select().from(forwardRuleTrafficRedirects)
+        .where(inArray(forwardRuleTrafficRedirects.sourceRuleId, missingIds.slice(index, index + 400))));
+    }
+    if (redirects.length) {
+      const current = await getForwardRuleTrafficContextsByIds(redirects.map(row => Number(row.targetRuleId)), false);
+      const currentById = new Map(current.map(context => [Number(context.rule.id), context]));
+      for (const redirect of redirects) {
+        const target: any = currentById.get(Number(redirect.targetRuleId));
+        const rule = target?.rule;
+        if (!rule || rule.pendingDelete || !rule.isEnabled || rule.tunnelId
+          || Number(rule.hostId) !== Number(redirect.hostId)
+          || Number(rule.forwardGroupRuleId) !== Number(redirect.parentRuleId)
+          || Number(rule.forwardGroupId) !== Number(redirect.groupId)
+          || Number(rule.forwardGroupMemberId) !== Number(redirect.memberId)) continue;
+        contexts.push({ ...target, rule: { ...rule, id: Number(redirect.sourceRuleId),
+          trafficRedirectRuleId: Number(redirect.targetRuleId), trafficRedirectWasAccounting: !!redirect.wasAccounting } });
+      }
+    }
+  }
+  return contexts;
 }
 
 async function hydrateForwardRuleListIds(ids: number[]) {
@@ -1122,7 +1149,7 @@ export async function deleteForwardRule(id: number) {
   if (before) await recordConfigAuditEvent({ resourceType: "forward_rule", resourceId: id, hostId: Number((before as any).hostId || 0), action: "delete", before });
 }
 
-export async function markForwardRulePendingDelete(id: number) {
+export async function markForwardRulePendingDelete(id: number, options: { fenceStaleRemoval?: boolean } = {}) {
   const db = await getDb();
   if (!db) return;
   await db.delete(forwardRuleTunnelExits).where(eq(forwardRuleTunnelExits.ruleId, id));
@@ -1130,22 +1157,25 @@ export async function markForwardRulePendingDelete(id: number) {
     isEnabled: false,
     isRunning: true,
     pendingDelete: true,
+    ...(options.fenceStaleRemoval ? { pendingDeleteSinceMs: Date.now() } : {}),
     updatedAt: nowDate(),
   }).where(eq(forwardRules.id, id));
 }
 
 export async function finalizeForwardRuleDelete(id: number) {
   const db = await getDb();
-  if (!db) return;
+  if (!db) return false;
   await db.delete(forwardRuleTunnelExits).where(eq(forwardRuleTunnelExits.ruleId, id));
   await db.update(forwardGroupMembers).set({
     ruleId: null,
     updatedAt: nowDate(),
   } as any).where(eq(forwardGroupMembers.ruleId, id));
-  await db.delete(forwardRules).where(and(
-    eq(forwardRules.id, id),
-    eq(forwardRules.pendingDelete, true),
-  ));
+  // Return whether this operation really dropped the old port reservation.
+  const q = quoteIdentifier;
+  return rawAffectedRows(await executeRaw(
+    `DELETE FROM ${q("forward_rules")} WHERE ${q("id")} = ? AND ${q("pendingDelete")} = ${boolLiteral(true)}`,
+    [id],
+  )) > 0;
 }
 
 export async function purgeSettledPendingForwardRuleDeletes() {
@@ -1157,13 +1187,15 @@ export async function purgeSettledPendingForwardRuleDeletes() {
     .where(and(
       eq(forwardRules.pendingDelete, true),
       eq(forwardRules.isRunning, false),
+      // An offline/reset managed listener can look stopped without an ACK.
+      // Its reservation is reconciled by the owning Agent, not startup GC.
+      sql`COALESCE(${forwardRules.forwardGroupRuleId}, 0) = 0`,
     ));
   let count = 0;
   for (const row of rows as any[]) {
     const id = Number(row?.id || 0);
     if (id <= 0) continue;
-    await finalizeForwardRuleDelete(id);
-    count += 1;
+    if (await finalizeForwardRuleDelete(id)) count += 1;
   }
   return count;
 }
@@ -1241,13 +1273,13 @@ export async function acknowledgeLandingSwitch(id: number, pending: string) {
 
 export async function updateRuleRunningStatus(id: number, isRunning: boolean, cleanupConfirmed = false) {
   const db = await getDb();
-  if (!db) return;
+  if (!db) return false;
   const rule = await getForwardRuleById(id);
   if (rule && (rule as any).pendingDelete && !isRunning && cleanupConfirmed) {
-    await finalizeForwardRuleDelete(id);
-    return;
+    return finalizeForwardRuleDelete(id);
   }
   await db.update(forwardRules).set({ isRunning, updatedAt: nowDate() }).where(eq(forwardRules.id, id));
+  return false;
 }
 
 export async function markForwardRulesNotRunning(ids: number[]) {

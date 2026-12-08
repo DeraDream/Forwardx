@@ -4,7 +4,7 @@ import { adminProcedure, protectedProcedure, router } from "../_core/trpc";
 import { READ_ONLY_CHECK_PRESETS } from "../../shared/agentReadOnlyChecks";
 import { getExecutionCheckOverview, runExecutionPreset, type ExecutionCheckScope } from "../agentExecutionCheckContext";
 import { getReadOnlyCheckResult } from "../agentReadOnlyCheckTasks";
-import { getForwardGroupModesByIds, getForwardRuleById, getLandingServiceById, listAgentExecutionEvents } from "../db";
+import { getForwardGroupModesByIds, getForwardRuleById, getLandingServiceById, getRuleDeployment, listAgentExecutionEvents } from "../db";
 import { isManagedForwardGroupChildRule } from "../forwardRuleVisibility";
 import { canUseForwardRuleResource, getLinkAccessScope } from "../linkAccessView";
 
@@ -46,6 +46,11 @@ export const agentExecutionEventsRouter = router({
     if (scope.kind === "landing") return listAgentExecutionEvents({ kind: scope.kind, id: scope.service.id, userId: Number(scope.service.userId), groupId: 0 });
     return listAgentExecutionEvents({ kind: scope.kind, id: scope.rule.id, groupId: scope.groupId, userId: scope.rule.userId,
       hostId: ctx.user.role !== "admin" && !scope.groupId ? scope.rule.hostId : undefined });
+  }),
+  deployment: protectedProcedure.input(z.object({ id: z.number().int().positive(), deploymentId: z.number().int().positive().optional() }).strict()).query(async ({ input, ctx }) => {
+    const scope = await resolveScope({ kind: "rule", id: input.id }, ctx.user);
+    if (scope.kind !== "rule") return null;
+    return getRuleDeployment(scope.rule.id, scope.rule.userId, input.deploymentId);
   }),
   overview: protectedProcedure.input(targetInput).query(async ({ input, ctx }) => {
     const scope = await resolveScope(input, ctx.user);

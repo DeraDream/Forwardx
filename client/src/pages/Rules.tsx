@@ -4978,7 +4978,8 @@ function RulesContent() {
     const update = async (port: number) => {
       const result = await batchUpdateMutation.mutateAsync(buildBatchEditRulePayload(rule, port) as any);
       const eventsTarget = "reset" in result && result.reset
-        ? forwardRuleEventsTarget(category, Number(rule.id), rule.name, rule.isEnabled !== false) : null;
+        ? forwardRuleEventsTarget(category, Number(rule.id), rule.name, rule.isEnabled !== false,
+          "deploymentId" in result ? result.deploymentId : undefined) : null;
       return { updated: true, skipped: false, eventsTarget };
     };
     try {
@@ -5469,7 +5470,6 @@ function RulesContent() {
     if (!isCurrent()) return;
     if (editingId) {
       const willDeploy = initialEditRuleEnabled.current || (form.routeMode !== "chain" && portStatus === "available");
-      const eventsTarget = forwardRuleEventsTarget(form.routeMode, editingId, ruleName, willDeploy);
       updateMutation.mutate({
         id: editingId,
         publication: publicationPayload,
@@ -5495,7 +5495,8 @@ function RulesContent() {
         ...failoverPayload,
       }, {
         onSuccess: result => {
-          if ("reset" in result && result.reset) showAgentExecution("rebuild", [eventsTarget]);
+          if ("reset" in result && result.reset) showAgentExecution("rebuild", [forwardRuleEventsTarget(form.routeMode, editingId, ruleName, willDeploy,
+            "deploymentId" in result ? result.deploymentId : undefined)]);
         },
       });
     } else {

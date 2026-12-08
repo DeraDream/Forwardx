@@ -17,7 +17,9 @@ test("Agent execution history records only accepted results and scopes rule, cha
       const { clearLinkAccessScopeCache } = await import('./server/linkAccessView.ts');
       const { agentExecutionEventsRouter } = await import('./server/routers/agentExecutionEvents.ts');
       const { registerAgentStatusRoutes } = await import('./server/agentStatusRoutes.ts');
-      const { cleanOldAgentExecutionEvents, recordAgentExecutionEvent } = await import('./server/repositories/agentExecutionEventRepository.ts');
+      const { cleanOldAgentExecutionEvents, recordAgentExecutionEvent, parseAgentExecutionResult } = await import('./server/repositories/agentExecutionEventRepository.ts');
+      assert.equal(parseAgentExecutionResult({actionOp:'apply',actionSucceeded:false,message:'shared runtime handoff port still busy; token=private-fixture'}).detail,'监听端口已被占用');
+      assert.equal(parseAgentExecutionResult({actionOp:'apply',actionSucceeded:false,message:'shared runtime handoff failed stopping; token=private-fixture'}).detail,'旧服务停止失败，无法切换监听');
       const { AGENT_EXECUTION_EVENT_LIMIT } = await import('./shared/agentExecutionEvents.ts');
       const config = { type:'sqlite', sqlite:{path:process.env.FORWARDX_TEST_DB} };
       await runtime.connectDatabase(config);
@@ -74,7 +76,7 @@ test("Agent execution history records only accepted results and scopes rule, cha
         await post(11,ruleResult(10,{actionOp:'remove',isRunning:false,issuedAt:now+1,message:'stale remove skipped: listener reassigned to a newer rule'}));
         const direct = await byRule(10);
         assert.deepEqual(direct.map(e=>[e.operation,e.outcome,e.detail]),[
-          ['apply','failed','监听端口已被占用'],['apply','succeeded',null],['remove','skipped','监听端口已由新规则接管，Agent 未执行旧规则清理'],
+          ['apply','failed','监听端口已被占用'],['apply','succeeded',null],['remove','skipped','监听端口已由其他监听或新配置接管，Agent 未执行旧规则清理'],
         ]);
         assert.match(direct[0].recordedAt,/T.*Z$/);
         assert.doesNotMatch(JSON.stringify(direct),/private-fixture/);

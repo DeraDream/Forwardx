@@ -158,6 +158,13 @@ const AGENT_DYNAMIC_CACHE_MAX = 20_000;
 const AGENT_CACHE_IDLE_TTL_MS = 24 * 60 * 60 * 1000;
 const AGENT_HEARTBEAT_SUMMARY_LOG_INTERVAL_MS = 5 * 60 * 1000;
 const agentHeartbeatSummaryLogCache = new Map<number, number>();
+let ruleDeploymentJournalWarningAt = 0;
+function warnRuleDeploymentJournal() {
+  const now = Date.now();
+  if (now - ruleDeploymentJournalWarningAt < 60_000) return;
+  ruleDeploymentJournalWarningAt = now;
+  appendPanelLog("warn", "[RuleDeployment] Failed to save task progress; Agent dispatch continues");
+}
 // 孤儿端口迟滞：hostId -> (ruleId:port:protocol -> 连续判定为孤儿的心跳次数)。
 // 一个上报端口若其 ruleId 属于面板已知的本机启用规则，则该端口极可能只是运行态推导
 // 的瞬时缺口（如隧道出口端口某轮未算出），必须连续多轮都判孤儿才真正下发拆除，
@@ -1016,20 +1023,24 @@ function logAgentHeartbeatSummary(input: {
   );
 }
 
-function resolveActionBatchIssuedAt(hostId: number, actions: any[], fallbackIssuedAt: number) {
+function resolveActionBatchIssuedAt(hostId: number, actions: any[], fallbackIssuedAt: number, generation = "", notBefore = 0) {
   if (actions.length === 0) {
     agentActionBatchCache.delete(hostId);
     return fallbackIssuedAt;
   }
   const now = Date.now();
-  const signature = stableActionSignature(actions);
+  const signature = `${generation}:${stableActionSignature(actions)}`;
   const cached = agentActionBatchCache.get(hostId);
-  if (cached && cached.signature === signature && now - cached.seenAt < AGENT_ACTION_BATCH_REUSE_MS) {
+  if (cached && cached.signature === signature && cached.issuedAt > notBefore && now - cached.seenAt < AGENT_ACTION_BATCH_REUSE_MS) {
     setBoundedMapValue(agentActionBatchCache, hostId, { ...cached, seenAt: now }, AGENT_HOST_CACHE_MAX);
     return cached.issuedAt;
   }
-  setBoundedMapValue(agentActionBatchCache, hostId, { signature, issuedAt: fallbackIssuedAt, seenAt: now }, AGENT_HOST_CACHE_MAX);
-  return fallbackIssuedAt;
+  // Two edits can be processed in the same millisecond. Never reuse the
+  // prior batch's identity for a different action/config revision: the Agent
+  // reports issuedAt, not the panel's deployment ID.
+  const issuedAt = Math.max(fallbackIssuedAt + (generation ? 1 : 0), notBefore + 1, (cached?.issuedAt || 0) + 1);
+  setBoundedMapValue(agentActionBatchCache, hostId, { signature, issuedAt, seenAt: now }, AGENT_HOST_CACHE_MAX);
+  return issuedAt;
 }
 
 function compactMimicFiltersForLog(filters: string[]) {
@@ -4710,6 +4721,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const reportedRuntimeState = localRuntimeState.state;
     const hasReportedRuntimeState = !!reportedRuntimeState;
     const reportedLocalRules = Array.isArray(reportedRuntimeState?.rules) ? reportedRuntimeState.rules : [];
+    const ruleByIdForDesired = new Map((rules as any[]).map((rule: any) => [Number(rule.id), rule]));
     const localRulesByPort = new Map<number, AgentLocalRuntimeRuleState>();
     const localTunnelsByPort = new Map<number, AgentLocalRuntimeTunnelState>();
     const protectedRuleRemoveActionKeys = new Set<string>();
@@ -4965,7 +4977,17 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const id = Number(rule?.id || 0);
       if (id <= 0) return;
       if (runtimeBool((rule as any).pendingDelete)) {
-        await db.finalizeForwardRuleDelete(id);
+        const released = await db.finalizeForwardRuleDelete(id);
+        if (released && Number(rule.forwardGroupRuleId || 0) > 0 && hasReportedRuntimeState && !localRuntimeState.requestLocalState) {
+          const protocol = normalizeForwardRuleProtocol(rule.protocol, "both");
+          const occupied = reportedLocalRules.some(local => {
+            const other = normalizeForwardRuleProtocol(local.protocol, "both");
+            return Number(local.port) === Number(rule.sourcePort) && (other === protocol || other === "both" || protocol === "both");
+          });
+          await db.recordRuleDeploymentSnapshotCleanup({ hostId: Number(host.id), rule, observedAt,
+            revision: configRevision, occupied,
+          }).catch(warnRuleDeploymentJournal);
+        }
       } else {
         await db.updateRuleRunningStatus(id, false);
         await applyFullChainRuleStatus(id, false, "Agent 已停止规则");
@@ -5185,13 +5207,35 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       }
     }
 
+    const completeRuntimeSnapshot = hasReportedRuntimeState && !localRuntimeState.requestLocalState;
+    const managedPortTakenOver = (rule: any) => {
+      const templateId = Number(rule.forwardGroupRuleId || 0);
+      if (!completeRuntimeSnapshot || !templateId || runtimeBool(rule.isEnabled) || rule.tunnelId) return false;
+      if (reportedLocalRules.some(local => Number(local.ruleId) === Number(rule.id))) return false;
+      // The old remove is suppressed for a reassigned port. Retire that row
+      // only after the Agent actually reports the replacement listener ready.
+      return reportedLocalRules.some(local => {
+        if (local.ready !== true || !local.protocol || Number(local.tunnelId || 0) > 0 || Number(local.port) !== Number(rule.sourcePort)) return false;
+        const replacement = ruleByIdForDesired.get(Number(local.ruleId));
+        return replacement && Number(replacement.hostId) === Number(host.id) && Number(replacement.forwardGroupRuleId) === templateId
+          && !runtimeBool(replacement.pendingDelete) && runtimeBool(replacement.isEnabled) && !replacement.tunnelId
+          && Number(replacement.sourcePort) === Number(local.port)
+          && local.protocol === normalizeForwardRuleProtocol(rule.protocol, "both")
+          && local.protocol === normalizeForwardRuleProtocol(replacement.protocol, "both")
+          && local.forwardType === replacement.forwardType && Number(local.targetPort) === Number(replacement.targetPort)
+          && !!local.targetIp && (local.targetIp === replacement.targetIp || local.targetIp === processTarget(replacement));
+      });
+    };
     const runtimeDriftedRuleIds: number[] = [];
     for (const rule of rules) {
+      if (runtimeBool(rule.pendingDelete) && managedPortTakenOver(rule)) {
+        await settleStoppedRule(rule);
+        continue;
+      }
       // Tunnel deletion can leave pendingDelete=true/isRunning=false records.
       // Those must retain their port reservation until this Agent confirms
       // that no local runtime still owns the rule or the source port.
       if (runtimeBool(rule.pendingDelete) && !runtimeBool(rule.isRunning)) {
-        const completeRuntimeSnapshot = hasReportedRuntimeState && !localRuntimeState.requestLocalState;
         if (canFinalizeSettledPendingRule({
           pendingDelete: true,
           isRunning: false,
@@ -6781,8 +6825,20 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       action.knownRunning = false;
     }
     const effectiveActions = dropStalePortRemoveActions(actions, protectedRuleRemoveActionKeys);
-    const actionBatchIssuedAt = resolveActionBatchIssuedAt(Number(host.id), effectiveActions, responseIssuedAt);
-    const ruleByIdForDesired = new Map((rules as any[]).map((rule: any) => [Number(rule.id), rule]));
+    const deploymentRules = new Map<number, any>();
+    for (const action of effectiveActions) {
+      if ((action.op !== "apply" && action.op !== "remove") || action.tunnelId) continue;
+      const rule = ruleByIdForDesired.get(Number(action.ruleId));
+      if (Number(rule?.forwardGroupRuleId || 0) > 0 && !rule.tunnelId && (runtimeBool(rule.pendingDelete)
+        || forwardGroupRuntimeConfigById.get(Number(rule.forwardGroupId || 0))?.groupMode === "chain")) deploymentRules.set(Number(rule.id), rule);
+    }
+    // Even if successive saves produce byte-identical actions (A→B→A),
+    // the old issuedAt must not be reused for the later edit's attempt.
+    const deploymentGeneration = deploymentRules.size
+      ? await db.getRuleDeploymentDispatchGeneration(Number(host.id), [...deploymentRules.keys()]).catch(() => { warnRuleDeploymentJournal(); return 0; }) : 0;
+    const retirementFence = [...deploymentRules.values()].reduce((latest, rule) => Math.max(latest, Number(rule.pendingDeleteSinceMs || 0)), 0);
+    const actionBatchIssuedAt = resolveActionBatchIssuedAt(Number(host.id), effectiveActions, responseIssuedAt,
+      deploymentRules.size ? `${configRevision}:${deploymentGeneration}` : "", retirementFence);
     const desiredKnownRunning = (action: any) => {
       if (action?.op === "remove") return true;
       if (action?.statusType === "runtime") return false;
@@ -6947,9 +7003,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     }, agentStateSignatures);
     const probeStateRefreshed = ["runningRules", "ruleLatencyProbes", "topologySegmentProbes", "tunnelProbes", "forwardGroupProbes", "hostProbeServices"]
       .some((name) => Object.prototype.hasOwnProperty.call(stateSections.payload, name));
-    // 有 SSE 长连接时立即将 desiredState + runningRules 推送给 Agent，
-    // 无需等待下一个心跳周期即可执行转发规则变更。
-    // heartbeat response 里仍携带 desiredState 作为兜底（SSE 断开时的最终一致保证）。
     if (desiredState) {
       const dispatchKey = `${configRevision}:${desiredState.configHash}`;
       if (agentDesiredDispatchAuditKey.get(Number(host.id)) !== dispatchKey) {
@@ -6963,19 +7016,6 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
           after: { configRevision, configHash: desiredState.configHash, actionCount: orderedActions.length },
         });
       }
-      pushAgentDesiredState(Number(host.id), {
-        desiredState,
-        runningRules,
-        ruleLatencyProbes,
-        topologySegmentProbes,
-        ...(!standaloneAgent ? { guardRules } : {}),
-        stateSignatures: {
-          ...(!standaloneAgent ? { guardRules: stateSections.signatures.guardRules } : {}),
-          runningRules: stateSections.signatures.runningRules,
-          ruleLatencyProbes: stateSections.signatures.ruleLatencyProbes,
-          topologySegmentProbes: stateSections.signatures.topologySegmentProbes,
-        },
-      });
     }
     const metricsWatching = isHostMetricsWatching(host.id) || topologyTrafficWatching;
     const stablePlanReady = supportsDesiredState
@@ -7048,7 +7088,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         + (hasPendingMultiHopRuntime && !hasTunnelApplyActions ? 1 : 0)
       ) : 0,
     });
-    res.json({
+    const response = {
       success: true,
       actions: supportsDesiredState ? [] : orderedActions,
       desiredState,
@@ -7075,7 +7115,34 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         && activeWorkActions.length === 0,
       hostNetworkIntervalMs: topologyTrafficWatching ? TOPOLOGY_HOST_NETWORK_INTERVAL_MS : undefined,
       ...(metricsWatching ? { trafficReportInterval: 1, trafficReportIntervalMs: topologyTrafficWatching ? 500 : 1_000 } : {}),
-    });
+    };
+    const send = () => {
+      // SSE and the heartbeat fallback carry the same action identities.
+      const pushed = !!desiredState && pushAgentDesiredState(Number(host.id), {
+        desiredState, runningRules, ruleLatencyProbes, topologySegmentProbes,
+        ...(!standaloneAgent ? { guardRules } : {}),
+        stateSignatures: {
+          ...(!standaloneAgent ? { guardRules: stateSections.signatures.guardRules } : {}),
+          runningRules: stateSections.signatures.runningRules,
+          ruleLatencyProbes: stateSections.signatures.ruleLatencyProbes,
+          topologySegmentProbes: stateSections.signatures.topologySegmentProbes,
+        },
+      });
+      if (res.destroyed || res.writableEnded) return pushed;
+      res.json(response);
+      return true;
+    };
+    if (deploymentRules.size && (desiredState || !supportsDesiredState)) {
+      const hostId = Number(host.id);
+      await db.withRuleDeploymentDelivery(hostId, async () => {
+        const sentAt = Date.now();
+        if (send()) {
+          await db.recordRuleDeploymentDispatch(hostId, orderedActions, deploymentRules, configRevision, sentAt).catch(warnRuleDeploymentJournal);
+        }
+      });
+    } else {
+      send();
+    }
   } catch (error) {
     console.error(`[Agent Heartbeat] Error host=${logHostId || "-"} name=${logHostName || "-"}:`, error);
     res.status(500).json({ error: "Internal server error" });

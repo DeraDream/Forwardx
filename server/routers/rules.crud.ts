@@ -1431,6 +1431,7 @@ export const crudRulesRouter = router({
       }
     })
     .mutation(async ({ input: publicationInput, ctx }) => withKeyedTaskLock(`rule:${publicationInput.id}`, async () => {
+      const deploymentStartedAt = Date.now();
       const { publication: _publication, ...input } = publicationInput;
       const heldReservations: HostPortReservation[] = [];
       // Keep the primary tunnel-exit reservation separate from source-port
@@ -1952,11 +1953,24 @@ export const crudRulesRouter = router({
           data.protocolBlockReason = null;
         }
         if (keyFieldChanged || groupChanged || data.isEnabled !== undefined) data.isRunning = false;
+        let deploymentId: number | undefined;
         if (isForwardChain) {
           await db.withForwardGroupSyncTransaction(activeGroupId, async () => {
+            // Traffic reports lock this same row before writing counters and
+            // billing usage. Keep listener-ID handoff in that order as well.
+            if (keyFieldChanged || groupChanged) await db.lockTrafficBillingUserRows(Number(rule.userId));
+            const before = keyFieldChanged || groupChanged ? await db.getForwardGroupChildRulesForTemplate(input.id) : null;
             if (groupChanged) await db.retireForwardGroupTemplateChildren(input.id);
             await db.updateForwardRule(input.id, data);
-          }, { templateRuleId: input.id, preserveRuntime: true, requireValidChainPath: true });
+            return before;
+          }, {
+            templateRuleId: input.id, preserveRuntime: true, requireValidChainPath: true,
+            keepReplacedListener: keyFieldChanged || groupChanged,
+            beforeCommit: async before => {
+              if (before) deploymentId = await db.createRuleDeployment(input.id, rule.userId, deploymentStartedAt, before,
+                await db.getForwardGroupChildRulesForTemplate(input.id));
+            },
+          });
           if (groupChanged) await db.runForwardGroupFailover(groupId, { skipRuleSync: true });
         } else {
           if (groupChanged) await markTemplateChildrenPendingDelete(input.id, "forward-group-rule-route-changed");
@@ -1968,7 +1982,7 @@ export const crudRulesRouter = router({
           await db.syncForwardGroupRules(activeGroupId);
         }
         if (!isForwardChain) await db.runForwardGroupFailover(activeGroupId);
-        return { success: true, reset: keyFieldChanged || groupChanged };
+        return { success: true, reset: keyFieldChanged || groupChanged, ...(deploymentId ? { deploymentId } : {}) };
       }
 
       if (input.forwardGroupId !== undefined && input.forwardGroupId !== null) {

@@ -26,6 +26,7 @@ import { TemplateVisualEditorDialog } from "@/components/subscriptions/TemplateV
 import { parseDocument as parseYamlDocument } from "yaml";
 import { cn } from "@/lib/utils";
 import { clashSubscriptionImportUrl, egernProfileImportUrl, loonSubscriptionImportUrl, shadowrocketSubscriptionImportUrl, stashSubscriptionImportUrl } from "@/lib/subscriptionAppImport";
+import { detectIniClient } from "@/components/subscriptions/iniTemplate";
 import { toast } from "sonner";
 import { Activity, Clock3, Copy, Database, Ellipsis, ExternalLink, FileCode2, FileText, FolderPlus, LayoutGrid, Link2, List, Loader2, MonitorSmartphone, Network, Pencil, Plus, Power, RefreshCw, Search, Server, Trash2, Upload, UsersRound } from "lucide-react";
 
@@ -123,11 +124,12 @@ function outputTypeOf(subscription: SubscriptionRecord) {
   }
 }
 
-/** 依据模板正文的格式特征识别客户端，不用文件扩展名猜测。 */
+/** 依据正文特征识别；共有 INI 分段使用客户端文件名消歧。 */
 function templateFormat(template: TemplateRecord) {
   const source = template.Text.replace(/\r/g, "");
   if (/^\s*policy_groups\s*:/m.test(source) || /^\s*policy_groups_order\s*:/m.test(source)) return "Egern YAML";
-  if (/^\s*#.*\bLoon\b/im.test(source) || /^\s*\[(?:Remote Proxy|Rewrite|Script|Plugin)\]\s*$/im.test(source)) return "Loon INI";
+  const ini = detectIniClient(source, template.File);
+  if (ini) return ini === "surge" ? "Surge INI" : "Loon INI";
   if (/^\s*(?:proxy-groups|proxies|proxy-providers|rule-providers|mixed-port|tun)\s*:/m.test(source)) return "Clash YAML";
   return "未识别格式";
 }
@@ -335,7 +337,7 @@ export default function SubscriptionCenterPage() {
   const [logsError, setLogsError] = useState<string | null>(null);
   const logsRequestId = useRef(0);
   const [searchQuery, setSearchQuery] = useState("");
-  const [subscriptionClientFilter, setSubscriptionClientFilter] = useState<"all" | "clash" | "egern" | "loon">("all");
+  const [subscriptionClientFilter, setSubscriptionClientFilter] = useState<"all" | "clash" | "egern" | "loon" | "surge">("all");
   const [nodeSearchQuery, setNodeSearchQuery] = useState("");
   const [nodeProtocolFilter, setNodeProtocolFilter] = useState<NodeProtocol | "all">("all");
   const [nodeGroupFilter, setNodeGroupFilter] = useState<string | "all">("all");
@@ -386,7 +388,7 @@ export default function SubscriptionCenterPage() {
   const loadError = sectionErrors[activeSection] || null;
   const handleSectionChange = (section: SubscriptionSection) => { setActiveSection(section); storeSection(section); };
   const selectedSubscriptionTemplateText = useMemo(() => {
-    const defaultFile = editorOutputType === "loon" ? "loon.conf" : editorOutputType === "egern" ? "egern.yaml" : "clash.yaml";
+    const defaultFile = editorOutputType === "surge" ? "surge.conf" : editorOutputType === "loon" ? "loon.conf" : editorOutputType === "egern" ? "egern.yaml" : "clash.yaml";
     const requested = (subscriptionTemplate || `./template/${defaultFile}`).replace(/^\.\/template\//, "");
     return templates.find((template) => template.File === requested)?.Text || "";
   }, [editorOutputType, subscriptionTemplate, templates]);
@@ -799,7 +801,7 @@ export default function SubscriptionCenterPage() {
       setSubscriptionDoh([true, 'true'].includes(config.doh_dns));
       setPolicyGroupName('');
     }
-    setEditorOutputType(typeof config.output_type === "string" ? config.output_type : "clash"); setSubscriptionTemplate(phone && typeof config[config.output_type] === 'string' ? config[config.output_type] : typeof config.clash === "string" ? config.clash : ""); setSubscriptionUdp(config.udp === true || config.udp === "true"); setSubscriptionCert(config.cert === true || config.cert === "true"); setPolicyGroups(Object.fromEntries(Object.entries(config.group_nodes || {}).map(([name, rule]: [string, any]) => [name, { mode: rule.mode || "all", nodes: (rule.nodes || []).map((nodeName: string) => nodesRef.current.find((node) => node.Name === nodeName)?.ID).filter(Boolean) }]))); setSubscriptionStep(0);
+    setEditorOutputType(typeof config.output_type === "string" ? config.output_type : "clash"); setSubscriptionTemplate(typeof config[config.output_type] === 'string' ? config[config.output_type] : typeof config.clash === "string" ? config.clash : ""); setSubscriptionUdp(config.udp === true || config.udp === "true"); setSubscriptionCert(config.cert === true || config.cert === "true"); setPolicyGroups(Object.fromEntries(Object.entries(config.group_nodes || {}).map(([name, rule]: [string, any]) => [name, { mode: rule.mode || "all", nodes: (rule.nodes || []).map((nodeName: string) => nodesRef.current.find((node) => node.Name === nodeName)?.ID).filter(Boolean) }]))); setSubscriptionStep(0);
   };
 
   const saveEditor = async () => {
@@ -1003,7 +1005,7 @@ export default function SubscriptionCenterPage() {
                 <div className="flex items-start gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-lg border border-primary/25 bg-primary/10 text-primary"><Link2 className="size-5" /></div><div><CardTitle className="text-lg">订阅链接</CardTitle><CardDescription className="mt-1">管理订阅地址、客户端入口、模板与访问统计</CardDescription><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs"><span>总计 <b className="font-mono text-primary">{subscriptions.length}</b> 条</span><span className="text-emerald-600 dark:text-emerald-400">● 有效 {subscriptions.filter((item) => !item.Revoked && !isExpired(item)).length}</span><span className="text-destructive">● 异常 {subscriptions.filter((item) => item.Revoked || isExpired(item)).length}</span><span className="text-muted-foreground">累计请求 {subscriptions.reduce((sum, item) => sum + Number(item.AccessCount || 0), 0).toLocaleString()} 次</span></div></div></div>
                 <Button className="shrink-0 gap-2" onClick={() => openEditor("subscription")}><Plus className="size-4" />添加订阅</Button>
               </div>
-              <div className="flex flex-col gap-3 rounded-xl border border-border/55 bg-card/55 p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between"><div className="flex flex-wrap items-center gap-1.5">{(["all", "clash", "egern", "loon"] as const).map((client) => <Button key={client} size="sm" variant={subscriptionClientFilter === client ? "default" : "ghost"} className="h-8 gap-1.5" onClick={() => setSubscriptionClientFilter(client)}>{client === "all" ? "全部" : client === "clash" ? "Clash" : client === "egern" ? "Egern" : "Loon"}<span className="rounded bg-foreground/10 px-1 font-mono text-[10px]">{client === "all" ? subscriptions.length : subscriptions.filter((item) => outputTypeOf(item) === client).length}</span></Button>)}</div><div className="relative w-full lg:w-72"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="搜索订阅名称、节点或 Token…" className="h-8 pl-8 text-xs" /></div></div>
+              <div className="flex flex-col gap-3 rounded-xl border border-border/55 bg-card/55 p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between"><div className="flex flex-wrap items-center gap-1.5">{(["all", "clash", "egern", "loon", "surge"] as const).map((client) => <Button key={client} size="sm" variant={subscriptionClientFilter === client ? "default" : "ghost"} className="h-8 gap-1.5" onClick={() => setSubscriptionClientFilter(client)}>{client === "all" ? "全部" : client === "clash" ? "Clash" : client === "egern" ? "Egern" : client === "surge" ? "Surge" : "Loon"}<span className="rounded bg-foreground/10 px-1 font-mono text-[10px]">{client === "all" ? subscriptions.length : subscriptions.filter((item) => outputTypeOf(item) === client).length}</span></Button>)}</div><div className="relative w-full lg:w-72"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="搜索订阅名称、节点或 Token…" className="h-8 pl-8 text-xs" /></div></div>
             </CardHeader>
             <CardContent className={cn("p-0", viewMode === "table" && "overflow-hidden rounded-lg border border-border/40 bg-card/60 backdrop-blur-md")}>
               {isLoading ? (

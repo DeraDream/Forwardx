@@ -24,7 +24,7 @@ type AgentExecutionScope =
   | { kind: "rule" | "landing"; id: number; userId: number; groupId: number; hostId?: number };
 
 const agentFailureDetails: Array<[RegExp, string]> = [
-  [/\bport\b[^\n]{0,120}\b(?:already in use|occupied)\b|address already in use/i, "监听端口已被占用"],
+  [/\bport\b[^\n]{0,120}\b(?:already in use|occupied|still busy)\b|address already in use/i, "监听端口已被占用"],
   [/kernel firewall state mismatch/i, "内核转发规则校验未通过"],
   [/内核转发规则执行失败或防火墙状态不一致/, "内核转发规则执行失败或防火墙状态不一致"],
   [/轻量 Agent 仅支持 iptables\/nftables 规则/, "轻量 Agent 仅支持 iptables / nftables 规则"],
@@ -33,6 +33,8 @@ const agentFailureDetails: Array<[RegExp, string]> = [
   [/checksum mismatch/i, "运行程序校验失败"],
   [/failed to generate TLS certificate|incomplete TLS files|unable to read TLS certificate/i, "TLS 证书生成或检查失败"],
   [/still active after cleanup|service still running|service still active/i, "清理后服务仍在运行"],
+  [/shared runtime handoff failed stopping/i, "旧服务停止失败，无法切换监听"],
+  [/mimic runtime \w+ failed/i, "mimic 运行时执行失败"],
   [/firewall cleanup incomplete|cannot verify firewall cleanup/i, "防火墙清理未通过校验"],
   [/managed config validation failed/i, "运行配置校验失败"],
   [/permission denied|operation not permitted/i, "Agent 执行权限不足"],
@@ -47,7 +49,7 @@ export function parseAgentExecutionResult(payload: Record<string, unknown>): Pic
   // Only publish known error summaries, never the raw message or full command.
   const message = typeof payload.message === "string" ? payload.message.trim().slice(0, 2048) : "";
   if (operation === "remove" && payload.actionSucceeded && /^stale remove skipped:/i.test(message)) {
-    return { operation, outcome: "skipped", detail: "监听端口已由新规则接管，Agent 未执行旧规则清理" };
+    return { operation, outcome: "skipped", detail: "监听端口已由其他监听或新配置接管，Agent 未执行旧规则清理" };
   }
   if (payload.actionSucceeded) return { operation, outcome: "succeeded", detail: null };
   return { operation, outcome: "failed", detail: agentFailureDetails.find(([pattern]) => pattern.test(message))?.[1] ?? null };

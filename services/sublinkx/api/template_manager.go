@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -91,7 +92,16 @@ func isVisualTemplateFilename(filename string) bool {
 // detectVisualTemplateType intentionally uses content before the filename:
 // both Clash/Mihomo and Egern use YAML, so an extension alone is ambiguous.
 func detectVisualTemplateType(filename, content string) string {
-	if strings.EqualFold(filepath.Ext(filename), ".conf") || strings.Contains(content, "[Proxy Group]") {
+	if regexp.MustCompile(`(?m)^\s*\[[^\]\r\n]+\]\s*$`).MatchString(content) {
+		if regexp.MustCompile(`(?im)^\s*[#;!].*\bSurge\b`).MatchString(content) {
+			return "surge"
+		}
+		if regexp.MustCompile(`(?im)^\s*[#;!].*\bLoon\b|^\s*\[(Remote Proxy|Remote Rule|Remote Rewrite|Remote Script|Plugin|Rewrite)\]\s*$`).MatchString(content) {
+			return "loon"
+		}
+		if regexp.MustCompile(`(?im)^\s*\[(URL Rewrite|Header Rewrite|Body Rewrite|Host|Panel|SSID Setting)\]\s*$|^\s*[^#;\n=]+\s*=\s*(smart|subnet)\s*,`).MatchString(content) || strings.Contains(strings.ToLower(filename), "surge") {
+			return "surge"
+		}
 		return "loon"
 	}
 	if strings.Contains(content, "policy_groups:") || strings.Contains(content, "modules:") {
@@ -105,7 +115,7 @@ func validateVisualTemplate(filename, content, requestedType string) (string, er
 	if requestedType != "" && requestedType != kind {
 		return "", fmt.Errorf("模板类型与内容不一致：当前内容识别为 %s", kind)
 	}
-	if kind == "loon" {
+	if kind == "loon" || kind == "surge" {
 		if !strings.Contains(content, "[") || !strings.Contains(content, "]") {
 			return "", errors.New("Loon 配置至少需要一个 INI 分段，例如 [Proxy Group]")
 		}

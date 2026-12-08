@@ -8,22 +8,24 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
 type Mode = "blank" | "paste" | "remote";
-type Core = "clash" | "egern" | "loon";
+type Core = "clash" | "egern" | "loon" | "surge";
 type Props = { open: boolean; saving: boolean; onClose: () => void; onSave: (filename: string, text: string) => Promise<void>; onFetch: (url: string) => Promise<{ text: string; status: number }> };
 
 const coreOptions: Array<{ value: Core; label: string; description: string }> = [
   { value: "clash", label: "Clash / Mihomo", description: "YAML 规范 / Meta 内核支持" },
   { value: "egern", label: "Egern", description: "iOS 体系专有语法架构" },
   { value: "loon", label: "Loon", description: "插件集成与轻量级代理" },
+  { value: "surge", label: "Surge", description: "iOS / macOS 原生 INI 配置" },
 ];
 
 function skeleton(core: Core) {
+  if (core === "surge") return "# Surge\n[General]\n\n[Proxy]\n\n[Proxy Group]\nProxy = select,DIRECT\n\n[Rule]\nFINAL,Proxy\n";
   if (core === "loon") return "[General]\n\n[Proxy]\n\n[Proxy Group]\n\n[Rule]\n";
   if (core === "egern") return "version: 1\nproxies: []\npolicy_groups: []\nrules: []\n";
   return "mixed-port: 7890\nmode: rule\nlog-level: info\ndns:\n  enable: true\nproxies: []\nproxy-groups: []\nrules: []\n";
 }
 
-function filenameFor(core: Core) { return core === "loon" ? "loon.conf" : core === "egern" ? "egern.yaml" : "clash.yaml"; }
+function filenameFor(core: Core) { return core === "surge" ? "surge.conf" : core === "loon" ? "loon.conf" : core === "egern" ? "egern.yaml" : "clash.yaml"; }
 
 export function TemplateImportDialog({ open, saving, onClose, onSave, onFetch }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
@@ -59,7 +61,7 @@ export function TemplateImportDialog({ open, saving, onClose, onSave, onFetch }:
   return <SubscriptionDialogFrame title="导入模板" onClose={onClose}>
     <section role="dialog" aria-modal="true" aria-label="导入模板" className="my-auto flex w-full max-w-[720px] flex-col overflow-hidden rounded-xl border border-border bg-card text-card-foreground shadow-2xl">
       <div className="h-1 w-full bg-gradient-to-r from-transparent via-primary to-chart-1" />
-      <header className="flex items-start justify-between px-6 pb-4 pt-6 sm:px-7"><div><div className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-chart-1 shadow-[0_0_8px_color-mix(in_oklch,var(--chart-1)_75%,transparent)]" /><h2 className="text-[22px] font-semibold tracking-tight">创建模板</h2><Badge variant="secondary" className="font-mono text-[11px] tracking-wider">WIZARD</Badge></div><p className="mt-1.5 text-xs text-muted-foreground">创建或导入 Clash/Mihomo、Egern、Loon 模板。</p></div><Button aria-label="关闭" variant="ghost" size="icon" className="h-8 w-8" onClick={onClose}><X className="size-[18px]" /></Button></header>
+      <header className="flex items-start justify-between px-6 pb-4 pt-6 sm:px-7"><div><div className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-chart-1 shadow-[0_0_8px_color-mix(in_oklch,var(--chart-1)_75%,transparent)]" /><h2 className="text-[22px] font-semibold tracking-tight">创建模板</h2><Badge variant="secondary" className="font-mono text-[11px] tracking-wider">WIZARD</Badge></div><p className="mt-1.5 text-xs text-muted-foreground">创建或导入 Clash/Mihomo、Egern、Loon、Surge 模板。</p></div><Button aria-label="关闭" variant="ghost" size="icon" className="h-8 w-8" onClick={onClose}><X className="size-[18px]" /></Button></header>
       <main className="max-h-[70vh] space-y-5 overflow-y-auto px-6 py-3 sm:px-7">
         <section className="space-y-1.5"><label className="flex items-center justify-between text-sm font-semibold">模板文件名 <span className="font-mono text-[11px] font-normal text-muted-foreground">支持 .yaml / .conf 扩展名</span></label><div className="relative"><FileCode2 className="pointer-events-none absolute left-3 top-1/2 size-[18px] -translate-y-1/2 text-muted-foreground" /><Input value={filename} onChange={(event) => setFilename(event.target.value)} className="h-11 pl-10 pr-20 font-mono text-sm" placeholder="输入配置文件名称..." /><Badge variant="secondary" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 font-mono text-[11px]">{extension}</Badge></div></section>
         <section className="space-y-1.5"><h3 className="text-sm font-semibold">创建方式</h3><div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">{modeOptions.map(({ value, label, icon: Icon }) => <button key={value} type="button" onClick={() => setMode(value)} className={cn("flex items-center justify-center gap-1.5 rounded-md px-2 py-2 text-xs transition-colors", mode === value ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-background hover:text-foreground")}><Icon className="size-4" /><span className="hidden sm:inline">{label}</span></button>)}</div></section>

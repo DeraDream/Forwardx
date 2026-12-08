@@ -941,6 +941,20 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
         .map((context) => context.rule)
         .filter((rule) => rulesWithBytes.has(Number(rule.id))))
       : new Map();
+    const replacementChildren = new Map<number, any[]>();
+    const findReplacementForRetiredListener = async (rule: any, group: any) => {
+      const parentId = Number(rule.forwardGroupRuleId || 0);
+      if (!rule.pendingDelete || !Number(rule.pendingDeleteSinceMs || 0) || !parentId
+        || String(group?.groupMode || "") !== "chain" || Number(rule.tunnelId || 0) > 0) return null;
+      const cached = replacementChildren.get(parentId);
+      const children: any[] = cached ?? await db.getForwardGroupChildRulesForTemplate(parentId);
+      if (!cached) replacementChildren.set(parentId, children);
+      return children.find(child => !child.pendingDelete && child.isEnabled && !child.tunnelId
+        && Number(child.id) !== Number(rule.id) && Number(child.userId) === Number(rule.userId)
+        && Number(child.forwardGroupId) === Number(rule.forwardGroupId)
+        && Number(child.forwardGroupMemberId) === Number(rule.forwardGroupMemberId)
+        && Number(child.hostId) === Number(rule.hostId)) || null;
+    };
     for (const stat of stats) {
       const bytesIn = Number(stat.bytesIn) || 0;
       const bytesOut = Number(stat.bytesOut) || 0;
@@ -949,15 +963,22 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
         ignoredStatCount += 1;
         continue;
       }
-      const { rule, tunnel, group } = context;
-      if ((rule as any).pendingDelete || !(rule as any).isEnabled) {
+      const { tunnel, group } = context;
+      const reportedRule = context.rule;
+      const redirectId = Number(reportedRule.trafficRedirectRuleId || 0);
+      const replacement = redirectId > 0 ? { ...reportedRule, id: redirectId }
+        : await findReplacementForRetiredListener(reportedRule, group);
+      if ((reportedRule.pendingDelete || !reportedRule.isEnabled) && !replacement) {
         ignoredStatCount += 1;
         continue;
       }
-      if (!shouldAccountForwardRuleTraffic(rule, group)) {
+      // Count only traffic from the entry as it existed for the reporting
+      // listener; a former middle hop must not become an extra accounting hop.
+      if (redirectId > 0 ? !reportedRule.trafficRedirectWasAccounting : !shouldAccountForwardRuleTraffic(reportedRule, group)) {
         ignoredStatCount += 1;
         continue;
       }
+      const rule = replacement || reportedRule;
       const tunnelId = Number((rule as any).tunnelId || 0);
       const accountingHostIds = trafficAccountingHostIds(
         rule,
@@ -981,7 +1002,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
       }
       trafficBatch.push({
         stat: {
-          ruleId: stat.ruleId,
+          ruleId: Number(rule.id),
           hostId: host.id,
           bytesIn,
           bytesOut,
@@ -994,7 +1015,9 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
       acceptedBytesOut += bytesOut;
       const ruleBytes = bytesIn + bytesOut;
       if (ruleBytes > 0) {
-        if (!(rule as any).isRunning) runningRuleIds.add(Number(rule.id));
+        // Traffic from the old port says nothing about the new listener's
+        // deployment status, even though both belong to one business rule.
+        if (!replacement && !(rule as any).isRunning) runningRuleIds.add(Number(rule.id));
         logTrafficReportSample(
           `rule:${host.id}:${rule.id}`,
           `[Traffic] host=${host.id} rule=${rule.id}`,
@@ -1002,7 +1025,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
           bytesOut,
           stat.connections || 0,
         );
-        const billingResource = billingResourcesByRuleId.get(Number(rule.id));
+        const billingResource = billingResourcesByRuleId.get(Number(reportedRule.id));
         if (billingResource?.config) {
           billingEntries.push({ rule, ruleBytes, billingResource });
         } else {

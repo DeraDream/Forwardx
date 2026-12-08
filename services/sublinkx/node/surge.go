@@ -202,7 +202,8 @@ func injectSurgePolicyGroupLine(line string, proxyNames []string, rules map[stri
 		return line, false
 	}
 
-	parts := strings.SplitN(line, "=", 2)
+	content, comment := splitSurgeInlineComment(line)
+	parts := strings.SplitN(content, "=", 2)
 	if len(parts) != 2 {
 		return line, false
 	}
@@ -212,7 +213,8 @@ func injectSurgePolicyGroupLine(line string, proxyNames []string, rules map[stri
 		return line, false
 	}
 	groupType := strings.TrimSpace(items[0])
-	if !isSurgeInjectableGroupType(groupType) {
+	// smart is Surge-specific; do not add it to the helper shared with Loon.
+	if !isSurgeInjectableGroupType(groupType) && groupType != "smart" {
 		return line, false
 	}
 
@@ -232,7 +234,11 @@ func injectSurgePolicyGroupLine(line string, proxyNames []string, rules map[stri
 		existingPolicies = append(existingPolicies, strings.TrimSpace(item))
 	}
 	mergedPolicies := appendUniqueStringNames(existingPolicies, selected)
-	return groupName + " = " + strings.Join(append(append(prefix, mergedPolicies...), parameters...), ", "), true
+	output := groupName + " = " + strings.Join(append(append(prefix, mergedPolicies...), parameters...), ", ")
+	if comment != "" {
+		output += " " + comment
+	}
+	return output, true
 }
 
 func isSurgeInjectableGroupType(groupType string) bool {
@@ -261,13 +267,5 @@ func isSurgePolicyGroupParameter(item string) bool {
 }
 
 func splitSurgeCSV(value string) []string {
-	rawItems := strings.Split(value, ",")
-	items := make([]string, 0, len(rawItems))
-	for _, item := range rawItems {
-		trimmed := strings.TrimSpace(item)
-		if trimmed != "" {
-			items = append(items, trimmed)
-		}
-	}
-	return items
+	return splitNativeSurgeCSV(value)
 }
