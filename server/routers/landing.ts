@@ -444,10 +444,10 @@ export const landingRouter = router({
     if (needsPortReservation && !reservation) throw new Error("端口已被转发、落地或待清理服务占用");
     try {
       if (moving) {
-        await db.createLandingService({ ...patch, hostId: targetHostId, userId: service.userId,
+        const serviceId = await db.createLandingService({ ...patch, hostId: targetHostId, userId: service.userId,
           migrationSourceId: id, isEnabled: true, status: "pending", statusMessage: "等待目标主机部署，旧服务仍保留" });
         pushAgentRefresh(targetHostId, "landing-service-migration", { urgent: true });
-        return { success: true, action: "migration" as const };
+        return { success: true, action: "migration" as const, serviceId };
       }
       const rebuild = !service.isExternal && coreChanged;
       const rules = await withDatabaseTransaction(async () => {

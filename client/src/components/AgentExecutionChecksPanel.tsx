@@ -36,17 +36,19 @@ function localTime(value: string) {
   return new Date(value).toLocaleString();
 }
 
-export function AgentDispatchProgressPanel({ hosts, targets, events, loading, readError, truncated }: {
+export function AgentDispatchProgressPanel({ hosts, targets, events, loading, readError, truncated, initiallyOpen = false }: {
   hosts: AgentDispatchProgress[];
   targets: AgentExecutionCheckTarget[];
   events: AgentExecutionEvent[];
   loading: boolean;
   readError: boolean;
   truncated: boolean;
+  initiallyOpen?: boolean;
 }) {
+  const [expanded, setExpanded] = useState(initiallyOpen);
   const applied = hosts.filter(host => host.phase === "applied").length;
   const lastPerSource = new Map(events.filter(event => event.sourceId !== null).map(event => [`${event.hostId}:${event.sourceId}`, event] as const));
-  return <details className="min-w-0 flex-1 rounded-md border bg-muted/20 text-xs">
+  return <details open={expanded} onToggle={event => setExpanded(event.currentTarget.open)} className="min-w-0 flex-1 rounded-md border bg-muted/20 text-xs">
     <summary className="cursor-pointer px-2.5 py-2 font-medium">
       下发进度 <span className="ml-1 font-normal text-muted-foreground">{loading ? "读取中…" : readError && !hosts.length ? "读取失败" : hosts.length ? `${applied}/${hosts.length} 台批次已确认${truncated ? "（部分规则）" : ""}` : "暂无执行节点"}</span>
     </summary>

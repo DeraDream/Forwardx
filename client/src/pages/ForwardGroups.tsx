@@ -1,7 +1,8 @@
 import DashboardLayout from "@/components/DashboardLayout";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import { LatencyRating } from "@/components/LatencyRating";
-import { AgentExecutionEventsButton, AgentExecutionEventsDialog, type AgentExecutionEventsTarget } from "@/components/AgentExecutionEventsDialog";
+import { AgentExecutionEventsButton, AgentExecutionEventsDialog } from "@/components/AgentExecutionEventsDialog";
+import { followAgentExecution, type AgentExecutionEventsView, type AgentExecutionFollow } from "@/lib/agentExecutionEventsView";
 import { LinkQualityDialog, type LinkQualityTarget } from "@/components/observability/LinkQualityDialog";
 import { LatencyPeakCutToggle } from "@/components/LatencyPeakCutToggle";
 import { LatencyStabilityStats } from "@/components/LatencyStabilityStats";
@@ -923,7 +924,7 @@ export function ForwardGroupsContent({
   const [dragMemberKey, setDragMemberKey] = useState<string | null>(null);
   const [internalViewMode, setInternalViewMode] = useState<ForwardGroupViewMode>(() => getStoredForwardGroupViewMode());
   const [latencyGroup, setLatencyGroup] = useState<{ id: number; name: string } | null>(null);
-  const [agentEventsTarget, setAgentEventsTarget] = useState<AgentExecutionEventsTarget | null>(null);
+  const [agentEventsView, setAgentEventsView] = useState<AgentExecutionEventsView | null>(null);
   const [testGroup, setTestGroup] = useState<{ id: number; name: string } | null>(null);
   const [qualityGroup, setQualityGroup] = useState<LinkQualityTarget | null>(null);
   const [deleteGroup, setDeleteGroup] = useState<any | null>(null);
@@ -1211,13 +1212,20 @@ export function ForwardGroupsContent({
     }
   }, [editRequest?.id, editRequest?.requestKey, groups, onEditRequestConsumed]);
 
+  const showGroupExecution = (follow: AgentExecutionFollow, group: { id: number; name: string; groupMode?: string }) => {
+    if (group.groupMode !== "port" && group.groupMode !== "chain") return;
+    const view = followAgentExecution(follow, [{ kind: "forward_group", id: group.id, name: group.name }]);
+    if (view) setAgentEventsView(view);
+  };
+
   const createMutation = trpc.forwardGroups.create.useMutation({
-    onSuccess: () => {
+    onSuccess: ({ id }, input) => {
       utils.forwardGroups.options.invalidate();
       utils.forwardGroups.listPage.invalidate();
       utils.rules.list.invalidate();
       closeDialog();
       toast.success(`${currentModeMeta.title}已创建`);
+      showGroupExecution("create", { id, name: input.name, groupMode: input.groupMode });
     },
     onError: (e) => toast.error(e.message || "创建失败"),
   });
@@ -1236,6 +1244,7 @@ export function ForwardGroupsContent({
       }
       closeDialog();
       toast.success(`${currentModeMeta.title}已更新`);
+      if (result.rebuildRequested && updatedGroup) showGroupExecution("rebuild", updatedGroup);
       await Promise.all([
         utils.forwardGroups.options.invalidate(),
         utils.forwardGroups.listPage.invalidate(),
@@ -1284,11 +1293,12 @@ export function ForwardGroupsContent({
   });
 
   const syncMutation = trpc.forwardGroups.sync.useMutation({
-    onSuccess: () => {
+    onSuccess: ({ group }) => {
       utils.forwardGroups.options.invalidate();
       utils.forwardGroups.listPage.invalidate();
       utils.rules.list.invalidate();
       toast.success("已同步链路成员规则");
+      if (group) showGroupExecution("sync", group);
     },
     onError: (e) => toast.error(e.message || "同步失败"),
   });
@@ -1629,7 +1639,7 @@ export function ForwardGroupsContent({
     );
     if (!groupId || (mode !== "port" && mode !== "chain")) return enabledSwitch;
     return <div className="flex shrink-0 items-center">
-      <AgentExecutionEventsButton className="-my-1" onClick={() => setAgentEventsTarget({ kind: "forward_group", id: groupId, name: group.name })} />
+      <AgentExecutionEventsButton className="-my-1" onClick={() => setAgentEventsView({ targets: [{ kind: "forward_group", id: groupId, name: group.name }] })} />
       {enabledSwitch}
     </div>;
   };
@@ -2823,7 +2833,7 @@ export function ForwardGroupsContent({
           onOpenChange={(open) => !open && setLatencyGroup(null)}
         />
       )}
-      {agentEventsTarget && <AgentExecutionEventsDialog target={agentEventsTarget} onClose={() => setAgentEventsTarget(null)} />}
+      {agentEventsView && <AgentExecutionEventsDialog view={agentEventsView} onClose={() => setAgentEventsView(null)} />}
       <LinkQualityDialog
         target={qualityGroup}
         open={!!qualityGroup}

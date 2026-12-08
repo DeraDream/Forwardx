@@ -1,6 +1,8 @@
 import DashboardLayout from "@/components/DashboardLayout";
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
+import { AgentExecutionEventsDialog } from "@/components/AgentExecutionEventsDialog";
+import { followAgentExecution, type AgentExecutionEventsView } from "@/lib/agentExecutionEventsView";
 import { LatencyRating } from "@/components/LatencyRating";
 import { LinkQualityDialog, type LinkQualityTarget } from "@/components/observability/LinkQualityDialog";
 import { LatencyPeakCutToggle } from "@/components/LatencyPeakCutToggle";
@@ -2282,6 +2284,7 @@ function TunnelsContent() {
   const [showLandingCreateDialog, setShowLandingCreateDialog] = useState(false);
   const [selectedCreateType, setSelectedCreateType] = useState<LinkCreateType>("chain");
   const [chainCreateForm, setChainCreateForm] = useState<ChainCreateForm>(defaultChainCreateForm);
+  const [agentEventsView, setAgentEventsView] = useState<AgentExecutionEventsView | null>(null);
   const [chainAdvancedOpen, setChainAdvancedOpen] = useState(false);
   const [chainEditRequest, setChainEditRequest] = useState<{ id: number; requestKey: number } | null>(null);
   const [groupCreateRequest, setGroupCreateRequest] = useState<{ mode: TunnelGroupMode; requestKey: number } | null>(null);
@@ -2886,13 +2889,15 @@ function TunnelsContent() {
   }, [availableChainForwardTypes, chainCreateForm.forwardType]);
 
   const createChainMutation = trpc.forwardGroups.create.useMutation({
-    onSuccess: () => {
+    onSuccess: ({ id }, input) => {
       utils.forwardGroups.options.invalidate();
+      utils.forwardGroups.listPage.invalidate();
       utils.rules.list.invalidate();
       setShowCreateTypeDialog(false);
       setActiveSection("chains");
       resetChainCreateForm();
       toast.success("转发链已创建");
+      setAgentEventsView(followAgentExecution("create", [{ kind: "forward_group", id, name: input.name }]));
     },
     onError: (e) => toast.error(e.message || "创建失败"),
   });
@@ -5126,6 +5131,7 @@ function TunnelsContent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {agentEventsView && <AgentExecutionEventsDialog view={agentEventsView} onClose={() => setAgentEventsView(null)} />}
     </div>
   );
 }

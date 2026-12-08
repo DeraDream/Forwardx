@@ -41,9 +41,11 @@ test("landing SS edits only rebuild core changes and migrate after the target re
         await db.updateLandingService(id, { status: "running", recreatePending: false, previousPort: null });
         const destination = { ...updated, hostId: 12, endpoint: "198.51.100.12" };
         await assert.rejects(() => owner.update({ ...destination, hostId: 14 }), /无权/);
-        assert.equal((await owner.update(destination)).action, "migration");
+        const migration = await owner.update(destination);
+        assert.equal(migration.action, "migration");
         const pending = await db.getLandingMigrationTarget(id);
         assert.ok(pending && pending.hostId === 12);
+        assert.equal(migration.serviceId, pending.id, "follow the new deployment, not the old service's log");
         assert.deepEqual((await owner.list()).map(service => service.id), [id]);
         await assert.rejects(() => owner.toggle({ id, isEnabled: false }), /正在迁移/);
         await applyLandingMigrationStatus(id, pending.id, 12, false, "test deploy failed");

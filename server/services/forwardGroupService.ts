@@ -260,6 +260,21 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
   const membersChanged = memberRuntimeSignature((existing?.members || []) as ForwardGroupMemberRequest[])
     !== memberRuntimeSignature(normalized.members as ForwardGroupMemberRequest[]);
   const rateLimitChanged = Number(existing?.rateLimitMbps || 0) !== Number(normalized.data.rateLimitMbps || 0);
+  const isForwardingResource = normalized.data.groupMode === "chain" || normalized.data.groupMode === "port";
+  const runtimeSettingsChanged = membersChanged || rateLimitChanged
+    || existing.groupMode !== normalized.data.groupMode
+    || Number(existing.entryGroupId || 0) !== Number(normalized.data.entryGroupId || 0)
+    || String(existing.forwardType || "iptables") !== normalized.data.forwardType
+    || !!existing.proxyProtocolReceive !== normalized.data.proxyProtocolReceive
+    || !!existing.proxyProtocolSend !== normalized.data.proxyProtocolSend
+    || Number(existing.proxyProtocolVersion || 1) !== normalized.data.proxyProtocolVersion;
+  const finish = async () => {
+    const group = await db.getForwardGroupById(id);
+    // Saving metadata or a resource without active rules is not a deployment.
+    const rebuildRequested = !!group && isForwardingResource && desiredEnabled && runtimeSettingsChanged
+      && (await db.getForwardGroupTemplateRules(id)).some((rule: { isEnabled: boolean }) => rule.isEnabled === true);
+    return { group, rebuildRequested };
+  };
   const previousHostIds = ((existing?.members || []) as ForwardGroupMemberRequest[])
     .filter((member) => member.memberType === "host")
     .map((member) => Number(member.hostId || 0))
@@ -290,7 +305,7 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
       () => persistConfiguration({ deferRefresh: true, skipMemberSync: true }),
       membersChanged ? {} : { preserveRuntime: true },
     );
-    return db.getForwardGroupById(id);
+    return finish();
   }
   await persistConfiguration();
   if (enabledChanged) {
@@ -303,9 +318,9 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
     } else if (exitStrategyChanged) {
       await db.refreshForwardGroupReferences(id, { reason: "exit-group-strategy-updated" });
     }
-    return db.getForwardGroupById(id);
+    return finish();
   }
-  if (normalized.data.groupMode === "chain" || normalized.data.groupMode === "port") {
+  if (isForwardingResource) {
     if (!membersChanged) await db.syncForwardGroupRules(id, { preserveRuntime: true });
   } else if (normalized.data.groupMode === "entry" || normalized.data.groupMode === "exit") {
     if (!membersChanged) await db.runForwardGroupFailover(id, { manual: true });
@@ -324,7 +339,7 @@ export async function updateForwardGroupFromInput(id: number, input: ForwardGrou
   if (rateLimitChanged && (normalized.data.groupMode === "port" || normalized.data.groupMode === "failover")) {
     await db.refreshForwardGroupRuntime(id, "forward-group-rate-limit-updated");
   }
-  return db.getForwardGroupById(id);
+  return finish();
 }
 
 export async function getForwardGroupDeleteImpact(groupId: number) {

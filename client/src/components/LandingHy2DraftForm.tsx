@@ -10,7 +10,7 @@ import { toast } from "sonner";
 type CertificateMode = "acme" | "existing" | "selfSigned";
 const validPort = (port: number) => Number.isInteger(port) && port >= 1 && port <= 65535;
 
-export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: () => void }) {
+export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (service: { id: number; name: string }) => void }) {
   const id = useId();
   const utils = trpc.useUtils();
   const hosts = trpc.landing.deployableHosts.useQuery();
@@ -84,10 +84,10 @@ export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => v
       if (!portCheckId) throw new Error("该 UDP 端口已经被占用");
       const fields = { hostId, name, port, password, obfsPassword: obfs ? obfsPassword : undefined };
       if (mode === "selfSigned") {
-        await create.mutateAsync({ portCheckId, service: fields });
+        const result = await create.mutateAsync({ portCheckId, service: fields });
         void utils.landing.list.invalidate();
         toast.success("已提交部署，等待 Agent 启动 Hysteria2");
-        onCreated();
+        onCreated({ id: result.id, name: fields.name.trim() });
         return;
       }
       const certificate = mode === "acme" ? { mode, domain, email } : { mode, domain, cert, key };

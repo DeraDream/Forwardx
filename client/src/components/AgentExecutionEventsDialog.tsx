@@ -3,12 +3,18 @@ import { ChevronDown, FileText, Pause, Play, Terminal } from "lucide-react";
 import { AgentDispatchProgressPanel, AgentExecutionChecksPanel } from "@/components/AgentExecutionChecksPanel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import type { AgentExecutionEventsTarget, AgentExecutionEventsView, AgentExecutionFollow } from "@/lib/agentExecutionEventsView";
 import { pollingInterval } from "@/lib/polling";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import { AGENT_EXECUTION_EVENT_LIMIT, AGENT_EXECUTION_EVENT_RETENTION_DAYS, type AgentExecutionEvent, type AgentExecutionTargetKind } from "@shared/agentExecutionEvents";
 
-export type AgentExecutionEventsTarget = { kind: AgentExecutionTargetKind; id: number; name: string };
+const followLabel: Record<AgentExecutionFollow, string> = {
+  create: "新建请求已提交",
+  rebuild: "重建请求已提交",
+  sync: "规则同步请求已提交",
+  migration: "迁移部署请求已提交",
+};
 
 export function AgentExecutionEventsButton({ onClick, className }: { onClick: () => void; className?: string }) {
   return <Button type="button" variant="ghost" size="icon" className={cn("size-8", className)} title="查看 Agent 事件" aria-label="查看 Agent 事件" onClick={onClick}><FileText className="size-3.5" /></Button>;
@@ -40,7 +46,31 @@ function AgentExecutionLine({ event, targetKind }: { event: AgentExecutionEvent;
   </li>;
 }
 
-export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentExecutionEventsTarget; onClose: () => void }) {
+export function AgentExecutionEventsDialog({ view, onClose }: { view: AgentExecutionEventsView; onClose: () => void }) {
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const target = view.targets[selectedIndex] ?? view.targets[0];
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+    <DialogContent className="flex max-h-[90svh] min-h-0 max-w-3xl flex-col gap-3">
+      <DialogHeader className="min-w-0 shrink-0 pr-9 text-left">
+        <DialogTitle className="flex min-w-0 items-center gap-2"><Terminal className="size-5 shrink-0 text-primary" /><span className="truncate" title={target.name}>Agent 事件 · {target.name}</span></DialogTitle>
+        <DialogDescription>事件仅记录 Agent 的执行回报。保留最近 {AGENT_EXECUTION_EVENT_RETENTION_DAYS} 天，此处最多显示 {AGENT_EXECUTION_EVENT_LIMIT} 条。</DialogDescription>
+      </DialogHeader>
+      {view.follow && <p className="shrink-0 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
+        <b>{followLabel[view.follow]}</b>。下方是该资源最近的批次和回报，历史记录不代表本次部署成功。
+      </p>}
+      {view.targets.length > 1 && <label className="flex min-w-0 shrink-0 items-center gap-2 text-xs text-muted-foreground">
+        <span className="shrink-0">查看资源（{view.targets.length}）</span>
+        <select aria-label="选择要查看事件的资源" value={selectedIndex} onChange={event => setSelectedIndex(Number(event.currentTarget.value))}
+          className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-foreground">
+          {view.targets.map((item, index) => <option key={`${item.kind}:${item.id}`} value={index}>{item.name} · #{item.id}</option>)}
+        </select>
+      </label>}
+      <AgentExecutionEventsContent key={`${target.kind}:${target.id}`} target={target} followingDeployment={!!view.follow} />
+    </DialogContent>
+  </Dialog>;
+}
+
+function AgentExecutionEventsContent({ target, followingDeployment }: { target: AgentExecutionEventsTarget; followingDeployment: boolean }) {
   const [paused, setPaused] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [hostId, setHostId] = useState("");
@@ -53,6 +83,8 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
     refetchIntervalInBackground: false,
     retry: false,
     gcTime: 0,
+    // A deployment can report between the response and opening the dialog.
+    refetchOnMount: followingDeployment ? "always" : true,
   });
   const accessDenied = denied(query.error?.data?.code);
   const overview = trpc.agentExecutionEvents.overview.useQuery({ kind: target.kind, id: target.id }, {
@@ -62,6 +94,7 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
     refetchIntervalInBackground: false,
     retry: false,
     gcTime: 0,
+    refetchOnMount: followingDeployment ? "always" : true,
   });
   const canRunChecks = !accessDenied && !denied(overview.error?.data?.code) && overview.data?.canRunChecks === true;
   const showingChecks = canRunChecks && checkOpen;
@@ -80,17 +113,15 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
     : accessDenied ? "此资源不存在或无权查看 Agent 事件。"
     : query.isError ? "读取 Agent 事件失败。"
     : hostId ? "所选主机暂无最近的执行回报。"
+    : followingDeployment && target.kind === "forward_group" && overview.isSuccess && !overview.data.targets.length
+      ? "此资源暂无需要下发的转发规则。仅保存链路资源，不会部署监听。"
+    : followingDeployment ? "正在等待 Agent 执行回报。收到实际结果后，这里才会出现记录。"
     : "暂无 Agent 执行回报。只有收到实际执行结果后，这里才会出现记录。";
 
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="flex max-h-[90svh] min-h-0 max-w-3xl flex-col gap-3">
-      <DialogHeader className="min-w-0 shrink-0 pr-9 text-left">
-        <DialogTitle className="flex min-w-0 items-center gap-2"><Terminal className="size-5 shrink-0 text-primary" /><span className="truncate" title={target.name}>Agent 事件 · {target.name}</span></DialogTitle>
-        <DialogDescription>事件仅记录 Agent 的执行回报。保留最近 {AGENT_EXECUTION_EVENT_RETENTION_DAYS} 天，此处最多显示 {AGENT_EXECUTION_EVENT_LIMIT} 条。</DialogDescription>
-      </DialogHeader>
+  return <>
       {!accessDenied && !denied(overview.error?.data?.code) && <div className="flex shrink-0 items-start gap-2">
         <AgentDispatchProgressPanel hosts={overview.data?.hosts ?? []} targets={overview.data?.targets ?? []} events={events ?? []}
-          loading={overview.isLoading} readError={overview.isError} truncated={overview.data?.truncated ?? false} />
+          loading={overview.isLoading} readError={overview.isError} truncated={overview.data?.truncated ?? false} initiallyOpen={followingDeployment} />
         {canRunChecks && <Button size="sm" variant="outline" className="h-8 shrink-0 gap-1.5" aria-expanded={showingChecks} onClick={() => setCheckOpen(value => !value)}>
           {showingChecks ? "返回历史事件" : <>预设检查<ChevronDown className="size-3.5" /></>}
         </Button>}
@@ -113,6 +144,5 @@ export function AgentExecutionEventsDialog({ target, onClose }: { target: AgentE
       }} className="h-[min(50svh,28rem)] min-h-0 overflow-y-auto overscroll-contain rounded-md border border-slate-800 bg-slate-950 font-mono text-xs leading-relaxed text-slate-100">
         {visible.length ? <ol>{visible.map(event => <AgentExecutionLine key={event.id} event={event} targetKind={target.kind} />)}</ol> : <p className="p-4 text-slate-400">{empty}</p>}
       </div></>}
-    </DialogContent>
-  </Dialog>;
+  </>;
 }

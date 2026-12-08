@@ -102,7 +102,8 @@ test("forward resource renames propagate without restarting unchanged runtimes",
         name: "failover-new",
       });
       const failoverChildren = await managedChildren(100);
-      assert.equal(updatedFailover.name, "failover-new");
+      assert.equal(updatedFailover.group.name, "failover-new");
+      assert.equal(updatedFailover.rebuildRequested, false);
       assert.equal(failoverChildren.length, 1);
       assert.equal(failoverChildren[0].name, "[Group:failover-new] failover-template");
       assert.equal(Number(failoverChildren[0].isRunning), 1);
@@ -118,11 +119,18 @@ test("forward resource renames propagate without restarting unchanged runtimes",
       });
       const chainId = await service.createForwardGroupFromInput(chainInput, 1);
       await insertTemplate(200, chainId, 1, "chain-template", 18000);
-      await service.updateForwardGroupFromInput(chainId, { ...chainInput, name: "chain-new" });
+      const renamedChain = await service.updateForwardGroupFromInput(chainId, { ...chainInput, name: "chain-new" });
+      assert.equal(renamedChain.rebuildRequested, false);
       const chainChildren = await managedChildren(200);
       assert.equal(chainChildren.length, 2);
       assert.ok(chainChildren.every((rule) => String(rule.name).startsWith("[Chain:chain-new]")));
       assert.ok(chainChildren.every((rule) => Number(rule.isRunning) === 1));
+      const rebuiltChain = await service.updateForwardGroupFromInput(chainId, { ...chainInput, name: "chain-new", forwardType: "nftables" });
+      assert.equal(rebuiltChain.rebuildRequested, true);
+      assert.ok((await managedChildren(200)).every(rule => Number(rule.isRunning) === 0));
+      const emptyPortInput = baseInput({ groupMode: "port", members: [{ memberType: "host", hostId: 3 }] });
+      const emptyPortId = await service.createForwardGroupFromInput(emptyPortInput, 1);
+      assert.equal((await service.updateForwardGroupFromInput(emptyPortId, { ...emptyPortInput, forwardType: "nftables" })).rebuildRequested, false);
 
       const exitInput = baseInput({
         name: "exit-old",
@@ -160,7 +168,8 @@ test("forward resource renames propagate without restarting unchanged runtimes",
       });
       let tunnelState = (await runtime.queryRaw('SELECT "isRunning" FROM "tunnels" WHERE "id" = 300'))[0];
       let tunnelRuleState = (await runtime.queryRaw('SELECT "isRunning" FROM "forward_rules" WHERE "id" = 310'))[0];
-      assert.equal(renamedExit.name, "exit-new");
+      assert.equal(renamedExit.group.name, "exit-new");
+      assert.equal(renamedExit.rebuildRequested, false);
       assert.equal(Number(tunnelState.isRunning), 1, "rename-only update must not restart the tunnel");
       assert.equal(Number(tunnelRuleState.isRunning), 1, "rename-only update must not reset referenced rules");
 

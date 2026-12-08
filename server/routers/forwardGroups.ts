@@ -263,8 +263,7 @@ export const forwardGroupsRouter = router({
   update: adminProcedure
     .input(baseSchema.extend({ id: z.number() }))
     .mutation(async ({ input }) => withKeyedTaskLock(`forward-group:${input.id}`, async () => {
-      const group = await updateForwardGroupFromInput(input.id, input);
-      return { success: true, group };
+      return { success: true, ...await updateForwardGroupFromInput(input.id, input) };
     })),
 
   toggle: adminProcedure
@@ -300,7 +299,8 @@ export const forwardGroupsRouter = router({
     .mutation(async ({ input }) => withKeyedTaskLock(`forward-group:${input.id}`, async () => {
       await db.syncForwardGroupRules(input.id);
       await db.runForwardGroupFailover(input.id, { forcePriority: true, forceSync: true });
-      return { success: true };
+      const group = await db.getForwardGroupById(input.id);
+      return { success: true, group: group ? { id: Number(group.id), name: group.name, groupMode: group.groupMode } : undefined };
     })),
 
   runFailover: adminProcedure.mutation(async () => {

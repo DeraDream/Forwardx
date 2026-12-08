@@ -3,7 +3,8 @@ import AnimatedStatValue from "@/components/AnimatedStatValue";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
 import DashboardLayout from "@/components/DashboardLayout";
 import { LatencyRating } from "@/components/LatencyRating";
-import { AgentExecutionEventsButton, AgentExecutionEventsDialog, type AgentExecutionEventsTarget } from "@/components/AgentExecutionEventsDialog";
+import { AgentExecutionEventsButton, AgentExecutionEventsDialog } from "@/components/AgentExecutionEventsDialog";
+import { followAgentExecution, forwardRuleEventsTarget, type AgentExecutionEventsTarget, type AgentExecutionEventsView, type AgentExecutionFollow } from "@/lib/agentExecutionEventsView";
 import { LinkQualityDialog, type LinkQualityTarget } from "@/components/observability/LinkQualityDialog";
 import { HostNetworkProfileDialog } from "@/components/HostNetworkProfileDialog";
 import {
@@ -197,6 +198,7 @@ import {
   LandingCreateForm,
   LandingManagement,
   type LandingEditService,
+  type LandingSaveResult,
 } from "@/components/LandingManagement";
 import {
   countryFeatureHasCode,
@@ -3039,6 +3041,7 @@ function RulesContent() {
 
   const [showDialog, setShowDialog] = useState(false);
   const [editingLanding, setEditingLanding] = useState<LandingEditService | null>(null);
+  const [agentEventsView, setAgentEventsView] = useState<AgentExecutionEventsView | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingOriginalProtocol, setEditingOriginalProtocol] =
     useState<RuleProtocol | null>(null);
@@ -3482,7 +3485,6 @@ function RulesContent() {
     },
   );
   const [qualityRule, setQualityRule] = useState<LinkQualityTarget | null>(null);
-  const [agentEventsTarget, setAgentEventsTarget] = useState<AgentExecutionEventsTarget | null>(null);
   const [networkProfileTarget, setNetworkProfileTarget] = useState<{ hostId: number; hostName: string } | null>(null);
 
   useEffect(() => {
@@ -4883,56 +4885,52 @@ function RulesContent() {
     return payload;
   };
 
+  const showAgentExecution = (follow: AgentExecutionFollow, targets: readonly (AgentExecutionEventsTarget | null)[]) => {
+    const view = followAgentExecution(follow, targets);
+    if (view) setAgentEventsView(view);
+  };
+
+  const finishLandingSave = ({ events, keepEditing }: LandingSaveResult = {}) => {
+    if (!keepEditing) {
+      setShowDialog(false);
+      setEditingLanding(null);
+    }
+    if (events) setAgentEventsView(events);
+  };
+
   const createBatchCopyRule = async (
     rule: any,
     targetType: RuleTransferScopeType,
     resource: any,
   ) => {
-    const sourcePort = Number(rule.sourcePort || 0);
+    const copy = async (port: number) => {
+      const payload = buildBatchCopyRulePayload(rule, targetType, resource, port);
+      const { id } = await batchCreateMutation.mutateAsync(payload);
+      return { copied: true, skipped: false, eventsTarget: forwardRuleEventsTarget(targetType, id, payload.name) };
+    };
     try {
-      await batchCreateMutation.mutateAsync(
-        buildBatchCopyRulePayload(
-          rule,
-          targetType,
-          resource,
-          sourcePort,
-        ) as any,
-      );
-      return { copied: true, skipped: false };
+      return await copy(Number(rule.sourcePort || 0));
     } catch (error: any) {
-      if (copyConflictStrategy === "error" || !isBatchPortConflictError(error))
-        throw error;
-      if (copyConflictStrategy === "auto") {
-        await batchCreateMutation.mutateAsync(
-          buildBatchCopyRulePayload(rule, targetType, resource, 0) as any,
-        );
-        return { copied: true, skipped: false };
-      }
-      return { copied: false, skipped: true };
+      if (copyConflictStrategy === "error" || !isBatchPortConflictError(error)) throw error;
+      if (copyConflictStrategy === "auto") return copy(0);
+      return { copied: false, skipped: true, eventsTarget: null };
     }
   };
 
   const updateBatchRuleTarget = async (rule: any) => {
-    const sourcePort = Number(rule.sourcePort || 0);
+    const category = hasBatchEditRouteSelection ? batchEditForm.routeMode : getRuleCategory(rule, forwardGroupById);
+    const update = async (port: number) => {
+      const result = await batchUpdateMutation.mutateAsync(buildBatchEditRulePayload(rule, port) as any);
+      const eventsTarget = "reset" in result && result.reset
+        ? forwardRuleEventsTarget(category, Number(rule.id), rule.name, rule.isEnabled !== false) : null;
+      return { updated: true, skipped: false, eventsTarget };
+    };
     try {
-      await batchUpdateMutation.mutateAsync(
-        buildBatchEditRulePayload(rule, sourcePort) as any,
-      );
-      return { updated: true, skipped: false };
+      return await update(Number(rule.sourcePort || 0));
     } catch (error: any) {
-      if (
-        !hasBatchEditRouteSelection ||
-        copyConflictStrategy === "error" ||
-        !isBatchPortConflictError(error)
-      )
-        throw error;
-      if (copyConflictStrategy === "auto") {
-        await batchUpdateMutation.mutateAsync(
-          buildBatchEditRulePayload(rule, 0) as any,
-        );
-        return { updated: true, skipped: false };
-      }
-      return { updated: false, skipped: true };
+      if (!hasBatchEditRouteSelection || copyConflictStrategy === "error" || !isBatchPortConflictError(error)) throw error;
+      if (copyConflictStrategy === "auto") return update(0);
+      return { updated: false, skipped: true, eventsTarget: null };
     }
   };
 
@@ -5001,6 +4999,7 @@ function RulesContent() {
         );
         if (copied > 0) setShowCopyDialog(false);
       }
+      showAgentExecution("create", results.map(result => result.status === "fulfilled" ? result.value.eventsTarget : null));
     } catch (error: any) {
       toast.error("批量复制处理失败：" + (error?.message || "请检查目标配置"));
     } finally {
@@ -5090,6 +5089,7 @@ function RulesContent() {
         );
         if (updated > 0) setShowCopyDialog(false);
       }
+      showAgentExecution("rebuild", results.map(result => result.status === "fulfilled" ? result.value.eventsTarget : null));
     } catch (error: any) {
       toast.error("批量编辑处理失败：" + (error?.message || "请检查目标配置"));
     } finally {
@@ -5410,6 +5410,7 @@ function RulesContent() {
     }
     if (!isCurrent()) return;
     if (editingId) {
+      const eventsTarget = forwardRuleEventsTarget(form.routeMode, editingId, ruleName, portStatus === "available" || initialEditRuleEnabled.current);
       updateMutation.mutate({
         id: editingId,
         publication: publicationPayload,
@@ -5431,6 +5432,10 @@ function RulesContent() {
         copySsHostMode: form.copySsHostMode,
         telegramErrorNotifyEnabled: form.telegramErrorNotifyEnabled,
         ...failoverPayload,
+      }, {
+        onSuccess: result => {
+          if ("reset" in result && result.reset) showAgentExecution("rebuild", [eventsTarget]);
+        },
       });
     } else {
       createMutation.mutate({
@@ -5453,6 +5458,8 @@ function RulesContent() {
         copySsHostMode: form.copySsHostMode,
         telegramErrorNotifyEnabled: form.telegramErrorNotifyEnabled,
         ...failoverPayload,
+      }, {
+        onSuccess: (result, input) => showAgentExecution("create", [forwardRuleEventsTarget(form.routeMode, result.id, input.name, input.isEnabled !== false)]),
       });
     }
     } catch(error) {if (isCurrent()) {setPublicationExpanded(true);toast.error(error instanceof Error?error.message:"保存前检查失败，请重试");}}
@@ -7970,6 +7977,9 @@ function RulesContent() {
         setShowCopyDialog(false);
         resetImportDialog();
       }
+      showAgentExecution("create", results.map(result => result.status === "fulfilled"
+        ? forwardRuleEventsTarget(importScopeType, result.value.id, result.item.name, result.item.isEnabled !== false)
+        : null));
     } catch (error: any) {
       toast.error(`批量导入处理失败：${error?.message || "请检查规则配置"}`);
     } finally {
@@ -9000,9 +9010,9 @@ function RulesContent() {
   };
 
   const renderAgentEventsButton = (rule: any, className?: string) => {
-    const category = getRuleCategory(rule, forwardGroupById);
-    if (rule.resourceAccessAllowed === false || (category !== "local" && category !== "chain")) return null;
-    return <AgentExecutionEventsButton className={className} onClick={() => setAgentEventsTarget({ kind: "rule", id: Number(rule.id), name: rule.name })} />;
+    const target = forwardRuleEventsTarget(getRuleCategory(rule, forwardGroupById), Number(rule.id), rule.name);
+    if (rule.resourceAccessAllowed === false || !target) return null;
+    return <AgentExecutionEventsButton className={className} onClick={() => setAgentEventsView({ targets: [target] })} />;
   };
 
   const renderRuleActions = (rule: any, includeEvents = false) => {
@@ -9624,6 +9634,8 @@ function RulesContent() {
     </Dialog>
   );
 
+  const agentEventsDialog = agentEventsView && <AgentExecutionEventsDialog view={agentEventsView} onClose={() => setAgentEventsView(null)} />;
+
   if (rulePageTab === "landing") {
     const landingViewMode =
       displayMode === "table"
@@ -9726,10 +9738,11 @@ function RulesContent() {
               key={editingLanding?.id ?? "create"}
               service={editingLanding ?? undefined}
               onCancel={() => { setShowDialog(false); setEditingLanding(null); }}
-              onCreated={() => { setShowDialog(false); setEditingLanding(null); }}
+              onCreated={finishLandingSave}
             />
           </DialogContent>
         </Dialog>
+        {agentEventsDialog}
       </div>
     );
   }
@@ -10480,7 +10493,6 @@ function RulesContent() {
         />
       )}
 
-      {agentEventsTarget && <AgentExecutionEventsDialog target={agentEventsTarget} onClose={() => setAgentEventsTarget(null)} />}
       <LinkQualityDialog
         target={qualityRule}
         open={!!qualityRule}
@@ -10553,7 +10565,7 @@ function RulesContent() {
               </Tabs>
               <LandingCreateForm
                 onCancel={() => setShowDialog(false)}
-                onCreated={() => setShowDialog(false)}
+                onCreated={finishLandingSave}
               />
             </>
           ) : (
@@ -12686,6 +12698,7 @@ function RulesContent() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {agentEventsDialog}
     </div>
   );
 }

@@ -12,7 +12,8 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useConfirmDialog } from "@/components/ui/confirm-dialog";
 import { LandingLatencyDialog } from "@/components/LandingLatencyDialog";
-import { AgentExecutionEventsButton, AgentExecutionEventsDialog, type AgentExecutionEventsTarget } from "@/components/AgentExecutionEventsDialog";
+import { AgentExecutionEventsButton, AgentExecutionEventsDialog } from "@/components/AgentExecutionEventsDialog";
+import { followAgentExecution, type AgentExecutionEventsTarget, type AgentExecutionEventsView } from "@/lib/agentExecutionEventsView";
 import { LandingHy2DraftForm } from "@/components/LandingHy2DraftForm";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HostNetworkProfileDialog } from "@/components/HostNetworkProfileDialog";
@@ -101,7 +102,7 @@ function LandingProbeDialog({ service, open, onOpenChange }: { service: any | nu
 
 /** Used inside the unified "add forwarding rule" dialog. `endpoint` is the SS entry IP. */
 export type LandingEditService = { id: number; hostId: number; userId: number; isExternal?: boolean; isEnabled?: boolean;
-  isFullChainManaged?: boolean; landingGroupId?: number | null; name: string; protocol: string; method: string;
+  isFullChainManaged?: boolean; hostPaused?: boolean; landingGroupId?: number | null; name: string; protocol: string; method: string;
   password: string; port: number; endpoint?: string; latencyTargetHost?: string; latencyTargetPort?: number;
   host?: { name?: string; ip?: string; exitIp?: string } };
 
@@ -222,7 +223,9 @@ export function LandingServiceCard({ service, link, compact = false, latencyMs, 
   </Card>;
 }
 
-type LandingCreateFormProps = { onCancel: () => void; onCreated: () => void; service?: LandingEditService };
+export type LandingSaveResult = { events?: AgentExecutionEventsView | null; keepEditing?: boolean };
+
+type LandingCreateFormProps = { onCancel: () => void; onCreated: (result?: LandingSaveResult) => void; service?: LandingEditService };
 
 export function LandingCreateForm(props: LandingCreateFormProps) {
   if (props.service) return <LandingSSForm {...props} />;
@@ -232,7 +235,8 @@ export function LandingCreateForm(props: LandingCreateFormProps) {
       <TabsTrigger value="hy2">Hysteria2</TabsTrigger>
     </TabsList>
     <TabsContent value="ss" forceMount className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"><LandingSSForm {...props} /></TabsContent>
-    <TabsContent value="hy2" forceMount className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"><LandingHy2DraftForm onCancel={props.onCancel} onCreated={props.onCreated} /></TabsContent>
+    <TabsContent value="hy2" forceMount className="mt-0 flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"><LandingHy2DraftForm onCancel={props.onCancel}
+      onCreated={service => props.onCreated({ events: followAgentExecution("create", [{ kind: "landing", ...service }]) })} /></TabsContent>
   </Tabs>;
 }
 
@@ -292,28 +296,37 @@ function LandingSSForm({ onCancel, onCreated, service }: LandingCreateFormProps)
     setPortCheck({ available: null, message: "检测中" });
   };
   const create = trpc.landing.create.useMutation({
-    onSuccess: async () => {
-      await utils.landing.list.invalidate();
-      toast.success(hostId > 0 ? "已下发给 Agent 部署" : "外部 SS 已保存");
-      onCreated();
+    onSuccess: (result, input) => {
+      void utils.landing.list.invalidate();
+      toast.success(result.external ? "外部 SS 已保存" : "已提交部署，等待 Agent 执行");
+      onCreated({ events: result.external ? null : followAgentExecution("create", [{ kind: "landing", id: result.id, name: input.name.trim() }]) });
     },
     onError: (error) => toast.error(error.message),
   });
   const deployGroup = trpc.landing.deployGroup.useMutation({
-    onSuccess: async ({ results }) => {
+    onSuccess: ({ results }, input) => {
       setGroupResults(results);
-      await utils.landing.list.invalidate();
+      void utils.landing.list.invalidate();
       const failed = results.filter(item => item.status === "failed").length;
       if (failed) toast.error(`${results.length - failed} 台已创建或已存在，${failed} 台失败；请查看各主机结果`);
-      else { toast.success(`${results.length} 台落地组 SS 已创建或已存在`); onCreated(); }
+      else toast.success(`${results.length} 台落地组 SS 已创建或已存在`);
+      onCreated({ keepEditing: failed > 0, events: followAgentExecution("create", results.map(item => item.status === "created" && item.serviceId ? {
+        kind: "landing", id: item.serviceId,
+        name: `${input.name.trim()} · ${eligible.find(host => host.hostId === item.hostId)?.host.name || `主机 #${item.hostId}`}`,
+      } : null)) });
     },
     onError: error => toast.error(error.message),
   });
   const update = trpc.landing.update.useMutation({
-    onSuccess: async ({ action }) => {
-      await utils.landing.list.invalidate();
+    onSuccess: (result, input) => {
+      void utils.landing.list.invalidate();
+      const { action } = result;
       toast.success(action === "migration" ? "已提交迁移，目标启动后才清理原服务" : action === "rebuild" ? "核心配置已变更，已保存" : "落地 SS 已保存，无需重建");
-      onCreated();
+      const events = action === "migration"
+        ? followAgentExecution("migration", [{ kind: "landing", id: result.serviceId, name: input.name.trim() }])
+        : action === "rebuild" && service && !service.isExternal && service.isEnabled !== false && !service.hostPaused
+          ? followAgentExecution("rebuild", [{ kind: "landing", id: input.id, name: input.name.trim() }]) : null;
+      onCreated({ events });
     },
     onError: error => toast.error(error.message),
   });
@@ -530,5 +543,5 @@ export function LandingManagement({ viewMode = "card", serviceId, serviceIds, sh
       togglePending={toggle.isPending} onToggle={isEnabled => toggle.mutate({ id: service.id, isEnabled })}
       onCopyAddress={copyAddress} onCopyLink={() => copyService(service, link)} eventAction={eventButton(service, "-my-1")} actions={actionButtons(service, link)} />;
   };
-  return <div className="space-y-5">{showTraffic && <div className="grid gap-3 md:grid-cols-3"><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">入向流量</div><div className="mt-1 flex items-baseline gap-2 text-emerald-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesInTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesIn24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">出向流量</div><div className="mt-1 flex items-baseline gap-2 text-amber-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesOutTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesOut24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">连接次数</div><div className="mt-1 flex items-baseline gap-2"><span className="font-semibold">累计 {trafficTotals.connectionsTotal.toLocaleString()}</span><span className="text-xs text-muted-foreground">24H {trafficTotals.connections24h.toLocaleString()} · TCP</span></div></CardContent></Card></div>}{showServices && (viewMode === "table" ? <Card className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>启用</TableHead><TableHead>状态</TableHead><TableHead>名称 / 用户</TableHead><TableHead>落地机</TableHead><TableHead>入口</TableHead><TableHead>出口</TableHead><TableHead>协议</TableHead><TableHead>24H / 速度 / 延迟</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{services.map((service: any) => <TableRow key={service.id}><TableCell><Switch checked={service.isEnabled !== false} disabled={toggle.isPending || service.status === "removing"} onCheckedChange={isEnabled => toggle.mutate({ id: service.id, isEnabled })} /></TableCell><TableCell>{landingStatusBadge(service)}</TableCell><TableCell><div className="font-medium">{service.name}</div><div className="text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</div></TableCell><TableCell>{service.host?.name || `主机 #${service.hostId}`}</TableCell><TableCell className="font-mono text-xs">{endpointOf(service)}:{service.port}</TableCell><TableCell className="font-mono text-xs">{service.host?.ip || "-"}:{service.port}</TableCell><TableCell>{service.protocol === "hy2" ? "Hysteria2 · UDP" : `${String(service.protocol).toUpperCase()} · TCP + UDP`}</TableCell><TableCell className="text-xs">{service.protocol === "hy2" ? <Hy2LandingTelemetry service={service} /> : <>↓ {formatBytes(service.traffic?.bytesIn24h)} / ↑ {formatBytes(service.traffic?.bytesOut24h)}<br />↓ {formatRate(service.traffic?.bytesInRate)} · ↑ {formatRate(service.traffic?.bytesOutRate)} · <span className={service.latestLatencyIsTimeout ? "text-destructive" : "text-emerald-600"}>{service.latestLatencyIsTimeout ? "超时" : service.latestLatencyMs != null ? `${service.latestLatencyMs}ms` : "未采样"}</span></>}</TableCell><TableCell><div className="flex items-center justify-end gap-1">{eventButton(service)}{actionButtons(service, landingServiceLink(service))}</div></TableCell></TableRow>)}</TableBody></Table></Card> : <div className={viewMode === "compact" ? "standard-card-grid-compact gap-3" : "standard-card-grid gap-4"}>{services.map(card)}</div>)}{agentEventsTarget && <AgentExecutionEventsDialog target={agentEventsTarget} onClose={() => setAgentEventsTarget(null)} />}<LandingLatencyDialog open={!!historyService} onOpenChange={value => { if (!value) setHistoryService(null); }} service={historyService} /><Dialog open={!!qrService} onOpenChange={value => { if (!value) setQrService(null); }}><DialogContent className="max-w-sm"><DialogTitle>{qrService?.name || "落地 SS"} 二维码</DialogTitle><DialogDescription>使用 Shadowsocks 客户端扫码添加。</DialogDescription><div className="flex justify-center py-3">{qrData ? <img className="h-60 w-60 rounded-md bg-white p-2" src={qrData} alt="SS 二维码" /> : <div className="grid h-60 w-60 place-items-center text-sm text-muted-foreground">二维码生成中…</div>}</div><DialogFooter><Button variant="outline" onClick={() => copyService(qrService)}>复制 SS 链接</Button><Button onClick={() => setQrService(null)}>关闭</Button></DialogFooter></DialogContent></Dialog>{networkProfileHost && <HostNetworkProfileDialog hostId={Number(networkProfileHost.id || networkProfileHost.hostId)} hostName={networkProfileHost.name} open onOpenChange={(value) => { if (!value) setNetworkProfileHost(null); }} />}</div>;
+  return <div className="space-y-5">{showTraffic && <div className="grid gap-3 md:grid-cols-3"><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">入向流量</div><div className="mt-1 flex items-baseline gap-2 text-emerald-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesInTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesIn24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">出向流量</div><div className="mt-1 flex items-baseline gap-2 text-amber-600"><span className="font-semibold">累计 {formatBytes(trafficTotals.bytesOutTotal)}</span><span className="text-xs">24H {formatBytes(trafficTotals.bytesOut24h)}</span></div></CardContent></Card><Card><CardContent className="p-4"><div className="text-xs text-muted-foreground">连接次数</div><div className="mt-1 flex items-baseline gap-2"><span className="font-semibold">累计 {trafficTotals.connectionsTotal.toLocaleString()}</span><span className="text-xs text-muted-foreground">24H {trafficTotals.connections24h.toLocaleString()} · TCP</span></div></CardContent></Card></div>}{showServices && (viewMode === "table" ? <Card className="overflow-x-auto"><Table><TableHeader><TableRow><TableHead>启用</TableHead><TableHead>状态</TableHead><TableHead>名称 / 用户</TableHead><TableHead>落地机</TableHead><TableHead>入口</TableHead><TableHead>出口</TableHead><TableHead>协议</TableHead><TableHead>24H / 速度 / 延迟</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader><TableBody>{services.map((service: any) => <TableRow key={service.id}><TableCell><Switch checked={service.isEnabled !== false} disabled={toggle.isPending || service.status === "removing"} onCheckedChange={isEnabled => toggle.mutate({ id: service.id, isEnabled })} /></TableCell><TableCell>{landingStatusBadge(service)}</TableCell><TableCell><div className="font-medium">{service.name}</div><div className="text-xs text-muted-foreground">所属机器：{service.host?.name || `主机 #${service.hostId}`}</div></TableCell><TableCell>{service.host?.name || `主机 #${service.hostId}`}</TableCell><TableCell className="font-mono text-xs">{endpointOf(service)}:{service.port}</TableCell><TableCell className="font-mono text-xs">{service.host?.ip || "-"}:{service.port}</TableCell><TableCell>{service.protocol === "hy2" ? "Hysteria2 · UDP" : `${String(service.protocol).toUpperCase()} · TCP + UDP`}</TableCell><TableCell className="text-xs">{service.protocol === "hy2" ? <Hy2LandingTelemetry service={service} /> : <>↓ {formatBytes(service.traffic?.bytesIn24h)} / ↑ {formatBytes(service.traffic?.bytesOut24h)}<br />↓ {formatRate(service.traffic?.bytesInRate)} · ↑ {formatRate(service.traffic?.bytesOutRate)} · <span className={service.latestLatencyIsTimeout ? "text-destructive" : "text-emerald-600"}>{service.latestLatencyIsTimeout ? "超时" : service.latestLatencyMs != null ? `${service.latestLatencyMs}ms` : "未采样"}</span></>}</TableCell><TableCell><div className="flex items-center justify-end gap-1">{eventButton(service)}{actionButtons(service, landingServiceLink(service))}</div></TableCell></TableRow>)}</TableBody></Table></Card> : <div className={viewMode === "compact" ? "standard-card-grid-compact gap-3" : "standard-card-grid gap-4"}>{services.map(card)}</div>)}{agentEventsTarget && <AgentExecutionEventsDialog view={{ targets: [agentEventsTarget] }} onClose={() => setAgentEventsTarget(null)} />}<LandingLatencyDialog open={!!historyService} onOpenChange={value => { if (!value) setHistoryService(null); }} service={historyService} /><Dialog open={!!qrService} onOpenChange={value => { if (!value) setQrService(null); }}><DialogContent className="max-w-sm"><DialogTitle>{qrService?.name || "落地 SS"} 二维码</DialogTitle><DialogDescription>使用 Shadowsocks 客户端扫码添加。</DialogDescription><div className="flex justify-center py-3">{qrData ? <img className="h-60 w-60 rounded-md bg-white p-2" src={qrData} alt="SS 二维码" /> : <div className="grid h-60 w-60 place-items-center text-sm text-muted-foreground">二维码生成中…</div>}</div><DialogFooter><Button variant="outline" onClick={() => copyService(qrService)}>复制 SS 链接</Button><Button onClick={() => setQrService(null)}>关闭</Button></DialogFooter></DialogContent></Dialog>{networkProfileHost && <HostNetworkProfileDialog hostId={Number(networkProfileHost.id || networkProfileHost.hostId)} hostName={networkProfileHost.name} open onOpenChange={(value) => { if (!value) setNetworkProfileHost(null); }} />}</div>;
 }
