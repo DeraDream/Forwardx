@@ -20,6 +20,7 @@ import { appendPanelLog } from "../_core/panelLogger";
 import { notifyTunnelLatencyRefresh } from "../tunnelLatencyRefresh";
 import { normalizeAgentProbeCounts } from "../../shared/agentDtos";
 import { chainRuleEntryChildren } from "../chainRuleLatency";
+import { resolveForwardChainRange, type ForwardChainRange } from "../../shared/forwardChainRange";
 import { RUNTIME_SELF_TEST_TIMEOUT_SECONDS } from "../selfTestTiming";
 
 const TRAFFIC_BUCKET_MINUTES = 30;
@@ -1569,30 +1570,45 @@ async function getForwardGroupModeMap(groupIds: number[]) {
 
 const CHAIN_RULE_COMPLETE_TEST = '%"kind":"forward-chain-hop-summary"%';
 
+type ChainProbeMember = { id: number; hostId: number; memberType: string; priority: number };
+type ChainProbeGroup = { entryGroupId: number; forwardType: string; members: ChainProbeMember[]; entryHostIds: Set<number> };
+
+function chainProbePolicy(group: ChainProbeGroup, range?: ForwardChainRange) {
+  // Historical rows without a range may still have valid entry samples even
+  // if the old template/member topology was incomplete when it was saved.
+  const route = range?.chainStartMemberId || range?.chainEndMemberId ? resolveForwardChainRange(group, range) : null;
+  const members = route?.members ?? group.members;
+  return {
+    forwardType: group.forwardType,
+    entryGroupId: route?.entryGroupId ?? group.entryGroupId,
+    entryHostIds: route?.error ? new Set<number>() : group.entryHostIds,
+    firstHostId: members[0]?.hostId || 0,
+    hasTunnelHop: members.some(member => member.memberType !== "host"),
+  };
+}
+
 async function getChainRulePolicyMap(groupIds: number[]) {
   const db = await getDb();
-  const policies = new Map<number, { entryGroupId: number; firstHostId: number; forwardType: string; hasTunnelHop: boolean; entryHostIds: Set<number> }>();
+  const policies = new Map<number, ChainProbeGroup>();
   if (!db || !groupIds.length) return policies;
   const groups = await db.select({ id: forwardGroups.id, entryGroupId: forwardGroups.entryGroupId, forwardType: forwardGroups.forwardType })
     .from(forwardGroups).where(sql`${forwardGroups.id} IN (${sql.join(groupIds.map(id => sql`${id}`), sql`, `)})`);
-  const membersByGroup = new Map<number, Array<{ hostId: number; memberType: string }>>();
+  const membersByGroup = new Map<number, ChainProbeMember[]>();
   const memberGroupIds = [...new Set([...groupIds, ...groups.map((group: any) => Number(group.entryGroupId || 0)).filter(Boolean)])];
-  const members = await db.select({ groupId: forwardGroupMembers.groupId, hostId: forwardGroupMembers.hostId, memberType: forwardGroupMembers.memberType })
+  const members = await db.select({ id: forwardGroupMembers.id, priority: forwardGroupMembers.priority, groupId: forwardGroupMembers.groupId, hostId: forwardGroupMembers.hostId, memberType: forwardGroupMembers.memberType })
     .from(forwardGroupMembers).where(sql`${forwardGroupMembers.groupId} IN (${sql.join(memberGroupIds.map(id => sql`${id}`), sql`, `)}) AND ${forwardGroupMembers.isEnabled} = ${sqlBool(true)}`)
     .orderBy(asc(forwardGroupMembers.priority), asc(forwardGroupMembers.id));
   for (const member of members as any[]) {
     const id = Number(member.groupId);
     const list = membersByGroup.get(id) ?? [];
-    list.push({ hostId: Number(member.hostId || 0), memberType: String(member.memberType || "host") });
+    list.push({ id: Number(member.id), priority: Number(member.priority), hostId: Number(member.hostId || 0), memberType: String(member.memberType || "host") });
     membersByGroup.set(id, list);
   }
   for (const group of groups as any[]) {
     const id = Number(group.id);
     const entryGroupId = Number(group.entryGroupId || 0);
-    const hops = membersByGroup.get(id) ?? [];
     policies.set(id, {
-      entryGroupId, firstHostId: hops[0]?.hostId ?? 0, forwardType: String(group.forwardType || ""),
-      hasTunnelHop: hops.some(hop => hop.memberType !== "host"),
+      entryGroupId, members: membersByGroup.get(id) ?? [], forwardType: String(group.forwardType || ""),
       entryHostIds: new Set((membersByGroup.get(entryGroupId) ?? []).filter(member => member.memberType === "host").map(member => member.hostId)),
     });
   }
@@ -1607,6 +1623,8 @@ async function getChainRuleInfo(ruleId: number) {
     .select({
       forwardGroupId: forwardRules.forwardGroupId,
       protocol: forwardRules.protocol,
+      chainStartMemberId: forwardRules.chainStartMemberId,
+      chainEndMemberId: forwardRules.chainEndMemberId,
     })
     .from(forwardRules)
     .innerJoin(forwardGroups, eq(forwardGroups.id, forwardRules.forwardGroupId))
@@ -1618,7 +1636,7 @@ async function getChainRuleInfo(ruleId: number) {
     ))
     .limit(1);
   const row = rows[0];
-  return row ? { groupId: Number(row.forwardGroupId), protocol: String(row.protocol || "") } : null;
+  return row ? { groupId: Number(row.forwardGroupId), protocol: String(row.protocol || ""), chainStartMemberId: row.chainStartMemberId, chainEndMemberId: row.chainEndMemberId } : null;
 }
 
 type ForwardGroupTrafficChildRow = {
@@ -1627,6 +1645,7 @@ type ForwardGroupTrafficChildRow = {
   groupId: number;
   memberId: number;
   hostId: number;
+  chainStartMemberId: number;
 };
 
 type ForwardGroupLatencyChildRow = {
@@ -1711,6 +1730,7 @@ async function getForwardGroupTrafficChildRows(parentRuleIds: number[]) {
       groupId: forwardRules.forwardGroupId,
       memberId: forwardRules.forwardGroupMemberId,
       hostId: forwardRules.hostId,
+      chainStartMemberId: forwardRules.chainStartMemberId,
     })
     .from(forwardRules)
     .where(sql`${forwardRules.forwardGroupRuleId} IN (${sql.join(parentIds.map((id) => sql`${id}`), sql`, `)}) AND ${forwardRules.pendingDelete} = ${sqlBool(false)}`);
@@ -1720,6 +1740,7 @@ async function getForwardGroupTrafficChildRows(parentRuleIds: number[]) {
     groupId: Number(row.groupId || 0),
     memberId: Number(row.memberId || 0),
     hostId: Number(row.hostId || 0),
+    chainStartMemberId: Number(row.chainStartMemberId || 0),
   })).filter((row) => row.id > 0 && row.parentId > 0);
   const groupModeById = await getForwardGroupModeMap(childRows.map((row) => row.groupId));
   const chainGroupIds = childRows
@@ -1728,6 +1749,7 @@ async function getForwardGroupTrafficChildRows(parentRuleIds: number[]) {
   const firstMemberByGroup = await getFirstEnabledMemberByGroup(chainGroupIds);
   return childRows.filter((row) => {
     if (groupModeById.get(row.groupId) !== "chain") return true;
+    if (row.chainStartMemberId > 0) return row.memberId === row.chainStartMemberId;
     const firstMember = firstMemberByGroup.get(row.groupId);
     return Number(firstMember?.id || 0) === row.memberId
       && (!Number(firstMember?.hostId || 0) || Number(firstMember?.hostId || 0) === row.hostId);
@@ -1804,6 +1826,7 @@ async function normalizeTrafficSummaryRowsForRules(
         groupId: forwardRules.forwardGroupId,
         memberId: forwardRules.forwardGroupMemberId,
         hostId: forwardRules.hostId,
+        chainStartMemberId: forwardRules.chainStartMemberId,
       })
       .from(forwardRules)
       .where(sql`${forwardRules.id} IN (${sql.join(groupChildIds.map(id => sql`${id}`), sql`, `)}) AND ${forwardRules.forwardGroupRuleId} IS NOT NULL`);
@@ -1847,8 +1870,11 @@ async function normalizeTrafficSummaryRowsForRules(
       const groupMode = groupModeById.get(Number(row.groupId || 0));
       if (groupMode === "chain") {
         const firstMember = firstChainMemberByGroup.get(Number(row.groupId || 0));
-        if (Number(firstMember?.id || 0) !== Number(row.memberId || 0)
-          || (Number(firstMember?.hostId || 0) > 0 && Number(firstMember?.hostId || 0) !== Number(row.hostId || 0))) {
+        const matchesEntry = row.chainStartMemberId != null
+          ? Number(row.chainStartMemberId) === Number(row.memberId)
+          : Number(firstMember?.id || 0) === Number(row.memberId || 0)
+            && (!firstMember?.hostId || firstMember.hostId === Number(row.hostId || 0));
+        if (!matchesEntry) {
           continue;
         }
       }
@@ -2133,11 +2159,13 @@ export async function getTrafficSummaryByRule(opts: {
         protocol: forwardRules.protocol,
         groupId: forwardRules.forwardGroupId,
         isTemplate: forwardRules.isForwardGroupTemplate,
+        chainStartMemberId: forwardRules.chainStartMemberId,
+        chainEndMemberId: forwardRules.chainEndMemberId,
       })
       .from(forwardRules)
       .where(sql`${forwardRules.id} IN (${sql.join(ruleIds.map(id => sql`${id}`), sql`, `)}) AND ${forwardRules.pendingDelete} = ${sqlBool(false)}`)
     : [];
-  const protocolByRule = new Map((ruleLatencyRows as any[]).map(row => [Number(row.id), String(row.protocol || "")] as const));
+  const latencySourceByRule = new Map<number, { protocol: string } & ForwardChainRange>((ruleLatencyRows as any[]).map(row => [Number(row.id), row]));
   const tunnelRuleIds = new Set((ruleLatencyRows as any[])
     .filter((row: any) => Number(row.tunnelId || 0) > 0)
     .map((row: any) => Number(row.id)));
@@ -2271,8 +2299,9 @@ export async function getTrafficSummaryByRule(opts: {
     }
   }
   for (const parentId of chainParentRuleIds) {
-    const policy = chainPolicies.get(chainGroupByParent.get(parentId) || 0);
-    const children = policy ? chainRuleEntryChildren({ ...policy, protocol: protocolByRule.get(parentId), children: parentChainChildRows.get(parentId) ?? [] }) : [];
+    const group = chainPolicies.get(chainGroupByParent.get(parentId) || 0);
+    const rule = latencySourceByRule.get(parentId);
+    const children = group ? chainRuleEntryChildren({ ...chainProbePolicy(group, rule), protocol: rule?.protocol, children: parentChainChildRows.get(parentId) ?? [] }) : [];
     const entryHostIds = new Set(children.map(child => child.hostId));
     chainLatencyByEntry.set(parentId, [...entryHostIds].flatMap(entryHostId => {
       const sample = lowestEntryChainLatency(new Set([entryHostId]), children, latestByRawRule);
@@ -3138,8 +3167,8 @@ export async function getTcpingSeriesByRule(
     .where(and(eq(forwardRules.forwardGroupRuleId, ruleId), eq(forwardRules.pendingDelete, false)))
     .orderBy(asc(forwardRules.id));
   if (chain) {
-    const policy = (await getChainRulePolicyMap([chain.groupId])).get(chain.groupId);
-    const children = policy ? chainRuleEntryChildren({ ...policy, protocol: chain.protocol, children: (childRows as any[]).filter(row => Number(row.groupId) === chain.groupId && rowBool(row.isEnabled)) }) : [];
+    const group = (await getChainRulePolicyMap([chain.groupId])).get(chain.groupId);
+    const children = group ? chainRuleEntryChildren({ ...chainProbePolicy(group, chain), protocol: chain.protocol, children: (childRows as any[]).filter(row => Number(row.groupId) === chain.groupId && rowBool(row.isEnabled)) }) : [];
     if (children.length > 0) {
       const childIds = children.map(row => Number(row.id));
       const page = limitOffset(limit * childIds.length);

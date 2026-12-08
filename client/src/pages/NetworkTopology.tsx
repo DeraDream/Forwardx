@@ -48,6 +48,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
 import { pollingInterval } from "@/lib/polling";
+import { forwardChainGroupForRule } from "@shared/forwardChainRange";
 import { resolveReportedRuleDeployment, ruleDeploymentLabel, type ForwardRuleVisualStatus } from "@/lib/forwardRuleStatus";
 import { cn } from "@/lib/utils";
 
@@ -260,7 +261,7 @@ function directRuleVariants(rule: any, groupById: Map<number, any>, tunnelById: 
   if (groupId > 0) {
     const group = groupById.get(groupId);
     if (!group) { state.incomplete = true; return []; }
-    return groupPhysicalVariants(group, groupById, tunnelById, state);
+    return groupPhysicalVariants(forwardChainGroupForRule(group, rule), groupById, tunnelById, state);
   }
 
   const tunnelId = Number(rule?.tunnelId || 0);

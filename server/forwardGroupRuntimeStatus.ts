@@ -1,3 +1,5 @@
+import { resolveForwardChainRange } from "../shared/forwardChainRange";
+
 export type ForwardGroupRuntimeStatus = "disabled" | "idle" | "pending" | "degraded" | "running";
 
 export type ForwardGroupRuleRuntimeStatus = {
@@ -7,6 +9,7 @@ export type ForwardGroupRuleRuntimeStatus = {
   configuredRuleCount: number;
   runningRuleCount: number;
   failedRuleCount: number;
+  rangeError?: string;
 };
 
 export type ForwardGroupRuntimeSummary = {
@@ -81,9 +84,16 @@ export function summarizeForwardGroupRuntime(input: {
   const templates = (input.templateRules || []).filter((rule) => !enabled(rule?.pendingDelete));
   const children = (input.childRules || []).filter((rule) => !enabled(rule?.pendingDelete));
   const groupDisabled = !enabled(group?.isEnabled);
-  const expectedIdentities = expectedChildIdentities(group, members, entryMembers);
+  const mode = normalizeGroupMode(group);
+  const defaultIdentities = mode === "chain" ? null : expectedChildIdentities(group, members, entryMembers);
 
   const ruleStatuses = templates.map((template): ForwardGroupRuleRuntimeStatus => {
+    const path = mode === "chain" ? resolveForwardChainRange({ members, entryGroupId: group.entryGroupId }, template) : null;
+    const missingEntry = !!path?.entryGroupId && !entryMembers.some(member => enabled(member.isEnabled) && positiveId(member.hostId));
+    const rangeError = path?.error ?? (missingEntry ? "关联入口组没有可用入口" : null);
+    const expectedIdentities = defaultIdentities ?? (rangeError ? new Set<string>() : expectedChildIdentities(
+      { ...group, entryGroupId: path?.entryGroupId }, path?.members ?? [], entryMembers,
+    ));
     const templateRuleId = positiveId(template?.id);
     const templateDisabled = groupDisabled || !enabled(template?.isEnabled);
     const expectedRuleCount = templateDisabled ? 0 : expectedIdentities.size;
@@ -103,6 +113,7 @@ export function summarizeForwardGroupRuntime(input: {
       configuredRuleCount: configuredIdentities.size,
       runningRuleCount,
       failedRuleCount: Math.max(0, expectedRuleCount - runningRuleCount),
+      ...(rangeError ? { rangeError } : {}),
     };
   });
 

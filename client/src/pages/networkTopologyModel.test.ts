@@ -51,6 +51,23 @@ test("multi-entry chain remains separate graph paths but one list row", () => {
   assert.deepEqual(rows[0].path.relays.map((node) => node.id), ["host:2", "host:3"]);
 });
 
+test("rule paths use their own selected hops even when another rule uses the same template", () => {
+  const chain = { id: 20, groupMode: "chain", entryGroupId: 10, members: [2, 3, 4, 5].map((hostId, priority) => ({ id: 200 + hostId, memberType: "host", hostId, priority, isEnabled: true })) };
+  const entry = { id: 10, groupMode: "entry", members: [{ id: 101, memberType: "host", hostId: 1, isEnabled: true }] };
+  const full = { id: 1, forwardGroupId: 20, targetIp: "198.51.100.10", targetPort: 443 };
+  const cropped = { ...full, id: 2, chainStartMemberId: 203, chainEndMemberId: 204 };
+  const outer = { id: 3, hostId: 6, targetRuleId: 2, targetIp: "192.0.2.3", targetPort: 31001 };
+  const { paths } = buildPhysicalPaths([full, cropped, outer], hosts, [], [chain, entry], [], [], "all", "");
+  assert.deepEqual(paths.map(pathIds), [
+    ["host:1", "host:2", "host:3", "host:4", "host:5", "target:198.51.100.10:443"],
+    ["host:3", "host:4", "target:198.51.100.10:443"],
+    ["host:6", "host:3", "host:4", "target:198.51.100.10:443"],
+  ]);
+  const broken = buildPhysicalPaths([{ ...cropped, chainEndMemberId: 999 }], hosts, [], [chain, entry], [], [], "all", "");
+  assert.equal(broken.incomplete, true);
+  assert.deepEqual(broken.paths, []);
+});
+
 test("node picker merges an entry group's branches and highlights both when selected", () => {
   const rules = [
     { id: 99, name: "Po0-SGS", hostId: 1, forwardGroupId: 20, targetIp: "192.0.2.5", targetPort: 443 },

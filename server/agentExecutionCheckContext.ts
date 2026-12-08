@@ -14,6 +14,7 @@ import { getDb } from "./dbRuntime";
 import { getForwardProtocolSettings, isRuleProtocolEnabled } from "./forwardProtocolSettings";
 import { gateForwardRulesForRuntime } from "./linkAccessView";
 import { getLandingHostByHostId } from "./repositories/landingRepository";
+import { createSavedForwardChainRuntimeGate } from "./repositories/forwardGroupRepository";
 
 export const CHECK_TARGET_LIMIT = 100;
 const SNAPSHOT_FRESHNESS_MS = 120_000;
@@ -222,7 +223,8 @@ export async function runExecutionPreset(scope: ExecutionCheckScope, sourceId: n
     return startStandardReadOnlyCheck(jobInput, { preset: presetId, service: { id: service.id, port: service.port, protocol: service.protocol === "hy2" ? "hy2" : "ss", enabled } });
   }
   if (source.type !== "rule" || (presetId !== "verify_rule" && presetId !== "port_conflict")) return null;
-  const [[gatedRule], settings] = await Promise.all([gateForwardRulesForRuntime([source.rule]), getForwardProtocolSettings()]);
+  const [[authorizedRule], settings] = await Promise.all([gateForwardRulesForRuntime([source.rule]), getForwardProtocolSettings()]);
+  const gatedRule = await createSavedForwardChainRuntimeGate()(authorizedRule);
   const rule = ruleCheckInput(gatedRule, isRuleProtocolEnabled(settings, gatedRule));
   if (!rule) return null;
   if (preset.source === "snapshot") return readSnapshotRule(source, rule);

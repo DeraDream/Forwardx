@@ -1,4 +1,5 @@
 import { protectedProcedure, router } from "../_core/trpc";
+import { forwardChainEntryGroupId } from "../../shared/forwardChainRange";
 import { z } from "zod";
 import * as db from "../db";
 import { appendPanelLog } from "../_core/panelLogger";
@@ -102,7 +103,7 @@ export const selfTestRulesRouter = router({
           const hopCount = probes.length + sourceHostIds.length;
           const baseLatencyMode = probes.some((probe) => probe.method === "tcp")
             && ["iptables", "nftables"].includes(String(savedChain.forwardType || "").trim().toLowerCase())
-            ? Number(savedChain.entryGroupId || 0) > 0
+            ? forwardChainEntryGroupId(savedChain, savedTargetRule) > 0
               ? "multi-source-remaining-path"
               : "remaining-path"
             : "sum";
@@ -154,11 +155,11 @@ export const selfTestRulesRouter = router({
       if ((rule as any).isForwardGroupTemplate && (rule as any).forwardGroupId) {
         const group = await db.getForwardGroupById(Number((rule as any).forwardGroupId)) as any;
         if (String(group?.groupMode || "failover") === "chain") {
-          await db.syncForwardGroupRules(Number(group.id));
+          await db.syncForwardGroupRules(Number(group.id), { templateRuleId: rule.id, preserveRuntime: true });
           const probes = await db.getForwardGroupChainProbes(Number(group.id), { includeFinalTarget: true, templateRule: rule });
           const chainLatencyMode = probes.some((probe) => probe.method === "tcp")
             && ["iptables", "nftables"].includes(String(group.forwardType || "").trim().toLowerCase())
-            ? Number(group.entryGroupId || 0) > 0
+            ? forwardChainEntryGroupId(group, rule) > 0
               ? "multi-source-remaining-path"
               : "remaining-path"
             : "sum";

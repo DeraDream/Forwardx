@@ -8,6 +8,7 @@ import { getAllSettings, getSetting, setSetting } from "./repositories/settingsR
 import { requestSublinkPublication, SublinkSSIdentityConflict, SublinkSSAdoptionRequired, SublinkSSAdoptionChanged } from "./sublinkService";
 import { withKeyedTaskLock } from "./keyedTaskLock";
 import { rulePublicationSchema, publicationAdoptionSchema, type PublicationAdoption, type RulePublicationInput, type PublicationTarget } from "../shared/rulePublication";
+import { resolveForwardChainRange } from "../shared/forwardChainRange";
 
 const PREFIX = "rulePublication:v1:";
 export type PublicationRecord = RulePublicationInput & { ruleId: number; bindingId: string; ruleCreatedAt: string; membershipsPending: boolean; status: "pending" | "synced" | "error"; nodeId?: number; error?: string; conflictNodeIds?: number[]; adoptionRequired?: PublicationAdoption; awaitingAdoption?: boolean };
@@ -72,8 +73,12 @@ export async function resolvePublicationMaterial(rule: any, nameOverride = "", p
     group = await db.getForwardGroupById(Number(rule.forwardGroupId)) as any;
     if (!group || !["port", "chain"].includes(String(group.groupMode))) throw new Error("当前转发类型不支持订阅发布");
     kind = group.groupMode;
-    entryGroup = group.entryGroupId ? await db.getForwardGroupById(Number(group.entryGroupId)) : null;
-    const entrance = (entryGroup || group).members?.find((m: any) => m.isEnabled !== false && m.isEnabled !== 0 && Number(m.hostId) > 0);
+    const path = kind === "chain" && (rule.chainStartMemberId || rule.chainEndMemberId) ? resolveForwardChainRange(group, rule) : null;
+    if (path?.error) throw new Error(path.error);
+    const entryGroupId = path?.entryGroupId ?? Number(group.entryGroupId || 0);
+    if (entryGroupId) entryGroup = await db.getForwardGroupById(entryGroupId);
+    const entrance = (entryGroup?.members || path?.members || group.members)?.find((m: any) => m.isEnabled !== false && m.isEnabled !== 0 && Number(m.hostId) > 0);
+    if (path && (!entrance || (entryGroupId && !entryGroup))) throw new Error("转发入口地址不可用");
     hostId = Number(entrance?.hostId || hostId);
   }
   const host = await db.getHostById(hostId);

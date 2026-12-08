@@ -9,11 +9,13 @@ import {
 } from "./helpers";
 import { combineHostPortPolicyWithRange, combinePortPolicies, isPortAllowedByPolicy, portPolicyErrorMessage, portPolicyFrom } from "../portPolicy";
 import { assertExternalForwardPortAvailable } from "../externalForwardPorts";
+import { chainRangeForEdit, chainRangeInput, requireChainRangeEntryAccess } from "./chainRuleRange";
 
 const randomPortInputSchema = z.object({
   hostId: z.number().optional(),
   tunnelId: z.number().nullable().optional(),
   forwardGroupId: z.number().optional(),
+  ...chainRangeInput,
   excludeRuleId: z.number().optional(),
   protocol: z.enum(["tcp", "udp", "both"]).optional().default("both"),
 });
@@ -35,6 +37,7 @@ export const portsRulesRouter = router({
     .input(z.object({
       hostId: z.number().int().positive().optional(),
       forwardGroupId: z.number().int().positive().optional(),
+      ...chainRangeInput,
       tunnelId: z.number().nullable().optional(),
       sourcePort: z.number().int().min(1).max(65535),
       excludeRuleId: z.number().optional(),
@@ -44,10 +47,9 @@ export const portsRulesRouter = router({
       { message: "请选择一个主机、隧道或转发组" },
     ))
     .query(async ({ input, ctx }) => {
-      if (input.excludeRuleId) {
-        await requireRuleAccess(ctx, input.excludeRuleId);
-      }
+      const original = input.excludeRuleId ? await requireRuleAccess(ctx, input.excludeRuleId) : null;
       if (input.forwardGroupId) {
+        const range = chainRangeForEdit(input, original ?? {}, input.forwardGroupId);
         if (ctx.user.role !== "admin") {
           await requireForwardGroupPortAccess(ctx, input.forwardGroupId);
           const planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, input.forwardGroupId);
@@ -57,22 +59,16 @@ export const portsRulesRouter = router({
           }
         }
         try {
-          await db.validateForwardGroupRuleConfig(input.forwardGroupId, {
-            sourcePort: input.sourcePort,
-            protocol: input.protocol,
-            excludeTemplateRuleId: input.excludeRuleId,
-          });
-          for (const hostId of await db.getForwardGroupRuleEntryHostIds(input.forwardGroupId)) {
+          await requireChainRangeEntryAccess(ctx, input.forwardGroupId, range);
+          await db.validateForwardGroupRuleConfig(input.forwardGroupId, { ...input, ...range, excludeTemplateRuleId: input.excludeRuleId });
+          for (const hostId of await db.getForwardGroupRuleEntryHostIds(input.forwardGroupId, range)) {
             await assertExternalForwardPortAvailable(hostId, input.sourcePort, input.protocol);
           }
           return { used: false };
         } catch (error) {
           const reason = error instanceof Error ? error.message : "";
-          const isRangeError = /必须在.*(?:范围|区间)|must be.*range/i.test(reason);
-          return {
-            used: true,
-            ...(isRangeError ? { reason } : {}),
-          };
+          const specificError = /必须在.*(?:范围|区间)|must be.*range|重新选择|不能在出站|关联入口组|没有使用该主机/i.test(reason);
+          return { used: true, ...(specificError ? { reason } : {}) };
         }
       }
 
@@ -123,16 +119,16 @@ export const portsRulesRouter = router({
   randomPort: protectedProcedure
     .input(randomPortInputSchema)
     .query(async ({ input, ctx }) => {
-      if (input.excludeRuleId) {
-        await requireRuleAccess(ctx, input.excludeRuleId);
-      }
+      const original = input.excludeRuleId ? await requireRuleAccess(ctx, input.excludeRuleId) : null;
       if (input.forwardGroupId) {
+        const range = chainRangeForEdit(input, original ?? {}, input.forwardGroupId);
         let planRange: Awaited<ReturnType<typeof db.getUserForwardGroupPlanPortRange>> = null;
         if (ctx.user.role !== "admin") {
           await requireForwardGroupPortAccess(ctx, input.forwardGroupId);
           planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, input.forwardGroupId);
         }
-        const port = await db.findAvailableForwardGroupPort(input.forwardGroupId, input.excludeRuleId, planRange, input.protocol);
+        await requireChainRangeEntryAccess(ctx, input.forwardGroupId, range);
+        const port = await db.findAvailableForwardGroupPort(input.forwardGroupId, input.excludeRuleId, planRange, input.protocol, [], range);
         if (!port) throw new Error("转发组入口端口区间内已无可用端口");
         return { port };
       }

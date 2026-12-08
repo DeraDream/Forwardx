@@ -1,4 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
+import { forwardChainEntryGroupId, type ForwardChainRange } from "../../shared/forwardChainRange";
 import { forwardGroupMembers, forwardGroups, forwardRules } from "../../drizzle/schema";
 import { pushAgentRefresh } from "../agentEvents";
 import { afterDatabaseCommit, getDb, nowDate } from "../dbRuntime";
@@ -60,11 +61,12 @@ async function groupAllowsRuntime(
   groupId: number,
   cache: Map<number, RuntimeGroupState | null>,
   expectedMode?: "entry" | "exit",
-) {
+  range?: ForwardChainRange,
+): Promise<boolean> {
   const group = await runtimeGroupState(groupId, cache);
   if (!group?.isEnabled || (expectedMode && group.groupMode !== expectedMode)) return false;
-  if (group.groupMode !== "chain" || !group.entryGroupId) return true;
-  return groupAllowsRuntime(group.entryGroupId, cache, "entry");
+  const entryGroupId = group.groupMode === "chain" ? forwardChainEntryGroupId(group, range) : 0;
+  return !entryGroupId || groupAllowsRuntime(entryGroupId, cache, "entry");
 }
 
 async function addEndpointGroupHostIds(
@@ -94,7 +96,7 @@ async function ruleRuntimeControlState(rule: any, groupCache: Map<number, Runtim
   let blockedByGroup = enabled(rule.disabledByGroup);
   let blockedByTunnel = enabled(rule.disabledByTunnel);
   const groupId = Number(rule.forwardGroupId || 0);
-  if (groupId > 0 && !(await groupAllowsRuntime(groupId, groupCache))) blockedByGroup = true;
+  if (groupId > 0 && !(await groupAllowsRuntime(groupId, groupCache, undefined, rule))) blockedByGroup = true;
 
   const tunnelId = Number(rule.tunnelId || 0);
   if (tunnelId > 0) {

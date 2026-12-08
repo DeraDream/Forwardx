@@ -4,10 +4,12 @@ import * as db from "../db";
 import { getRulePublication, resolvePublicationMaterial, retryRulePublication, checkRulePublicationAdoption, pendingRulePublicationAdoption, confirmRulePublicationAdoption, cancelRulePublicationAdoption, type PublicationNodeState } from "../rulePublication";
 import { requestSublinkPublication } from "../sublinkService";
 import { type PublicationTarget } from "../../shared/rulePublication";
+import { chainRangeForEdit, chainRangeInput } from "./chainRuleRange";
 
 const publicationSourceInput=z.object({
   ruleId:z.number().int().positive().optional(),hostId:z.number().nullable().optional(),
   forwardGroupId:z.number().nullable().optional(),tunnelId:z.number().nullable().optional(),
+  ...chainRangeInput,
   targetRuleId:z.number().nullable().optional(),targetLandingServiceId:z.number().nullable().optional(),
   sourcePort:z.number().int().min(0).max(65535),
 });
@@ -30,7 +32,8 @@ export const rulePublicationsRouter = router({
     subscriptionKeys:z.array(z.string().regex(/^(client|raw):[1-9]\d*$/)).max(100),
   })).query(async({input})=>{
     const original=input.ruleId?await db.getForwardRuleById(input.ruleId):null;
-    const decision=await checkRulePublicationAdoption({...original,...input},input);
+    const range = chainRangeForEdit(input, original ?? {}, Number((input.forwardGroupId === undefined ? original?.forwardGroupId : input.forwardGroupId) || 0));
+    const decision=await checkRulePublicationAdoption({...original,...input,...range},input);
     return decision.adoption;
   }),
   pendingAdoption:adminProcedure.input(z.object({ruleId:z.number().int().positive()})).query(({input})=>pendingRulePublicationAdoption(input.ruleId)),
@@ -38,7 +41,8 @@ export const rulePublicationsRouter = router({
   cancelAdoption:adminProcedure.input(z.object({ruleId:z.number().int().positive()})).mutation(({input})=>cancelRulePublicationAdoption(input.ruleId)),
   preview: adminProcedure.input(publicationSourceInput).query(async ({ input }) => {
     const original = input.ruleId ? await db.getForwardRuleById(input.ruleId) : null;
-    const material = await resolvePublicationMaterial({ ...original, ...input, name: "预览节点" }, "", true);
+    const range = chainRangeForEdit(input, original ?? {}, Number((input.forwardGroupId === undefined ? original?.forwardGroupId : input.forwardGroupId) || 0));
+    const material = await resolvePublicationMaterial({ ...original, ...input, ...range, name: "预览节点" }, "", true);
     // Do not expose a password/URI through the preview endpoint.
     return { entry: material.entry, port: material.port, method: material.method, serviceName: material.serviceName, ruleKind: material.ruleKind };
   }),

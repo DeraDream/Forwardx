@@ -30,6 +30,8 @@ import { reserveRuleCreateQuota, type RuleQuotaReservation } from "../ruleQuotaR
 import { assertPortNotSystemReserved } from "../systemReservedPorts";
 import { assertExternalForwardPortAvailable } from "../externalForwardPorts";
 import { resolveLandingGroupActiveService } from "../landingGroupTarget";
+import { chainRangeForEdit, chainRangeInput, requireChainRangeEntryAccess } from "./chainRuleRange";
+import { resolveForwardChainRange, type ForwardChainRange } from "../../shared/forwardChainRange";
 
 const targetHostSchema = z.string().min(1).max(253).refine(
   (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
@@ -57,20 +59,7 @@ async function resolveSavedForwardResult(actor: { id: number; role: string }, ta
   if (actor.role !== "admin" && Number(result.userId) !== Number(actor.id)) throw new Error("无权引用该已完成转发");
   const group = await db.getForwardGroupById(Number(result.forwardGroupId || 0)) as any;
   if (!group || String(group.groupMode) !== "chain" || !group.isEnabled) throw new Error("引用目标必须是已启用转发链上的规则");
-  const entryGroupId = Number(group.entryGroupId || 0);
-  const entries = entryGroupId > 0
-    ? ((await db.getForwardGroupById(entryGroupId)) as any)?.members || []
-    // An inline chain stores the entrance as its first member; the remaining
-    // members are downstream landing hosts and must not be counted as entries.
-    : (group.members || []).slice(0, 1);
-  // SQLite booleans may arrive as 0/1; checking only `!== false` incorrectly
-  // treats a disabled member (0) as enabled and rejects valid single-entry chains.
-  const enabled = entries.filter((member: any) => dbBool(member?.isEnabled, true) && Number(member?.hostId || 0) > 0);
-  if (enabled.length !== 1) throw new Error("引用的转发链必须有且仅有一个启用入口");
-  const host = await db.getHostById(Number(enabled[0].hostId));
-  const targetIp = String((host as any)?.entryIp || (host as any)?.ipv4 || (host as any)?.ip || "").trim();
-  const targetPort = Number(result.sourcePort || 0);
-  if (!targetIp || targetPort < 1 || targetPort > 65535) throw new Error("引用的已完成转发入口不可用");
+  const { targetIp, targetPort } = await db.getSavedForwardChainEndpoint(group, result);
   return { id, targetIp, targetPort };
 }
 
@@ -396,6 +385,11 @@ function assertNoDirectSelfForwardLoop(options: {
   if (isLoopbackAddress(target) || hostAddressTokens(options.host).has(target)) {
     throw new Error(`禁止将本机 ${sourcePort} 端口转发回自身同端口，这会造成转发死循环`);
   }
+}
+
+function isInlineSingleHop(group: any, range: ForwardChainRange) {
+  const path = resolveForwardChainRange(group, range);
+  return !path.error && !path.entryGroupId && path.members.length === 1;
 }
 
 function normalizeLockedForwardType(value: unknown) {
@@ -832,14 +826,11 @@ export async function toggleForwardRuleForActor(
             });
           }
         }
+        const groupId = Number(rule.forwardGroupId || 0);
+        const isForwardChain = await isChainBackedForwardGroup(groupId);
         if (isEnabled) {
-          const groupId = Number((rule as any).forwardGroupId || 0);
-          const group = await db.validateForwardGroupRuleConfig(groupId, {
-            sourcePort: rule.sourcePort,
-            protocol: (rule as any).protocol,
-            excludeTemplateRuleId: rule.id,
-          });
-          const isForwardChain = (group as any).groupMode === "chain";
+          await requireChainRangeEntryAccess({ user: actor }, groupId, rule);
+          const group = await db.validateForwardGroupRuleConfig(groupId, { ...rule, excludeTemplateRuleId: rule.id });
           const isPortGroup = (group as any).groupMode === "port";
           const groupIsTunnel = !isForwardChain && (group as any).groupType === "tunnel";
           const groupTunnelSupportsFailover = groupIsTunnel ? await forwardGroupTunnelMembersSupportMainBackup(group) : true;
@@ -851,12 +842,17 @@ export async function toggleForwardRuleForActor(
             isPortForwardGroup: isPortGroup,
             isAdmin: actor.role === "admin",
           });
-          await db.updateForwardRule(ruleId, { isEnabled: true, isRunning: false, disabledByUser: false, disabledByTunnel: false, disabledByGroup: false, protocolBlockReason: null } as any);
-        } else {
-          await db.toggleForwardRule(ruleId, false);
         }
-        await db.syncForwardGroupRules(Number((rule as any).forwardGroupId));
-        await db.runForwardGroupFailover(Number((rule as any).forwardGroupId));
+        const persistToggle = () => isEnabled
+          ? db.updateForwardRule(ruleId, { isEnabled: true, isRunning: false, disabledByUser: false, disabledByTunnel: false, disabledByGroup: false, protocolBlockReason: null })
+          : db.toggleForwardRule(ruleId, false);
+        if (isForwardChain) {
+          await db.withForwardGroupSyncTransaction(groupId, persistToggle, { templateRuleId: ruleId, requireValidChainPath: isEnabled });
+        } else {
+          await persistToggle();
+          await db.syncForwardGroupRules(groupId);
+          await db.runForwardGroupFailover(groupId);
+        }
         return { success: true, rule };
       }
 
@@ -1133,6 +1129,7 @@ export const crudRulesRouter = router({
       gostRelayPort: z.number().int().min(1).max(65535).nullable().optional(),
       tunnelId: z.number().nullable().optional(),
       forwardGroupId: z.number().nullable().optional(),
+      ...chainRangeInput,
       sourcePort: z.number().int().min(0).max(65535), // 0 = 随机分配
       targetIp: z.string().min(1).max(253).refine(
         (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
@@ -1206,7 +1203,8 @@ export const crudRulesRouter = router({
             throw new Error(`套餐端口必须在 ${ranges} 内`);
           }
         }
-        const entryHostIds = await db.getForwardGroupRuleEntryHostIds(forwardGroupId);
+        await requireChainRangeEntryAccess(ctx, forwardGroupId, input);
+        const entryHostIds = await db.getForwardGroupRuleEntryHostIds(forwardGroupId, input);
         const reserveEntryPort = async (port: number) => {
           const reservations: HostPortReservation[] = [];
           try {
@@ -1239,6 +1237,7 @@ export const crudRulesRouter = router({
               planRange,
               input.protocol,
               unavailablePorts,
+              input,
             );
             if (!availablePort) break;
             unavailablePorts.add(availablePort);
@@ -1254,7 +1253,7 @@ export const crudRulesRouter = router({
           if (!reservations) throw new Error(`入口 Agent 端口 ${sourcePort} 已被占用或正在分配`);
           groupReservations.push(...reservations);
         }
-        const group = await db.validateForwardGroupRuleConfig(forwardGroupId, { sourcePort, protocol: input.protocol });
+        const group = await db.validateForwardGroupRuleConfig(forwardGroupId, { ...input, sourcePort });
         const isForwardChain = (group as any).groupMode === "chain";
         const isPortGroup = (group as any).groupMode === "port";
         if (input.targetRuleId && !isPortGroup) {
@@ -1273,11 +1272,11 @@ export const crudRulesRouter = router({
         if (ctx.user.role !== "admin") {
           await requireTrafficBillingBalanceForRule(ctx.user.id, groupAccess.isTrafficBillingResource);
         }
-        const hostId = await db.getForwardGroupDefaultHostId(forwardGroupId);
+        const hostId = await db.getForwardGroupDefaultHostId(forwardGroupId, input);
         const forwardType = lockedForwardTypeForGroup(group, input.forwardType);
         requireForwardTypeAllowedForActor(ctx.user, forwardType);
         const groupIsTunnel = !isForwardChain && (group as any).groupType === "tunnel";
-        if (!isForwardChain && !groupIsTunnel) {
+        if (!groupIsTunnel && (!isForwardChain || isInlineSingleHop(group, input))) {
           const host = await db.getHostById(hostId);
           assertNoDirectSelfForwardLoop({
             host,
@@ -1321,6 +1320,8 @@ export const crudRulesRouter = router({
           forwardGroupId,
           forwardGroupRuleId: null,
           forwardGroupMemberId: null,
+          chainStartMemberId: input.chainStartMemberId ?? null,
+          chainEndMemberId: input.chainEndMemberId ?? null,
           isForwardGroupTemplate: true,
           sourcePort,
           targetIp: normalizeRuleTargetIp(input.targetIp, { tunnelId: forwardType === "gost" && !isForwardChain && (group as any).groupType === "tunnel" ? 1 : null }),
@@ -1357,14 +1358,16 @@ export const crudRulesRouter = router({
         } as any);
         let id = 0;
         if (isForwardChain) {
-          id = await db.withForwardGroupSyncTransaction(forwardGroupId, createTemplateRule);
+          id = await db.withForwardGroupSyncTransaction(forwardGroupId, createTemplateRule, {
+            templateIdFromResult: id => id, requireValidChainPath: true,
+          });
         } else {
           id = await createTemplateRule();
           await db.syncForwardGroupRules(forwardGroupId);
         }
         await quotaReservation?.release();
         quotaReservation = null;
-        await db.runForwardGroupFailover(forwardGroupId);
+        if (!isForwardChain) await db.runForwardGroupFailover(forwardGroupId);
         return { id, sourcePort };
         } finally {
           await quotaReservation?.release();
@@ -1373,6 +1376,7 @@ export const crudRulesRouter = router({
         });
       }
 
+      if (input.chainStartMemberId || input.chainEndMemberId) throw new Error("仅转发链支持选择入口和出站节点");
       return createDirectForwardRuleForActor(ctx.user, input);
     }),
   update: protectedProcedure
@@ -1389,6 +1393,7 @@ export const crudRulesRouter = router({
       tunnelId: z.number().nullable().optional(),
       tunnelExitPort: z.number().int().min(1).max(65535).nullable().optional(),
       forwardGroupId: z.number().nullable().optional(),
+      ...chainRangeInput,
       sourcePort: z.number().int().min(0).max(65535).optional(),
       targetIp: z.string().min(1).max(253).refine(
         (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
@@ -1411,7 +1416,8 @@ export const crudRulesRouter = router({
       if (input.publication) {
         if (ctx.user.role !== "admin") throw new Error("仅管理员可发布订阅节点");
         const rule = await db.getForwardRuleById(input.id);
-        await validatePublicationInput(input.publication, { ...rule, ...input });
+        const groupId = input.forwardGroupId === undefined ? Number(rule?.forwardGroupId || 0) : Number(input.forwardGroupId || 0);
+        await validatePublicationInput(input.publication, { ...rule, ...input, ...chainRangeForEdit(input, rule ?? {}, groupId) });
       }
       const result = await next();
       if (!result.ok) return result;
@@ -1456,8 +1462,9 @@ export const crudRulesRouter = router({
         port: number,
         protocol: "tcp" | "udp" | "both",
         excludeRuleIds: number[],
+        range?: ForwardChainRange,
       ) => {
-        const hostIds = await db.getForwardGroupRuleEntryHostIds(groupId);
+        const hostIds = await db.getForwardGroupRuleEntryHostIds(groupId, range);
         const outcomes = await Promise.allSettled(hostIds.map((hostId) => (
           reserveRulePort(hostId, port, protocol, excludeRuleIds)
         )));
@@ -1492,7 +1499,22 @@ export const crudRulesRouter = router({
           ? { targetLandingServiceId: landingTarget.id, targetRuleId: null, targetIp: landingTarget.targetIp, targetPort: landingTarget.targetPort }
           : { targetLandingServiceId: null });
       }
-      if ((rule as any).forwardGroupRuleId) throw new Error("转发组成员规则由系统维护，不能直接修改");
+      if (rule.forwardGroupRuleId) throw new Error("转发组成员规则由系统维护，不能直接修改");
+      const nextForwardGroupId = input.forwardGroupId === undefined
+        ? (rule.isForwardGroupTemplate ? Number(rule.forwardGroupId || 0) : 0)
+        : Number(input.forwardGroupId || 0);
+      const chainRange = chainRangeForEdit(input, rule, nextForwardGroupId);
+      if (rule.isForwardGroupTemplate && Number(rule.forwardGroupId || 0) !== nextForwardGroupId
+        && await isChainBackedForwardGroup(rule.forwardGroupId) && !await isChainBackedForwardGroup(nextForwardGroupId)
+        && await db.hasSavedForwardReferences(rule.id)) {
+        throw new Error("该规则仍被其他端口转发引用，请先解除引用再改为非转发链规则");
+      }
+      if (!nextForwardGroupId && (chainRange.chainStartMemberId || chainRange.chainEndMemberId)) throw new Error("仅转发链支持选择入口和出站节点");
+      if (nextForwardGroupId && chainRange.chainStartMemberId) {
+        // Authorize the template before resolving a caller-supplied member ID.
+        if (ctx.user.role !== "admin") await requireForwardGroupUseAccess(ctx, nextForwardGroupId);
+        await requireChainRangeEntryAccess(ctx, nextForwardGroupId, chainRange);
+      }
       await requireRuleTelegramNotifyReady(input.telegramErrorNotifyEnabled);
 
       if (input.sourcePort === 0) {
@@ -1504,19 +1526,13 @@ export const crudRulesRouter = router({
           Number(rule.id),
           ...(childRules as any[]).map((child: any) => Number(child.id)),
         ].filter((id) => Number.isInteger(id) && id > 0);
-        const nextForwardGroupId = input.forwardGroupId !== undefined
-          ? Number(input.forwardGroupId || 0)
-          : (rule as any).isForwardGroupTemplate
-            ? Number((rule as any).forwardGroupId || 0)
-            : 0;
-
         if (nextForwardGroupId > 0) {
           let planRange: Awaited<ReturnType<typeof db.getUserForwardGroupPlanPortRange>> = null;
           if (ctx.user.role !== "admin") {
             await requireForwardGroupUseAccess(ctx, nextForwardGroupId);
             planRange = await db.getUserForwardGroupPlanPortRange(ctx.user.id, nextForwardGroupId);
           }
-          const entryHostIds = await db.getForwardGroupRuleEntryHostIds(nextForwardGroupId);
+          const entryHostIds = await db.getForwardGroupRuleEntryHostIds(nextForwardGroupId, chainRange);
           const unavailablePorts = new Set(entryHostIds.flatMap((hostId) => reservedHostPorts(hostId, nextProtocol)));
           let selectedPort = 0;
           for (let attempt = 0; attempt < 256; attempt += 1) {
@@ -1526,6 +1542,7 @@ export const crudRulesRouter = router({
               planRange,
               nextProtocol,
               unavailablePorts,
+              chainRange,
             );
             if (!candidate) break;
             unavailablePorts.add(candidate);
@@ -1730,6 +1747,8 @@ export const crudRulesRouter = router({
             forwardGroupId: null,
             forwardGroupRuleId: null,
             forwardGroupMemberId: null,
+            chainStartMemberId: null,
+            chainEndMemberId: null,
             isForwardGroupTemplate: false,
             sourcePort: nextSourcePort,
             targetIp: normalizeRuleTargetIp(input.targetIp ?? (rule as any).targetIp, { tunnelId: nextTunnelId }),
@@ -1802,6 +1821,7 @@ export const crudRulesRouter = router({
           }
         }
         const group = await db.validateForwardGroupRuleConfig(activeGroupId, {
+          ...chainRange,
           sourcePort: input.sourcePort ?? rule.sourcePort,
           protocol: input.protocol ?? (rule as any).protocol,
           excludeTemplateRuleId: rule.id,
@@ -1834,6 +1854,7 @@ export const crudRulesRouter = router({
           Number(input.sourcePort ?? (rule as any).sourcePort),
           nextProtocol,
           [Number(rule.id), ...(childRules as any[]).map((child: any) => Number(child.id))].filter(Boolean),
+          chainRange,
         );
         const groupIsTunnel = !isForwardChain && (group as any).groupType === "tunnel";
         const groupTunnelSupportsFailover = groupIsTunnel ? await forwardGroupTunnelMembersSupportMainBackup(group) : true;
@@ -1848,8 +1869,12 @@ export const crudRulesRouter = router({
           isAdmin: ctx.user.role === "admin",
         });
         await requireRuleProtocolEnabled({ ...rule, forwardType: nextForwardType, tunnelId: null });
-        const activeHostId = await db.getForwardGroupDefaultHostId(activeGroupId);
-        if (!isForwardChain && !groupIsTunnel) {
+        const activeHostId = await db.getForwardGroupDefaultHostId(activeGroupId, chainRange);
+        if (isForwardChain && (groupChanged || chainRange.chainStartMemberId !== rule.chainStartMemberId)
+          && await db.hasSavedForwardReferences(rule.id)) {
+          await db.getSavedForwardChainEndpoint(group, { ...chainRange, sourcePort: input.sourcePort ?? rule.sourcePort });
+        }
+        if (!groupIsTunnel && (!isForwardChain || isInlineSingleHop(group, chainRange))) {
           const host = await db.getHostById(activeHostId);
           assertNoDirectSelfForwardLoop({
             host,
@@ -1906,6 +1931,7 @@ export const crudRulesRouter = router({
           forwardGroupId: activeGroupId,
           forwardGroupRuleId: null,
           forwardGroupMemberId: null,
+          ...chainRange,
           isForwardGroupTemplate: true,
           // Only port-forward templates can target a completed forward.
           // Landing SS is also a valid final target for a forwarding chain.
@@ -1917,7 +1943,7 @@ export const crudRulesRouter = router({
         delete data.blockHttp;
         delete data.blockSocks;
         delete data.blockTls;
-        const watchedFields = ["sourcePort", "targetIp", "targetPort", "forwardType", "protocol", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "zeroCopy", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
+        const watchedFields = ["sourcePort", "targetIp", "targetPort", "chainStartMemberId", "chainEndMemberId", "forwardType", "protocol", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "zeroCopy", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
         const keyFieldChanged = watchedFields.some((field) => data[field] !== undefined && data[field] !== (rule as any)[field]);
         if (dbBool(data.isEnabled)) {
           data.disabledByUser = false;
@@ -1926,11 +1952,12 @@ export const crudRulesRouter = router({
           data.protocolBlockReason = null;
         }
         if (keyFieldChanged || groupChanged || data.isEnabled !== undefined) data.isRunning = false;
-        if (!groupChanged && isForwardChain) {
-          await db.withForwardGroupSyncTransaction(
-            activeGroupId,
-            () => db.updateForwardRule(input.id, data),
-          );
+        if (isForwardChain) {
+          await db.withForwardGroupSyncTransaction(activeGroupId, async () => {
+            if (groupChanged) await db.retireForwardGroupTemplateChildren(input.id);
+            await db.updateForwardRule(input.id, data);
+          }, { templateRuleId: input.id, preserveRuntime: true, requireValidChainPath: true });
+          if (groupChanged) await db.runForwardGroupFailover(groupId, { skipRuleSync: true });
         } else {
           if (groupChanged) await markTemplateChildrenPendingDelete(input.id, "forward-group-rule-route-changed");
           await db.updateForwardRule(input.id, data);
@@ -1940,7 +1967,7 @@ export const crudRulesRouter = router({
           }
           await db.syncForwardGroupRules(activeGroupId);
         }
-        await db.runForwardGroupFailover(activeGroupId);
+        if (!isForwardChain) await db.runForwardGroupFailover(activeGroupId);
         return { success: true, reset: keyFieldChanged || groupChanged };
       }
 
@@ -1961,6 +1988,7 @@ export const crudRulesRouter = router({
           }
         }
         const group = await db.validateForwardGroupRuleConfig(groupId, {
+          ...chainRange,
           sourcePort,
           protocol: input.protocol ?? (rule as any).protocol,
           excludeTemplateRuleId: rule.id,
@@ -1973,7 +2001,7 @@ export const crudRulesRouter = router({
         const nextForwardType = lockedForwardTypeForGroup(group, input.forwardType ?? (rule as any).forwardType);
         requireForwardTypeAllowedForActor(ctx.user, nextForwardType);
         const nextProtocol = input.protocol ?? (rule as any).protocol;
-        await reserveForwardGroupEntryPorts(groupId, sourcePort, nextProtocol, [Number(rule.id)]);
+        await reserveForwardGroupEntryPorts(groupId, sourcePort, nextProtocol, [Number(rule.id)], chainRange);
         const nextMainBackupEnabled = false;
         requireMainBackupAllowed({
           enabled: nextMainBackupEnabled,
@@ -1983,8 +2011,8 @@ export const crudRulesRouter = router({
           isAdmin: ctx.user.role === "admin",
         });
         await requireRuleProtocolEnabled({ ...rule, forwardType: nextForwardType, tunnelId: null });
-        const hostId = await db.getForwardGroupDefaultHostId(groupId);
-        if (!isForwardChain && (group as any).groupType !== "tunnel") {
+        const hostId = await db.getForwardGroupDefaultHostId(groupId, chainRange);
+        if ((group as any).groupType !== "tunnel" && (!isForwardChain || isInlineSingleHop(group, chainRange))) {
           const host = await db.getHostById(hostId);
           assertNoDirectSelfForwardLoop({
             host,
@@ -2007,8 +2035,11 @@ export const crudRulesRouter = router({
           forwardGroupId: groupId,
           forwardGroupRuleId: null,
           forwardGroupMemberId: null,
+          ...chainRange,
           isForwardGroupTemplate: true,
           sourcePort,
+          targetRuleId: isPortGroup ? (input.targetRuleId !== undefined ? input.targetRuleId : rule.targetRuleId) : null,
+          targetLandingServiceId: input.targetLandingServiceId !== undefined ? input.targetLandingServiceId : rule.targetLandingServiceId,
           targetIp: normalizeRuleTargetIp(input.targetIp ?? (rule as any).targetIp, { tunnelId: !isForwardChain && (group as any).groupType === "tunnel" ? 1 : null }),
           targetPort: Number(input.targetPort ?? (rule as any).targetPort),
           copySsHostMode: input.copySsHostMode ?? (rule as any).copySsHostMode ?? "landing",
@@ -2044,8 +2075,15 @@ export const crudRulesRouter = router({
           data.disabledByGroup = false;
           data.protocolBlockReason = null;
         }
-        await db.updateForwardRule(input.id, data);
-        await db.clearForwardRuleTunnelExits(input.id);
+        if (isForwardChain) {
+          await db.withForwardGroupSyncTransaction(groupId, async () => {
+            await db.updateForwardRule(input.id, data);
+            await db.clearForwardRuleTunnelExits(input.id);
+          }, { templateRuleId: input.id, requireValidChainPath: true });
+        } else {
+          await db.updateForwardRule(input.id, data);
+          await db.clearForwardRuleTunnelExits(input.id);
+        }
         if ((rule as any).tunnelId) {
           const oldTunnel = await db.getTunnelById((rule as any).tunnelId);
           await db.updateTunnel((rule as any).tunnelId, { isRunning: false } as any);
@@ -2053,8 +2091,10 @@ export const crudRulesRouter = router({
         } else if (Number((rule as any).hostId || 0) > 0) {
           pushAgentRefresh(Number((rule as any).hostId), "forward-rule-route-changed");
         }
-        await db.syncForwardGroupRules(groupId);
-        await db.runForwardGroupFailover(groupId);
+        if (!isForwardChain) {
+          await db.syncForwardGroupRules(groupId);
+          await db.runForwardGroupFailover(groupId);
+        }
         return { success: true, reset: true };
       }
       // 如果修改了源端口，检查端口区间和占用

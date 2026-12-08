@@ -144,6 +144,7 @@ function forwardRuleListCategorySql() {
 function forwardRuleEntryHostSql() {
   return [
     "COALESCE(",
+    "  CASE WHEN " + ruleColumn("g", "groupMode") + " = 'chain' THEN " + ruleColumn("r", "hostId") + " END,",
     "  CASE WHEN " + ruleColumn("g", "id") + " IS NOT NULL THEN (",
     "    SELECT COALESCE(" + ruleColumn("gm_entry", "hostId") + ", " + ruleColumn("mt_entry", "entryHostId") + ")",
     "      FROM " + quoteIdentifier("forward_group_members") + " gm_entry",
@@ -615,6 +616,8 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         forwardGroupId: forwardRules.forwardGroupId,
         forwardGroupRuleId: forwardRules.forwardGroupRuleId,
         forwardGroupMemberId: forwardRules.forwardGroupMemberId,
+        chainStartMemberId: forwardRules.chainStartMemberId,
+        chainEndMemberId: forwardRules.chainEndMemberId,
         userId: forwardRules.userId,
         isEnabled: forwardRules.isEnabled,
         isRunning: forwardRules.isRunning,
@@ -629,6 +632,7 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         trafficTunnelLoadBalanceStrategy: tunnels.loadBalanceStrategy,
         trafficGroupId: forwardGroups.id,
         trafficGroupMode: forwardGroups.groupMode,
+        trafficGroupEntryGroupId: forwardGroups.entryGroupId,
         trafficGroupMultiplier: forwardGroups.trafficMultiplier,
       })
       .from(forwardRules)
@@ -703,6 +707,8 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
         forwardGroupId: row.forwardGroupId,
         forwardGroupRuleId: row.forwardGroupRuleId,
         forwardGroupMemberId: row.forwardGroupMemberId,
+        chainStartMemberId: row.chainStartMemberId,
+        chainEndMemberId: row.chainEndMemberId,
         // Managed group children inherit ownership from the visible template.
         // Older restores and preserved runtimes can retain a stale child userId.
         userId: inheritedUserId,
@@ -723,6 +729,7 @@ export async function getForwardRuleTrafficContextsByIds(ruleIds: number[]) {
       group: Number(row.trafficGroupId || 0) > 0 ? {
         id: row.trafficGroupId,
         groupMode: row.trafficGroupMode,
+        entryGroupId: row.trafficGroupEntryGroupId,
         trafficMultiplier: row.trafficGroupMultiplier,
         members: membersByGroupId.get(Number(row.trafficGroupId)) || [],
       } : null,

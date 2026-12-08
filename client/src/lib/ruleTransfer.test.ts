@@ -52,6 +52,14 @@ test("rule transfer parser preserves a valid exported rule", () => {
   assert.deepEqual(parsed.ok ? parsed.file.rules : [], [rule]);
 });
 
+test("rule transfer preserves scoped chain anchors and validates their IDs", () => {
+  const chainRange = { forwardGroupId: 20, chainStartMemberId: 101, chainEndMemberId: null };
+  const parsed = parseRuleTransferFile(transferFile(validRule({ chainRange })));
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.file.rules[0].chainRange, chainRange);
+  assert.equal(parseRuleTransferFile(transferFile(validRule({ chainRange: { ...chainRange, chainStartMemberId: 0 } }))).ok, false);
+});
+
 test("rule transfer parser rejects coercible booleans and unknown enums", () => {
   const stringBoolean = parseRuleTransferFile(transferFile({ ...validRule(), tcpFastOpen: "false" }));
   assert.equal(stringBoolean.ok, false);

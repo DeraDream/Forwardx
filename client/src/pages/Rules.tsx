@@ -91,6 +91,8 @@ import { RuleSubscriptionPublisher } from "@/components/RuleSubscriptionPublishe
 import { usePublicationAdoptionConfirmation } from "@/components/PublicationAdoptionConfirmation";
 import { usePendingPublicationAdoption } from "@/hooks/usePendingPublicationAdoption";
 import { emptyRulePublication, rulePublicationSchema, type RulePublicationInput } from "@shared/rulePublication";
+import { forwardChainGroupForRule, forwardChainMemberEnabled, resolveForwardChainRange, type ForwardChainRange } from "@shared/forwardChainRange";
+import { ForwardChainRangeFields } from "@/components/ForwardChainRangeFields";
 import { pollingInterval } from "@/lib/polling";
 import { ruleCategoryBadgeCacheKey, ruleCategoryBadgeQuery } from "@/lib/ruleCategoryBadges";
 import { handoffManualTestResult } from "@/lib/manualTestCache";
@@ -222,6 +224,7 @@ import {
 import {
   preferLastKnownForwardRuleVisualStatus,
   resolveForwardRuleVisualStatus,
+  resolveReportedRuleDeployment,
 } from "@/lib/forwardRuleStatus";
 import { buildLinkAvailabilityIndex } from "@/lib/linkAvailability";
 import { useUrlTab } from "@/hooks/useUrlTab";
@@ -380,6 +383,8 @@ type RuleFormData = {
   gostRelayPort: number;
   tunnelId: number | null;
   forwardGroupId: number | null;
+  chainStartMemberId: number | null;
+  chainEndMemberId: number | null;
   sourcePort: number;
   targetIp: string;
   targetPort: number;
@@ -435,7 +440,10 @@ const normalizeFailoverStrategy = (value: unknown): FailoverStrategy => {
     : "fallback";
 };
 
+const templateChainRange = { chainStartMemberId: null, chainEndMemberId: null } as const;
+
 const defaultForm: RuleFormData = {
+  ...templateChainRange,
   hostId: null,
   name: "",
   routeMode: "local",
@@ -1507,7 +1515,8 @@ function buildKernelChainForwardWarning(
   input: Required<Pick<KernelForwardWarningInput, "rule">> &
     Omit<KernelForwardWarningInput, "rule"> & { group: any; toolLabel: string },
 ) {
-  const { rule, group, hosts, hostById, forwardGroupById, toolLabel } = input;
+  const { rule, hosts, hostById, forwardGroupById, toolLabel } = input;
+  const group = forwardChainGroupForRule(input.group, rule);
   const members = enabledHostMembers(group);
   if (members.length === 0) return null;
   const getHost = (hostId: number) =>
@@ -2058,13 +2067,9 @@ function ruleGlobeRouteHostIds(
     ? forwardGroupById.get(Number(rule.forwardGroupId))
     : null;
   if (group && isForwardChainGroup(group)) {
-    return [...(group.members || [])]
-      .filter(
-        (member: any) =>
-          member.memberType !== "tunnel" && member.isEnabled !== false,
-      )
-      .sort((a: any, b: any) => Number(a.priority) - Number(b.priority))
-      .map((member: any) => Number(member.hostId || 0))
+    return resolveForwardChainRange<any>(group, rule).members
+      .filter(member => member.memberType !== "tunnel")
+      .map(member => Number(member.hostId || 0))
       .filter((id: number) => Number.isFinite(id) && id > 0);
   }
   const configuredTunnelHopIds = configuredRuleTunnelHopIds(rule, tunnelById);
@@ -2103,11 +2108,15 @@ function resolveRuleGlobeRoute(
     rule,
     ruleById,
     landingById,
-    (routeRule) => ruleGlobeRouteHostIds(
-      routeRule,
-      tunnelById,
-      forwardGroupById,
-    ),
+    (routeRule) => {
+      const hostIds = ruleGlobeRouteHostIds(routeRule, tunnelById, forwardGroupById);
+      const group = forwardGroupById.get(Number(routeRule.forwardGroupId));
+      if (routeRule === rule || !hostIds.length || !isForwardChainGroup(group)) return hostIds;
+      const path = forwardChainGroupForRule(group, routeRule);
+      const entryGroup = forwardGroupById.get(Number(path.entryGroupId)) || path.entryGroup;
+      const entryId = path.entryGroupId ? Number(enabledHostMembers(entryGroup)[0]?.hostId || 0) : 0;
+      return entryId > 0 ? [entryId, ...hostIds] : hostIds;
+    },
   );
 }
 
@@ -2188,9 +2197,8 @@ function buildRuleGlobeData(
   let skipped = 0;
 
   (rules || []).forEach((rule: any) => {
-    const chainGroup = rule.forwardGroupId
-      ? forwardGroupById.get(Number(rule.forwardGroupId))
-      : null;
+    const rawChainGroup = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
+    const chainGroup = rawChainGroup ? forwardChainGroupForRule(rawChainGroup, rule) : null;
     const chainEntryGroup =
       chainGroup &&
       isForwardChainGroup(chainGroup) &&
@@ -2867,6 +2875,9 @@ function exportRuleForTransfer(rule: any): RuleTransferFileRule {
     sourcePort: Number(rule?.sourcePort || 0),
     targetIp: String(rule?.targetIp || ""),
     targetPort: Number(rule?.targetPort || 0),
+    ...(rule.chainStartMemberId || rule.chainEndMemberId ? { chainRange: {
+      forwardGroupId: Number(rule.forwardGroupId), chainStartMemberId: rule.chainStartMemberId ?? null, chainEndMemberId: rule.chainEndMemberId ?? null,
+    } } : {}),
     isEnabled: rule?.isEnabled !== false,
     telegramErrorNotifyEnabled: Boolean(rule?.telegramErrorNotifyEnabled),
     proxyProtocolReceive: Boolean(rule?.proxyProtocolReceive),
@@ -3550,6 +3561,7 @@ function RulesContent() {
     setForm((prev) => ({
       ...prev,
       routeMode: mode,
+      ...templateChainRange,
       forwardType: nextForwardType,
       tunnelId: mode === "tunnel" && nextTunnel ? Number(nextTunnel.id) : null,
       forwardGroupId:
@@ -3860,6 +3872,8 @@ function RulesContent() {
       gostRelayPort: 0,
       tunnelId: rule.tunnelId || null,
       forwardGroupId: rule.forwardGroupId || null,
+      chainStartMemberId: rule.chainStartMemberId ?? null,
+      chainEndMemberId: rule.chainEndMemberId ?? null,
       sourcePort: rule.sourcePort,
       targetIp: rule.targetIp,
       targetPort: rule.targetPort,
@@ -4041,6 +4055,7 @@ function RulesContent() {
         form.routeMode === original.routeMode &&
         form.hostId === original.hostId &&
         form.forwardGroupId === original.forwardGroupId &&
+        form.chainStartMemberId === original.chainStartMemberId &&
         form.tunnelId === original.tunnelId &&
         form.protocol === original.protocol;
       return {
@@ -4050,7 +4065,7 @@ function RulesContent() {
       };
     }
     return null;
-  }, [editingId, form.forwardGroupId, form.hostId, form.protocol, form.routeMode, form.sourcePort, form.tunnelId, portRangeError, portStatus, sourcePortRangeText]);
+  }, [editingId, form.forwardGroupId, form.chainStartMemberId, form.hostId, form.protocol, form.routeMode, form.sourcePort, form.tunnelId, portRangeError, portStatus, sourcePortRangeText]);
   const tunnelById = useMemo(() => {
     const map = new Map<number, any>();
     (tunnels || []).forEach((tunnel: any) =>
@@ -4106,6 +4121,12 @@ function RulesContent() {
       const group = rule.forwardGroupId
         ? forwardGroupById.get(Number(rule.forwardGroupId))
         : null;
+      if (isForwardChainGroup(group)) {
+        const path = resolveForwardChainRange<any>(group, rule);
+        if (path.error) return 0;
+        const entryGroup = path.entryGroupId ? forwardGroupById.get(path.entryGroupId) || group.entryGroup : null;
+        return Number((path.entryGroupId ? enabledHostMembers(entryGroup)[0] : path.members[0])?.hostId || 0);
+      }
       if (group) {
         const member = [...(group.members || [])]
           .filter((item: any) => item.isEnabled !== false)
@@ -4156,9 +4177,12 @@ function RulesContent() {
     () =>
       (fullRulesQuery.data || []).filter((rule: any) => {
         const group = forwardGroupById.get(Number(rule.forwardGroupId || 0));
-        return (
-          !!rule.isEnabled && !rule.pendingDelete && isForwardChainGroup(group)
-        );
+        if (!rule.isEnabled || rule.pendingDelete || !group?.isEnabled || !isForwardChainGroup(group)) return false;
+        const path = resolveForwardChainRange(group, rule);
+        if (path.error) return false;
+        if (!path.entryGroupId) return true;
+        const entry = forwardGroupById.get(path.entryGroupId) || group.entryGroup;
+        return entry?.isEnabled && enabledHostMembers(entry).length === 1;
       }),
     [forwardGroupById, fullRulesQuery.data],
   );
@@ -4271,6 +4295,25 @@ function RulesContent() {
     if (!form.forwardGroupId) return null;
     return forwardGroupById.get(Number(form.forwardGroupId)) || null;
   }, [form.forwardGroupId, forwardGroupById]);
+  const chainStart = form.chainStartMemberId;
+  const chainEnd = form.chainEndMemberId;
+  const selectedChainPath = useMemo(() => form.routeMode === "chain" && isForwardChainGroup(selectedForwardGroup)
+    ? resolveForwardChainRange<any>(selectedForwardGroup, { chainStartMemberId: chainStart, chainEndMemberId: chainEnd })
+    : null, [form.routeMode, selectedForwardGroup, chainStart, chainEnd]);
+  const selectedChainEntryGroup = selectedChainPath?.entryGroupId
+    ? forwardGroupById.get(selectedChainPath.entryGroupId) || selectedForwardGroup?.entryGroup
+    : null;
+  const selectedChainEntry = !selectedChainPath || selectedChainPath.error || selectedChainPath.entryGroupId ? null : selectedChainPath.members[0];
+  const selectedChainEntryHost = selectedChainEntry ? hostById.get(Number(selectedChainEntry.hostId)) || selectedChainEntry.host : null;
+  const chainRangeError = selectedChainPath?.error
+    || (selectedChainPath?.entryGroupId && (!selectedChainEntryGroup || selectedChainEntryGroup.isEnabled === false || !enabledHostMembers(selectedChainEntryGroup).length)
+      ? "关联入口组没有可用入口，请选择链内入口节点" : null)
+    || (chainStart && selectedChainEntry && user?.role !== "admin" && hostsFetched && !hostById.has(Number(selectedChainEntry.hostId))
+      ? "没有权限使用所选入口节点，请重新选择" : null);
+  const chainRangePayload = form.routeMode === "chain" ? { chainStartMemberId: chainStart, chainEndMemberId: chainEnd } : templateChainRange;
+  const randomPortContext = useRef("");
+  randomPortContext.current = JSON.stringify([showDialog, editingId, form.routeMode, form.forwardGroupId, form.hostId, form.tunnelId, form.protocol, form.sourcePort, chainStart, chainEnd]);
+  const actualSourcePortRangeText = selectedChainEntryHost ? describePortPolicy(portPolicyFrom(selectedChainEntryHost)) : sourcePortRangeText;
   const suggestedRuleName = useMemo(() => {
     if (
       editingId ||
@@ -4536,7 +4579,7 @@ function RulesContent() {
     const tunnelId = form.tunnelId;
     const sourcePort = form.sourcePort;
     if (!sourcePort || sourcePort < 1) return;
-    if (isForwardGroupRouteMode ? !forwardGroupId : !hostId) return;
+    if (isForwardGroupRouteMode ? !forwardGroupId || chainRangeError : !hostId) return;
     if (!isValidPort(sourcePort)) {
       setPortRangeError("端口必须在 1-65535 之间");
       setPortStatus("used");
@@ -4557,7 +4600,7 @@ function RulesContent() {
     try {
       const result = await utils.rules.checkPort.fetch({
         ...(isForwardGroupRouteMode
-          ? { forwardGroupId: Number(forwardGroupId) }
+          ? { forwardGroupId: Number(forwardGroupId), chainStartMemberId: chainStart, chainEndMemberId: chainEnd }
           : {
               hostId: Number(hostId),
               tunnelId: routeMode === "tunnel" ? tunnelId : null,
@@ -4580,6 +4623,9 @@ function RulesContent() {
     form.routeMode,
     form.sourcePort,
     form.tunnelId,
+    chainStart,
+    chainEnd,
+    chainRangeError,
     editingId,
     utils,
     selectedEntryPortPolicy,
@@ -4590,7 +4636,9 @@ function RulesContent() {
   useEffect(() => {
     latestPortCheckRef.current += 1;
     setPortStatus("idle");
+    setPortRangeError(null);
   }, [
+    chainStart, chainEnd, chainRangeError,
     editingId,
     form.forwardGroupId,
     form.hostId,
@@ -4646,7 +4694,7 @@ function RulesContent() {
         : form.routeMode === "chain"
           ? availableForwardChainGroups
           : availableFailoverForwardGroups;
-    if (!selectedForwardGroup && candidates.length > 0) {
+    if (!form.forwardGroupId && !selectedForwardGroup && candidates.length > 0) {
       if (
         isLegacyLocalRuleEdit &&
         form.routeMode === "local" &&
@@ -4656,6 +4704,7 @@ function RulesContent() {
       setForm((prev) => ({
         ...prev,
         forwardGroupId: Number(candidates[0].id),
+        ...templateChainRange,
       }));
       return;
     }
@@ -4673,6 +4722,7 @@ function RulesContent() {
       setForm((prev) => ({
         ...prev,
         forwardGroupId: candidates[0] ? Number(candidates[0].id) : null,
+        ...templateChainRange,
         failoverEnabled:
           form.routeMode === "chain" ? false : prev.failoverEnabled,
       }));
@@ -4718,6 +4768,7 @@ function RulesContent() {
 
   // 随机分配端口
   const handleRandomPort = async () => {
+    if (chainRangeError) return toast.error(chainRangeError);
     if (isForwardGroupRouteMode) {
       if (!form.forwardGroupId) {
         toast.error(
@@ -4733,10 +4784,12 @@ function RulesContent() {
       toast.error("请先选择主机");
       return;
     }
+    const requestContext = randomPortContext.current;
     try {
       const randomPortInput = isForwardGroupRouteMode
         ? {
             forwardGroupId: Number(form.forwardGroupId),
+            ...chainRangePayload,
             excludeRuleId: editingId || undefined,
             protocol: form.protocol,
           }
@@ -4747,11 +4800,12 @@ function RulesContent() {
             protocol: form.protocol,
           };
       const result = await utils.rules.randomPort.fetch(randomPortInput);
-      setForm({ ...form, sourcePort: result.port });
+      if (requestContext !== randomPortContext.current) return;
+      setForm(current => ({ ...current, sourcePort: result.port }));
       setPortStatus("available");
       toast.success(`已分配随机端口: ${result.port}`);
     } catch (err: any) {
-      toast.error(err.message || "无法获取随机端口");
+      if (requestContext === randomPortContext.current) toast.error(err.message || "无法获取随机端口");
     }
   };
 
@@ -4835,6 +4889,8 @@ function RulesContent() {
       gostRelayPort: null,
       tunnelId: isTunnelTarget ? Number(resource.id) : null,
       forwardGroupId: isForwardGroupTarget ? Number(resource.id) : null,
+      ...(targetType === "chain" && Number(resource.id) === Number(rule.forwardGroupId)
+        ? { chainStartMemberId: rule.chainStartMemberId ?? null, chainEndMemberId: rule.chainEndMemberId ?? null } : {}),
       sourcePort,
       targetIp: String(rule.targetIp || ""),
       targetPort: Number(rule.targetPort || 0),
@@ -5206,6 +5262,7 @@ function RulesContent() {
     const isCurrent=()=>session===publicationSessionRef.current;
     try {
     const ruleName = form.name.trim() || suggestedRuleName;
+    if (chainRangeError) return toast.error(chainRangeError);
     let publicationPayload:RulePublicationInput|undefined = user?.role === "admin" && (!editingId || !publicationQuery.isError) && !publicationLoading ? {...publication,adoptionToken:undefined} : undefined;
     if (publicationPayload && !rulePublicationSchema.safeParse(publicationPayload).success) {
       setPublicationExpanded(true);
@@ -5221,6 +5278,7 @@ function RulesContent() {
       const candidate=await utils.rulePublications.checkAdoption.fetch({
         ruleId:editingId||undefined,name:ruleName,nameOverride:publicationPayload.nameOverride,subscriptionKeys:publicationPayload.subscriptionKeys,
         hostId:isForwardGroupRouteMode?undefined:form.hostId,forwardGroupId:isForwardGroupRouteMode?form.forwardGroupId:null,
+        ...chainRangePayload,
         tunnelId:form.routeMode==="tunnel"?form.tunnelId:null,targetRuleId:form.targetRuleId,targetLandingServiceId:form.targetLandingServiceId,sourcePort:form.sourcePort,
       },{staleTime:0});
       if (!isCurrent()) return;
@@ -5410,7 +5468,8 @@ function RulesContent() {
     }
     if (!isCurrent()) return;
     if (editingId) {
-      const eventsTarget = forwardRuleEventsTarget(form.routeMode, editingId, ruleName, portStatus === "available" || initialEditRuleEnabled.current);
+      const willDeploy = initialEditRuleEnabled.current || (form.routeMode !== "chain" && portStatus === "available");
+      const eventsTarget = forwardRuleEventsTarget(form.routeMode, editingId, ruleName, willDeploy);
       updateMutation.mutate({
         id: editingId,
         publication: publicationPayload,
@@ -5423,8 +5482,10 @@ function RulesContent() {
         gostRelayPort: null,
         tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null,
         forwardGroupId: isForwardGroupRouteMode ? form.forwardGroupId : null,
+        ...chainRangePayload,
         sourcePort: form.sourcePort,
-        isEnabled: portStatus === "available" ? true : undefined,
+        // Editing a range does not turn on a previously stopped chain.
+        isEnabled: form.routeMode !== "chain" && portStatus === "available" ? true : undefined,
         targetIp: form.targetIp,
         targetPort: form.targetPort,
         targetRuleId: form.targetRuleId,
@@ -5449,6 +5510,7 @@ function RulesContent() {
         gostRelayPort: null,
         tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null,
         forwardGroupId: isForwardGroupRouteMode ? form.forwardGroupId : null,
+        ...chainRangePayload,
         sourcePort: form.sourcePort,
         targetIp: form.targetIp,
         targetPort: form.targetPort,
@@ -6657,6 +6719,12 @@ function RulesContent() {
       if (rule.forwardGroupId) {
         const group = forwardGroupById.get(Number(rule.forwardGroupId));
         const runtime = rule.groupRuntime;
+        if (runtime && isForwardChainGroup(group)) {
+          const path = resolveForwardChainRange<any>(group, rule);
+          const entry = path.entryGroupId ? forwardGroupById.get(path.entryGroupId) || group.entryGroup : null;
+          const offline = [...enabledHostMembers(entry), ...path.members].some(member => (hostById.get(Number(member.hostId)) ?? member.host)?.isOnline === false);
+          return resolveReportedRuleDeployment(rule, offline ? false : undefined);
+        }
         const rawGroupStatus = group
           ? getForwardGroupConfigStatus(group)
           : forwardGroupsFetched || forwardGroupsError
@@ -6882,6 +6950,14 @@ function RulesContent() {
   };
 
   const getRuleEntryHost = (rule: any) => {
+    const group = forwardGroupById.get(Number(rule.forwardGroupId));
+    if (isForwardChainGroup(group)) {
+      const path = resolveForwardChainRange<any>(group, rule);
+      if (path.error) return null;
+      const entryGroup = path.entryGroupId ? forwardGroupById.get(path.entryGroupId) || group.entryGroup : null;
+      const member = path.entryGroupId ? enabledHostMembers(entryGroup)[0] : path.members[0];
+      return hostById.get(Number(member?.hostId)) || member?.host || null;
+    }
     const directHost = hosts?.find(
       (h: any) => Number(h.id) === Number(rule.hostId),
     );
@@ -6934,20 +7010,11 @@ function RulesContent() {
       hostById.get(Number(hostId)),
       tunnelHostById.get(Number(hostId)),
     );
-    const chainGroup = rule.forwardGroupId
-      ? forwardGroupById.get(Number(rule.forwardGroupId))
-      : null;
-    const chainEntryGroup =
-      chainGroup &&
-      isForwardChainGroup(chainGroup) &&
-      Number(chainGroup.entryGroupId || 0) > 0
-        ? forwardGroupById.get(Number(chainGroup.entryGroupId))
-        : null;
-    const chainEntryMembers =
-      chainEntryGroup &&
-      normalizeForwardGroupModeForRule(chainEntryGroup) === "entry"
-        ? enabledHostMembers(chainEntryGroup)
-        : [];
+    const rawChainGroup = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
+    const chainGroup = rawChainGroup ? forwardChainGroupForRule(rawChainGroup, rule) : null;
+    const chainEntryGroup = chainGroup?.entryGroupId ? forwardGroupById.get(Number(chainGroup.entryGroupId)) : null;
+    const chainEntryMembers = chainEntryGroup && normalizeForwardGroupModeForRule(chainEntryGroup) === "entry"
+      ? enabledHostMembers(chainEntryGroup) : [];
     const tunnelEntryGroup =
       tunnel && Number((tunnel as any).entryGroupId || 0) > 0
         ? forwardGroupById.get(Number((tunnel as any).entryGroupId)) ||
@@ -7774,6 +7841,8 @@ function RulesContent() {
     if (importFileError)
       return { ok: false, message: importFileError, rules: [] };
     if (!importFile) return { ok: false, message: "请选择导入文件", rules: [] };
+    const differentRange = importFile.rules.find(rule => rule.chainRange && (importScopeType !== "chain" || rule.chainRange.forwardGroupId !== Number(importResourceId)));
+    if (differentRange) return { ok: false, message: `规则「${differentRange.name}」指定了起止节点，请选择原转发链模板（#${differentRange.chainRange?.forwardGroupId}）导入`, rules: [] };
     return {
       ok: true,
       message: `已识别 ${importFile.rules.length} 条${ruleTransferScopeLabels[importScopeType]}规则`,
@@ -7886,6 +7955,10 @@ function RulesContent() {
       gostRelayPort: null,
       tunnelId: importScopeType === "tunnel" ? resourceId : null,
       forwardGroupId: importScopeType === "tunnel" ? null : resourceId,
+      ...(rule.chainRange && importScopeType === "chain" ? {
+        chainStartMemberId: rule.chainRange.chainStartMemberId,
+        chainEndMemberId: rule.chainRange.chainEndMemberId,
+      } : {}),
       sourcePort: rule.sourcePort,
       targetIp: rule.targetIp,
       targetPort: rule.targetPort,
@@ -8056,16 +8129,6 @@ function RulesContent() {
     return getHostEntryAddress(h);
   };
 
-  const entryDomainForForwardGroup = (group: any | null | undefined) => {
-    if (!group) return "";
-    if (isForwardChainGroup(group) && group.entryGroupId) {
-      const entryGroup =
-        forwardGroupById.get(Number(group.entryGroupId)) || group.entryGroup;
-      return String(entryGroup?.domain || "").trim();
-    }
-    return "";
-  };
-
   const getRuleEntry = (rule: any): string => {
     return (
       getRuleEntries(rule)[0]?.value ||
@@ -8225,22 +8288,21 @@ function RulesContent() {
 
   const getForwardChainEntryAddresses = (
     group: any | null | undefined,
+    range?: ForwardChainRange,
   ): EntryAddress[] => {
     if (!group) return [];
+    const path = resolveForwardChainRange<any>(group, range);
+    if (path.error) return [];
     const rows: EntryAddress[] = [];
-    const entryGroup =
-      isForwardChainGroup(group) && group.entryGroupId
-        ? forwardGroupById.get(Number(group.entryGroupId)) || group.entryGroup
-        : null;
-    const domain = entryDomainForForwardGroup(group);
+    const entryGroup = path.entryGroupId ? forwardGroupById.get(path.entryGroupId) || group.entryGroup : null;
+    const entryMembers = entryGroup && entryGroup.isEnabled !== false && normalizeForwardGroupModeForRule(entryGroup) === "entry"
+      ? enabledHostMembers(entryGroup) : [];
+    if (path.entryGroupId && !entryMembers.length) return [];
+    const domain = String(entryGroup?.domain || "").trim();
     if (domain) {
       pushUniqueEntryAddress(rows, "入口组", domain);
       return rows;
     }
-    const entryMembers =
-      entryGroup && normalizeForwardGroupModeForRule(entryGroup) === "entry"
-        ? enabledHostMembers(entryGroup)
-        : [];
     if (entryMembers.length > 0) {
       const memberDomain = entryMembers
         .map((member: any) =>
@@ -8257,10 +8319,22 @@ function RulesContent() {
       pushMemberEntryAddresses(rows, firstEntryMember);
       return rows;
     }
-    const entryMember = (group.members || [])[0];
-    pushMemberEntryAddresses(rows, entryMember);
+    pushMemberEntryAddresses(rows, path.members[0]);
     return rows;
   };
+
+  const originalRoute = editingId ? initialEditForm.current : null;
+  const editedChainEntryChange = originalRoute && selectedChainPath && !chainRangeError ? (() => {
+    const oldGroup = forwardGroupById.get(Number(originalRoute.forwardGroupId));
+    const previous = isForwardChainGroup(oldGroup) ? getForwardChainEntryAddresses(oldGroup, originalRoute)[0]?.value
+      : oldGroup ? getForwardGroupEntryAddresses(oldGroup)[0]?.value
+        : originalRoute.tunnelId ? getTunnelEntryAddresses(tunnelById.get(originalRoute.tunnelId))[0]?.value
+          : getHostEntryAddress(hostById.get(Number(originalRoute.hostId)));
+    const next = getForwardChainEntryAddresses(selectedForwardGroup, form)[0]?.value;
+    const from = previous ? formatAddressWithPort(previous, originalRoute.sourcePort) : "原入口不可用";
+    const to = next ? formatAddressWithPort(next, form.sourcePort) : "";
+    return to && from !== to ? { from, to } : null;
+  })() : null;
 
   /** 复制入口 IP:端口 到剪贴板 */
   const copyEntryAddress = async (rule: any, entryValue?: string) => {
@@ -8268,7 +8342,7 @@ function RulesContent() {
       const group = forwardGroupById.get(Number(rule.forwardGroupId));
       if (isForwardChainGroup(group)) {
         const entry = String(
-          entryValue || getForwardChainEntryAddresses(group)[0]?.value || "",
+          entryValue || getForwardChainEntryAddresses(group, rule)[0]?.value || "",
         ).trim();
         if (!entry) {
           toast.error("该转发链未配置可用入口地址");
@@ -8357,9 +8431,7 @@ function RulesContent() {
     const group = rule.forwardGroupId ? forwardGroupById.get(Number(rule.forwardGroupId)) : null;
     const useEntryAddress = isHy2 || !!rule.targetLandingGroupId || rule.copySsHostMode === "entry";
     if (useEntryAddress && rule.forwardGroupId && !group) return toast.error("入口组尚未加载，请稍后重试");
-    const entryAddress = group?.entryGroupId
-      ? entryDomainForForwardGroup(group)
-      : getRuleTransferDisplay(rule).entryAddresses.find((entry) => entry.copyable)?.value;
+    const entryAddress = getRuleTransferDisplay(rule).entryAddresses.find((entry) => entry.copyable)?.value;
     if (useEntryAddress && !entryAddress) return toast.error("规则入口地址不可用，请检查入口组域名或入口主机");
     const link = isHy2
       ? service.status === "running" && entryAddress ? buildPinnedHy2Uri(service, entryAddress, Number(rule.sourcePort), rule.name) : ""
@@ -8425,14 +8497,8 @@ function RulesContent() {
       ? forwardGroupById.get(Number(rule.forwardGroupId))
       : null;
     const groupRouteLabel = getForwardGroupRouteLabel(group);
-    const groupEntry = isForwardChainGroup(group)
-      ? entryDomainForForwardGroup(group) ||
-        group?.members?.[0]?.entryAddress ||
-        ""
-      : group?.domain || group?.members?.[0]?.entryAddress || "";
-    const chainEntryItems = isForwardChainGroup(group)
-      ? getForwardChainEntryAddresses(group)
-      : [];
+    const chainEntryItems = isForwardChainGroup(group) ? getForwardChainEntryAddresses(group, rule) : [];
+    const groupEntry = isForwardChainGroup(group) ? chainEntryItems[0]?.value || "" : group?.domain || group?.members?.[0]?.entryAddress || "";
     const groupEntryItems =
       rule.forwardGroupId && !isForwardChainGroup(group)
         ? getForwardGroupEntryAddresses(group)
@@ -10696,6 +10762,7 @@ function RulesContent() {
                               setForm({
                                 ...form,
                                 forwardGroupId: nextGroupId,
+                                ...templateChainRange,
                                 forwardType: getForwardGroupRuleForwardType(
                                   group,
                                   form.forwardType,
@@ -10765,7 +10832,30 @@ function RulesContent() {
                             暂无可用端口转发，请先在链路管理中创建并启用。
                           </p>
                         )}
-                      {selectedForwardGroup && (
+                      {selectedChainPath && (
+                        <ForwardChainRangeFields
+                          value={chainRangePayload}
+                          onChange={range => {
+                            latestPortCheckRef.current += 1;
+                            setPortStatus("idle");
+                            setForm(prev => ({ ...prev, chainStartMemberId: range.chainStartMemberId ?? null, chainEndMemberId: range.chainEndMemberId ?? null }));
+                          }}
+                          options={selectedChainPath.orderedMembers.map(member => {
+                            const hostId = Number(member.hostId || 0);
+                            const host = hostById.get(hostId) || member.host || { id: hostId, name: getForwardGroupMemberLabel(member) };
+                            return {
+                              id: Number(member.id), name: getHostOptionName(host), label: renderHostStatusLabel(host),
+                              enabled: forwardChainMemberEnabled(member.isEnabled),
+                              canStart: (user?.role === "admin" || hostById.has(hostId)) && !!(getHostEntryAddress(host) || member.entryAddress),
+                            };
+                          })}
+                          activeMemberIds={selectedChainPath.members.map(member => Number(member.id))}
+                          entryGroupName={selectedChainEntryGroup?.name}
+                          error={chainRangeError}
+                          entryChange={editedChainEntryChange}
+                        />
+                      )}
+                      {selectedForwardGroup && !selectedChainPath && (
                         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           {(selectedForwardGroup.members || [])
                             .slice(0, 4)
@@ -11008,9 +11098,9 @@ function RulesContent() {
                       <Label>源端口</Label>
                       <span
                         className="truncate text-xs text-muted-foreground"
-                        title={`允许端口范围: ${sourcePortRangeText}`}
+                        title={`允许端口范围: ${actualSourcePortRangeText}`}
                       >
-                        {sourcePortRangeText}
+                        {actualSourcePortRangeText}
                       </span>
                     </div>
                     <div className="flex gap-2">
@@ -11122,8 +11212,7 @@ function RulesContent() {
                                 value={String(result.id)}
                               >
                                 {group?.name || "转发链"} / {result.name} ·{" "}
-                                {result.targetIp || "未解析 IP"}:
-                                {Number(result.sourcePort || 0) || "-"}
+                                {formatAddressWithPort(getForwardChainEntryAddresses(group, result)[0]?.value || "未解析入口", Number(result.sourcePort || 0) || "-")}
                               </SelectItem>
                             );
                           })}
@@ -11398,7 +11487,7 @@ function RulesContent() {
                 {user?.role === "admin" && (!selectingHy2Landing || publication.enabled) && (form.routeMode === "local" || form.routeMode === "chain" || publication.enabled) && <RuleSubscriptionPublisher
                   value={publication} onChange={setPublication} expanded={publicationExpanded} onExpandedChange={setPublicationExpanded}
                   ruleName={form.name.trim() || suggestedRuleName}
-                  source={{ ruleId: editingId || undefined, hostId: form.hostId, forwardGroupId: form.routeMode === "local" || form.routeMode === "chain" ? form.forwardGroupId : null, tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null, targetRuleId: form.targetRuleId, targetLandingServiceId: form.targetLandingServiceId, sourcePort: form.sourcePort }}
+                  source={{ ...chainRangePayload, ruleId: editingId || undefined, hostId: form.hostId, forwardGroupId: form.routeMode === "local" || form.routeMode === "chain" ? form.forwardGroupId : null, tunnelId: form.routeMode === "tunnel" ? form.tunnelId : null, targetRuleId: form.targetRuleId, targetLandingServiceId: form.targetLandingServiceId, sourcePort: form.sourcePort }}
                   loading={publicationLoading} loadError={!!editingId && publicationQuery.isError}
                   nodeId={editingId ? publicationQuery.data?.nodeId : undefined} status={editingId ? publicationQuery.data?.status : undefined}
                   error={editingId ? publicationQuery.data?.error : undefined} conflictNodeIds={editingId ? publicationQuery.data?.conflictNodeIds : undefined}
@@ -11421,6 +11510,7 @@ function RulesContent() {
                     !form.targetIp ||
                     !form.targetPort ||
                     portStatus === "used" ||
+                    !!chainRangeError ||
                     (form.routeMode === "local" && !canUseLocalForward) ||
                     (form.routeMode === "tunnel" && !form.tunnelId) ||
                     (isForwardGroupRouteMode && !form.forwardGroupId) ||

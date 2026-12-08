@@ -74,6 +74,7 @@ import {
 import { handleHostAddressChanged, hostIngressAddress, refreshAgentsAffectedByHostAddress } from "./hostAddressRuntime";
 import { isHostStatusOnline, notifyHostOnlineIfNeeded } from "./hostStatusNotifier";
 import { normalizeLinkProbeMethod, ruleLatencyProbeMethodForRule } from "@shared/latencyProbe";
+import { resolveForwardChainRange } from "@shared/forwardChainRange";
 import { buildPluginHostAssetSyncActions } from "./repositories/pluginRepository";
 import {
   forwardRuleProtocols,
@@ -2052,7 +2053,12 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       db.getTunnelsByHost(host.id),
       getForwardProtocolSettings(),
     ]);
-    const rules = await gateForwardRulesForRuntime(rawRules as any[]);
+    const gateSavedForward = db.createSavedForwardChainRuntimeGate();
+    const gateRuntimeRules = async (rows: any[]) => {
+      const authorized = await gateForwardRulesForRuntime(rows);
+      return authorized.some(rule => rule.targetRuleId) ? mapWithConcurrency(authorized, 16, gateSavedForward) : authorized;
+    };
+    const rules = await gateRuntimeRules(rawRules as any[]);
     const actions: any[] = [];
     // Landing services intentionally live outside forward_rules: a host can
     // run several SS endpoints, and none of them is a forwarding listener.
@@ -2346,17 +2352,15 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const resolveForwardChainTarget = async (rule: any) => {
       const groupId = Number(rule?.forwardGroupId || 0);
       const memberId = Number(rule?.forwardGroupMemberId || 0);
-      if (!groupId || !memberId) return null;
+      if (!groupId || !memberId || runtimeBool(rule.pendingDelete) || !runtimeBool(rule.isEnabled)) return null;
       const group = await getForwardChainGroup(groupId);
-      if (String((group as any)?.groupMode || "") !== "chain") return null;
-      const members = [...(((group as any).members || []) as any[])]
-        .filter((member: any) => runtimeBool(member?.isEnabled))
-        .sort((a: any, b: any) => Number(a.priority) - Number(b.priority));
+      if (String(group?.groupMode || "") !== "chain") return null;
+      const { members, entryGroupId, error } = resolveForwardChainRange(group, rule);
+      if (error) return null;
       const memberIdx = members.findIndex((member: any) => Number(member.id) === memberId);
       if (memberIdx < 0) return null;
       const currentMember = members[memberIdx] as any;
       if (memberIdx === 0 && Number(rule.hostId || 0) !== Number(currentMember.hostId || 0)) {
-        const entryGroupId = Number((group as any)?.entryGroupId || 0);
         if (!entryGroupId) return null;
         const entryGroup = await getForwardChainGroup(entryGroupId);
         const isEntryGroupHost = !!entryGroup
@@ -2503,7 +2507,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       Number(host.id),
       (hostTunnels as any[]).map((tunnel: any) => Number(tunnel.id)),
     );
-    const agentAllRules = await gateForwardRulesForRuntime(rawAgentAllRules as any[]);
+    const agentAllRules = await gateRuntimeRules(rawAgentAllRules as any[]);
     const forwardGroupHealthConfigs = await db.getForwardGroupHealthConfigs(([...agentAllRules, ...agentHostRules] as any[])
       .map((rule: any) => Number(rule?.forwardGroupId || 0)));
     const forwardGroupRuntimeConfigById = new Map((forwardGroupHealthConfigs as any[])

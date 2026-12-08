@@ -52,6 +52,7 @@ export function resolveForwardRuleVisualStatus(input: {
   groupEnabled: boolean;
   groupConfigStatus: ForwardGroupConfigStatus;
   runtimeStatus?: string | null;
+  rangeError?: string | null;
   runningCount?: number;
   expectedCount?: number;
   latestLatencyMs?: number | null;
@@ -66,6 +67,7 @@ export function resolveForwardRuleVisualStatus(input: {
   if (!input.ruleEnabled || !input.groupEnabled || input.groupConfigStatus === "disabled") {
     return { state: "disabled", title: "规则已停用" };
   }
+  if (input.rangeError) return { state: "error", title: input.rangeError };
   if (input.sourceAgentOnline === false) {
     return { state: "pending", title: "Agent 离线，当前部署状态无法确认" };
   }
@@ -119,7 +121,7 @@ type RuleDeploymentRecord = {
   pendingDelete?: unknown;
   resourceAccessAllowed?: boolean;
   protocolBlockReason?: string | null;
-  groupRuntime?: { status?: string; runningRuleCount?: number; expectedRuleCount?: number } | null;
+  groupRuntime?: { status?: string; runningRuleCount?: number; expectedRuleCount?: number; rangeError?: string } | null;
 };
 
 function deploymentFlag(value: unknown) {
@@ -138,6 +140,7 @@ export function resolveReportedRuleDeployment(rule?: RuleDeploymentRecord | null
     groupEnabled: true,
     groupConfigStatus: "available",
     runtimeStatus: rule.groupRuntime?.status,
+    rangeError: rule.groupRuntime?.rangeError,
     runningCount: rule.groupRuntime?.runningRuleCount,
     expectedCount: rule.groupRuntime?.expectedRuleCount,
   });

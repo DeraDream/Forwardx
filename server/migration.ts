@@ -1290,9 +1290,15 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
       row.targetLandingServiceId = mapOptionalId(maps, "landing_services", source.targetLandingServiceId);
       row.targetLandingGroupId = mapOptionalId(maps, "landing_groups", source.targetLandingGroupId);
       row.landingSwitchPending = null; // An in-flight Agent action belongs to the source installation.
+      row.targetRuleId = null; // Filled after all forward rule IDs have been mapped.
       row.forwardGroupId = mapOptionalId(maps, "forward_groups", source.forwardGroupId);
       row.forwardGroupRuleId = null;
       row.forwardGroupMemberId = mapOptionalId(maps, "forward_group_members", source.forwardGroupMemberId);
+      row.chainStartMemberId = mapOptionalId(maps, "forward_group_members", source.chainStartMemberId);
+      row.chainEndMemberId = mapOptionalId(maps, "forward_group_members", source.chainEndMemberId);
+      if ((source.chainStartMemberId && !row.chainStartMemberId) || (source.chainEndMemberId && !row.chainEndMemberId)) {
+        throw new Error("转发链规则的起止节点未导入，不能改为完整链路");
+      }
       row.isRunning = false;
       row.pendingDelete = source.pendingDelete ?? false;
       return { row };
@@ -1699,6 +1705,8 @@ async function fixDeferredForwardGroupReferences(snapshot: MigrationSnapshot, ma
   const groupUpdates: Array<{ id: number; value: number }> = [];
   const memberUpdates: Array<{ id: number; value: number }> = [];
   const ruleUpdates: Array<{ id: number; value: number }> = [];
+  const targetUpdates: Array<{ id: number; value: number }> = [];
+  const rulesMissingTarget: number[] = [];
   const errors: string[] = [];
   for (const group of sortedSnapshotRows(snapshot, "forward_groups")) {
     const nextId = mapId(maps, "forward_groups", group.id);
@@ -1728,6 +1736,12 @@ async function fixDeferredForwardGroupReferences(snapshot: MigrationSnapshot, ma
     try {
       const forwardGroupRuleId = mapOptionalId(maps, "forward_rules", rule.forwardGroupRuleId);
       if (forwardGroupRuleId) ruleUpdates.push({ id: nextId, value: forwardGroupRuleId });
+      const targetRuleId = mapOptionalId(maps, "forward_rules", rule.targetRuleId);
+      if (targetRuleId) targetUpdates.push({ id: nextId, value: targetRuleId });
+      else if (Number(rule.targetRuleId) > 0) {
+        rulesMissingTarget.push(nextId);
+        errors.push(`forward_rules#${rule.id}: 引用的已完成转发未导入，已停用此规则`);
+      }
     } catch (error) {
       errors.push(`forward_rules#${rule.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1737,6 +1751,11 @@ async function fixDeferredForwardGroupReferences(snapshot: MigrationSnapshot, ma
     await updateMappedColumn("forward_groups", "activeMemberId", groupUpdates);
     await updateMappedColumn("forward_group_members", "ruleId", memberUpdates);
     await updateMappedColumn("forward_rules", "forwardGroupRuleId", ruleUpdates);
+    await updateMappedColumn("forward_rules", "targetRuleId", targetUpdates);
+    for (const ids of chunkValues(rulesMissingTarget, MIGRATION_ID_BATCH_SIZE)) {
+      const placeholders = ids.map(() => "?").join(", ");
+      await executeRaw(`UPDATE ${quote("forward_rules")} SET ${quote("isEnabled")} = ? WHERE ${quote("id")} IN (${placeholders}) OR ${quote("forwardGroupRuleId")} IN (${placeholders})`, [normalizeValue(false), ...ids, ...ids]);
+    }
   });
   if (errors.length > 0) throw new Error(`${errors.length} 条延迟关联无法恢复；${errors.slice(0, 3).join("；")}`);
 }

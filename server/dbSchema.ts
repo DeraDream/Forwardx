@@ -362,6 +362,7 @@ const tables: TableDef[] = [
       c("gostMode", "varchar", { length: 32, notNull: true, default: "direct" }), c("gostRelayHost", "text"), c("gostRelayPort", "int"),
       c("tunnelId", "int"), c("tunnelExitPort", "int"),
       c("forwardGroupId", "int"), c("forwardGroupRuleId", "int"), c("forwardGroupMemberId", "int"),
+      c("chainStartMemberId", "int"), c("chainEndMemberId", "int"),
       c("isForwardGroupTemplate", "bool", { notNull: true, default: false }),
       c("sourcePort", "int", { notNull: true }), c("targetIp", "text", { notNull: true }),
       c("targetPort", "int", { notNull: true }),

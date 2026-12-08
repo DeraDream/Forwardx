@@ -339,7 +339,13 @@ export function clearLinkAccessScopeCache() {
 export function canUseForwardRuleResource(rule: any, scope: LinkAccessScope | null) {
   if (!scope) return true;
   const groupId = positiveId(rule?.forwardGroupId);
-  if (groupId > 0) return (scope.useGroupIds || scope.groupIds).has(groupId);
+  if (groupId > 0) {
+    if (!(scope.useGroupIds || scope.groupIds).has(groupId)) return false;
+    if (rule?.chainStartMemberId && rule?.isForwardGroupTemplate) {
+      return (scope.useHostIds || scope.hostIds).has(positiveId(rule.hostId));
+    }
+    return true;
+  }
   const tunnelId = positiveId(rule?.tunnelId);
   if (tunnelId > 0) return (scope.useTunnelIds || scope.tunnelIds).has(tunnelId);
   const hostId = positiveId(rule?.hostId);
@@ -374,11 +380,22 @@ export async function gateForwardRulesForRuntime<T extends Record<string, any>>(
     return [userId, await getLinkAccessScope({ id: userId, role })] as const;
   }));
   const scopeByUserId = new Map(scopeEntries);
+  const startIds = [...new Set(rules.filter(rule => scopeByUserId.get(positiveId(rule.userId)))
+    .map(rule => positiveId(rule.chainStartMemberId)).filter(Boolean))];
+  const starts = new Map<number, { hostId: number; groupId: number }>();
+  for (let index = 0; index < startIds.length; index += 200) {
+    const rows = await db.select({ id: forwardGroupMembers.id, hostId: forwardGroupMembers.hostId, groupId: forwardGroupMembers.groupId })
+      .from(forwardGroupMembers).where(inArray(forwardGroupMembers.id, startIds.slice(index, index + 200)));
+    for (const row of rows) starts.set(Number(row.id), { hostId: Number(row.hostId), groupId: Number(row.groupId) });
+  }
 
   return rules.map((rule) => {
     const userId = positiveId(rule?.userId);
     const scope = scopeByUserId.get(userId);
-    const allowed = scope !== undefined && canUseForwardRuleResource(rule, scope);
+    const startId = positiveId(rule.chainStartMemberId);
+    const start = starts.get(startId);
+    const allowed = scope !== undefined && canUseForwardRuleResource(rule, scope)
+      && (!scope || !startId || (start?.groupId === Number(rule.forwardGroupId) && (scope.useHostIds || scope.hostIds).has(start.hostId)));
     if (allowed) return rule;
     return { ...rule, isEnabled: false, resourceAccessDenied: true };
   });

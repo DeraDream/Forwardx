@@ -36,6 +36,7 @@ import { trafficBillingUserLockKey, withKeyedTaskLock } from "./keyedTaskLock";
 import { isTunnelRelayFailover, tunnelRelayCandidates } from "../shared/tunnelRelay";
 import { exitGroupUsesMultipleExits } from "../shared/exitStrategy";
 import { isRuleLatencyReportMethodCompatible } from "../shared/latencyProbe";
+import { resolveForwardChainRange } from "../shared/forwardChainRange";
 import { completeSupportBundleHost } from "./supportBundle";
 import { receiveReadOnlyCheckReport } from "./agentReadOnlyCheckTasks";
 import {
@@ -128,10 +129,7 @@ export function shouldAccountForwardRuleTraffic(rule: any, group: any | null) {
   const memberId = Number(rule?.forwardGroupMemberId || 0);
   if (!groupId || !templateId || !memberId) return true;
   if (String(group?.groupMode || "failover") !== "chain") return true;
-  const members = [...(group.members || [])]
-    .filter((member: any) => !!member.isEnabled)
-    .sort((a: any, b: any) => Number(a.priority) - Number(b.priority));
-  const firstMember = members[0] as any;
+  const firstMember = resolveForwardChainRange<any>(group, rule).members[0];
   if (Number(firstMember?.id || 0) !== memberId) return false;
   const firstHostId = Number(firstMember?.hostId || 0);
   if (!firstHostId) return true;

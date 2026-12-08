@@ -457,6 +457,9 @@ export const forwardRules = table("forward_rules", {
   forwardGroupId: int("forwardGroupId"),
   forwardGroupRuleId: int("forwardGroupRuleId"),
   forwardGroupMemberId: int("forwardGroupMemberId"),
+  // A null endpoint inherits the chain's existing first/last hop.
+  chainStartMemberId: int("chainStartMemberId"),
+  chainEndMemberId: int("chainEndMemberId"),
   isForwardGroupTemplate: boolean("isForwardGroupTemplate").notNull().default(false),
   sourcePort: int("sourcePort").notNull(),
   targetIp: text("targetIp").notNull(),

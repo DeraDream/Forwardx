@@ -8,7 +8,9 @@ import { toast } from "sonner";
 import { usePendingPublicationAdoption } from "@/hooks/usePendingPublicationAdoption";
 import { rulePublicationNodeHref, type RulePublicationInput } from "@shared/rulePublication";
 
-type Source = { ruleId?: number; hostId?: number | null; forwardGroupId?: number | null; tunnelId?: number | null; targetRuleId?: number | null; targetLandingServiceId?: number | null; sourcePort: number };
+import type { ForwardChainRange } from "@shared/forwardChainRange";
+
+type Source = ForwardChainRange & { ruleId?: number; hostId?: number | null; forwardGroupId?: number | null; tunnelId?: number | null; targetRuleId?: number | null; targetLandingServiceId?: number | null; sourcePort: number };
 type Props = {
   value: RulePublicationInput; onChange: (value: RulePublicationInput) => void;
   expanded: boolean; onExpandedChange: (value: boolean) => void;

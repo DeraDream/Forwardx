@@ -365,6 +365,8 @@ test("incremental structured migration batches generated IDs and keeps valid rul
         id: 300 + index,
         hostId: 100,
         name: "incremental-rule-" + index,
+        ...(index === 0 ? { forwardGroupId: 250, chainStartMemberId: 501, chainEndMemberId: 501, isForwardGroupTemplate: true }
+          : index === 1 ? { targetRuleId: 300 } : {}),
         forwardType: "gost",
         protocol: index % 2 === 0 ? "tcp" : "udp",
         sourcePort: 16_000 + index,
@@ -382,7 +384,15 @@ test("incremental structured migration batches generated IDs and keeps valid rul
         dataScope: "essential",
         tables: {
           users: [{ id: 10, username: "admin", password: "source", role: "admin" }],
-          hosts: [{ id: 100, name: "new-edge", ip: "198.51.100.10", userId: 10, agentToken: "new-token", isOnline: true }],
+          hosts: [
+            { id: 100, name: "new-edge", ip: "198.51.100.10", userId: 10, agentToken: "new-token", isOnline: true },
+            { id: 101, name: "chain-exit", ip: "198.51.100.11", userId: 10 },
+          ],
+          forward_groups: [{ id: 250, name: "chain", groupType: "host", groupMode: "chain", targetIp: "0.0.0.0", userId: 10 }],
+          forward_group_members: [
+            { id: 501, groupId: 250, memberType: "host", hostId: 100, priority: 0 },
+            { id: 502, groupId: 250, memberType: "host", hostId: 101, priority: 1 },
+          ],
           forward_rules: [
             ...rules,
             { id: 99_999, hostId: 100, name: null, forwardType: "gost", protocol: "tcp", sourcePort: 30_000, targetIp: "invalid.example.com", targetPort: 443, userId: 10 },
@@ -411,6 +421,12 @@ test("incremental structured migration batches generated IDs and keeps valid rul
       assert.equal(firstRule.hostId, importedIds.hosts[100]);
       assert.equal(firstRule.userId, 1);
       assert.equal(importedIds.forwardRules[300], firstRule.id);
+      const [mappedAnchor] = await runtime.queryRaw('SELECT id FROM forward_group_members WHERE "hostId" = ?', [firstRule.hostId]);
+      assert.ok(mappedAnchor.id !== 501, "incremental import should allocate new member IDs");
+      const [range] = await runtime.queryRaw('SELECT "chainStartMemberId", "chainEndMemberId" FROM forward_rules WHERE id = ?', [firstRule.id]);
+      assert.deepEqual(range, { chainStartMemberId: mappedAnchor.id, chainEndMemberId: mappedAnchor.id });
+      const [ref] = await runtime.queryRaw('SELECT "targetRuleId" FROM forward_rules WHERE id = ?', [importedIds.forwardRules[301]]);
+      assert.equal(ref.targetRuleId, firstRule.id);
       assert.ok(Date.now() - startedAt < 15_000, "3,000-rule incremental migration exceeded 15 seconds");
     } finally {
       await runtime.closeDatabase();

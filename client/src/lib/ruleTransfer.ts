@@ -21,6 +21,7 @@ export type RuleTransferFileRule = {
   targetIp: string;
   targetPort: number;
   targetRuleId?: number | null;
+  chainRange?: { forwardGroupId: number; chainStartMemberId: number | null; chainEndMemberId: number | null };
   isEnabled: boolean;
   telegramErrorNotifyEnabled?: boolean;
   proxyProtocolReceive: boolean;
@@ -74,6 +75,11 @@ const ruleTransferRuleSchema = z.object({
   sourcePort: z.number().int().min(0).max(65535),
   targetIp: targetHostSchema,
   targetPort: z.number().int().min(1).max(65535),
+  chainRange: z.object({
+    forwardGroupId: z.number().int().positive(),
+    chainStartMemberId: z.number().int().positive().nullable(),
+    chainEndMemberId: z.number().int().positive().nullable(),
+  }).optional(),
   isEnabled: z.boolean().optional().default(true),
   telegramErrorNotifyEnabled: z.boolean().optional().default(false),
   proxyProtocolReceive: z.boolean().optional().default(false),
