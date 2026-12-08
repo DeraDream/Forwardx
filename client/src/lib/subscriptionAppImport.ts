@@ -16,6 +16,12 @@ export function loonSubscriptionImportUrl(subscriptionUrl: string) {
   return `loon://import?sub=${encodeURIComponent(checkedSubscriptionUrl(subscriptionUrl))}`;
 }
 
+export function surgeProfileImportUrl(subscriptionUrl: string) {
+  // Surge's documented scheme installs a complete managed configuration,
+  // not a module or a node-only subscription. Keep the nested URL intact.
+  return `surge:///install-config?url=${encodeURIComponent(checkedSubscriptionUrl(subscriptionUrl))}`;
+}
+
 export function stashSubscriptionImportUrl(subscriptionUrl: string) {
   return `stash://install-config?url=${encodeURIComponent(checkedSubscriptionUrl(subscriptionUrl))}`;
 }

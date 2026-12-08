@@ -25,7 +25,7 @@ import { TemplateImportDialog } from "@/components/subscriptions/TemplateImportD
 import { TemplateVisualEditorDialog } from "@/components/subscriptions/TemplateVisualEditorDialog";
 import { parseDocument as parseYamlDocument } from "yaml";
 import { cn } from "@/lib/utils";
-import { clashSubscriptionImportUrl, egernProfileImportUrl, loonSubscriptionImportUrl, shadowrocketSubscriptionImportUrl, stashSubscriptionImportUrl } from "@/lib/subscriptionAppImport";
+import { clashSubscriptionImportUrl, egernProfileImportUrl, loonSubscriptionImportUrl, shadowrocketSubscriptionImportUrl, stashSubscriptionImportUrl, surgeProfileImportUrl } from "@/lib/subscriptionAppImport";
 import { detectIniClient } from "@/components/subscriptions/iniTemplate";
 import { toast } from "sonner";
 import { Activity, Clock3, Copy, Database, Ellipsis, ExternalLink, FileCode2, FileText, FolderPlus, LayoutGrid, Link2, List, Loader2, MonitorSmartphone, Network, Pencil, Plus, Power, RefreshCw, Search, Server, Trash2, Upload, UsersRound } from "lucide-react";
@@ -1189,7 +1189,7 @@ export default function SubscriptionCenterPage() {
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 via-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/25"><Link2 className="h-4 w-4" /></div>
               <div className="min-w-0 space-y-1 pr-7">
                 <DialogTitle className="break-words text-base tracking-tight">{clientSubscription?.Name || "订阅"} · 客户端地址</DialogTitle>
-                <DialogDescription className="text-xs">选择客户端专用地址并复制到对应客户端中。</DialogDescription>
+                <DialogDescription className="text-xs">复制订阅地址，或一键导入对应客户端。</DialogDescription>
               </div>
             </DialogHeader>
             <div className="relative min-h-0 space-y-3 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-5">
@@ -1205,6 +1205,8 @@ export default function SubscriptionCenterPage() {
                   { name: "导入 Shadowrocket", href: shadowrocketSubscriptionImportUrl(subscriptionUrl(clientSubscription, "v2ray")), className: "border-orange-200 bg-orange-50/80 text-orange-800 dark:border-orange-500/35 dark:bg-orange-500/10 dark:text-orange-200" },
                 ] : client === "loon" ? [
                   { name: "导入 Loon", href: loonSubscriptionImportUrl(subscriptionUrl(clientSubscription, client)), className: "border-emerald-300 bg-emerald-500/10 text-emerald-800 dark:border-emerald-500/40 dark:text-emerald-200" },
+                ] : client === "surge" ? [
+                  { name: "导入 Surge", href: surgeProfileImportUrl(subscriptionUrl(clientSubscription, "surge")), className: "border-amber-300 bg-amber-500/10 text-amber-800 dark:border-amber-500/40 dark:text-amber-200" },
                 ] : client === "egern" ? [
                   { name: "导入 Egern", href: egernProfileImportUrl(subscriptionUrl(clientSubscription, client), clientSubscription.Name), className: "border-violet-300 bg-violet-500/10 text-violet-800 dark:border-violet-500/40 dark:text-violet-200" },
                 ] : [];
@@ -1214,6 +1216,7 @@ export default function SubscriptionCenterPage() {
                     <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 rounded-lg bg-background/95 px-2.5 text-xs" onClick={() => void copySubscriptionUrl(clientSubscription, client)}><Copy className="h-3.5 w-3.5" />复制</Button>
                   </div>
                   <Input readOnly value={subscriptionUrl(clientSubscription, client)} className="h-9 bg-background/95 font-mono text-xs dark:bg-slate-950/85" onFocus={(event) => event.currentTarget.select()} />
+                  {client === "surge" && <p className="mt-2 text-[11px] text-muted-foreground">需安装 Surge；点击后由 App 确认导入配置。</p>}
                   {client === "egern" && <p className="mt-2 text-[11px] text-muted-foreground">通过 Egern 官方链接导入；如未跳转 App，会打开官方网页。订阅地址含访问凭证。</p>}
                   {launchers.length > 0 && <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
                     <span className="text-[11px] font-medium text-muted-foreground">一键导入</span>

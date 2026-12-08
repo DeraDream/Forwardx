@@ -1,5 +1,19 @@
-import { useEffect, useState } from "react";
-import { GripVertical, Link2, Plus } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  ChevronDown,
+  ChevronUp,
+  GripVertical,
+  Link2,
+  Pencil,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import {
+  SurgeInlineRuleSetCard,
+  SurgeRuleRow,
+  SurgeRuleTableHeader,
+} from "./SurgeEditorLists";
+import { surgeRuleCategory, type SurgeRuleCategory } from "./surgeEditorView";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -55,6 +69,7 @@ type Props = {
   onDirtyChange: (dirty: boolean) => void;
   onOpenRuleSet?: (name: string) => void;
   onFocusLine?: (line: number) => void;
+  onPreviewChange?: (draft: string) => void;
 };
 const selectClass =
   "h-10 min-w-0 rounded border border-input bg-background px-2 text-sm";
@@ -228,7 +243,25 @@ function GroupCard({
   onRename,
   onDelete,
   onReferences,
+  expanded,
+  onToggle,
+  leading,
+  onMove,
+  first,
+  last,
+  ruleCount,
+  referenceCount,
+  children,
 }: {
+  expanded: boolean;
+  onToggle: () => void;
+  leading: ReactNode;
+  onMove: (direction: -1 | 1) => void;
+  first: boolean;
+  last: boolean;
+  ruleCount: number;
+  referenceCount: number;
+  children?: ReactNode;
   group: SurgeGroup;
   targets: string[];
   onChange: (group: SurgeGroup) => void;
@@ -236,7 +269,6 @@ function GroupCard({
   onDelete: () => void;
   onReferences: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const subnet = ["subnet", "ssid"].includes(group.type);
   const field = (key: string, label: string) => (
     <label key={key} className="grid gap-1 text-xs">
@@ -250,31 +282,84 @@ function GroupCard({
     </label>
   );
   return (
-    <article className="min-w-0 flex-1 space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <article className="min-w-0 overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div
+        className="flex min-h-14 items-center gap-2 px-3"
+        data-testid="surge-group-header"
+      >
+        {leading}
         <button
           type="button"
-          className="min-w-20 flex-1 text-left font-semibold"
-          onClick={() => setExpanded(!expanded)}
+          aria-label={`展开策略组 ${group.name}`}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          onClick={onToggle}
         >
-          {expanded ? "▾" : "▸"} {group.name}{" "}
-          <small className="font-normal text-muted-foreground">
+          <strong className="truncate text-sm">{group.name}</strong>
+          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
             {groupLabels[group.type] || group.type}
-          </small>
+          </span>
+          <span className="hidden min-w-0 truncate font-mono text-[10px] text-muted-foreground sm:inline">
+            · {ruleCount} 条规则 · {group.members.length} 个成员
+          </span>
+          {expanded ? (
+            <ChevronUp className="ml-auto size-4 shrink-0" />
+          ) : (
+            <ChevronDown className="ml-auto size-4 shrink-0" />
+          )}
         </button>
-        <Button size="sm" variant="ghost" onClick={onReferences}>
-          <Link2 className="mr-1 size-3" />
-          引用
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0"
+          disabled={first}
+          aria-label={`上移策略组 ${group.name}`}
+          onClick={() => onMove(-1)}
+        >
+          <ChevronUp className="size-4" />
         </Button>
-        <Button size="sm" variant="outline" onClick={onRename}>
-          重命名
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0"
+          disabled={last}
+          aria-label={`下移策略组 ${group.name}`}
+          onClick={() => onMove(1)}
+        >
+          <ChevronDown className="size-4" />
         </Button>
-        <Button size="sm" variant="ghost" onClick={onDelete}>
-          删除
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0"
+          aria-label={`查看策略组 ${group.name} 的引用`}
+          title={`引用 ${referenceCount} 次`}
+          onClick={onReferences}
+        >
+          <Link2 className="size-3.5" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0"
+          aria-label={`重命名策略组 ${group.name}`}
+          title="重命名并同步引用"
+          onClick={onRename}
+        >
+          <Pencil className="size-3.5" />
+        </Button>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="size-7 shrink-0 text-destructive"
+          aria-label={`删除策略组 ${group.name}`}
+          onClick={onDelete}
+        >
+          <Trash2 className="size-3.5" />
         </Button>
       </div>
       {expanded && (
-        <>
+        <div className="space-y-4 border-t border-border bg-muted/20 p-4">
           <label className="grid gap-1 text-xs">
             策略组类型
             <select
@@ -386,7 +471,8 @@ function GroupCard({
           <code className="block break-all rounded bg-muted p-2 text-xs">
             {encodeSurgeGroup(group)}
           </code>
-        </>
+          {children}
+        </div>
       )}
     </article>
   );
@@ -561,10 +647,13 @@ export function SurgeVisualEditor({
   onDirtyChange,
   onOpenRuleSet,
   onFocusLine,
+  onPreviewChange,
 }: Props) {
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<SurgeRuleCategory>("all");
+  const [expandedGroups, setExpandedGroups] = useState<string[]>([]);
   const [ruleEditor, setRuleEditor] = useState<SurgeRule | null>(null);
   const [rename, setRename] = useState<{
     previous: string;
@@ -586,6 +675,9 @@ export function SurgeVisualEditor({
     setError("");
     onDirtyChange(false);
   }, [value]);
+  useEffect(() => {
+    onPreviewChange?.(draft);
+  }, [draft, onPreviewChange]);
   const dirty = draft !== value;
   const fail = (message: string) => {
     setError(message);
@@ -627,6 +719,15 @@ export function SurgeVisualEditor({
     ),
     view === "groups" ? "surge-groups" : "surge-rules",
   );
+  const ruleSort = usePointerListSort(
+    (from, to) => update(moveSurgeLine(draft, "Rule", from, to)),
+    (index) => (
+      <div className="max-w-xl rounded border bg-card p-3 shadow-xl">
+        {iniSection(draft, "Rule")[index]}
+      </div>
+    ),
+    "surge-rules",
+  );
   const newRule = (type = "DOMAIN-SUFFIX") =>
     setRuleEditor({
       index: -1,
@@ -655,8 +756,12 @@ export function SurgeVisualEditor({
     }));
   const visibleRules = (
     view === "ruleSets" ? surgeRuleSetRules(draft) : rules
-  ).filter((rule) =>
-    encodeSurgeRule(rule).toLowerCase().includes(query.toLowerCase()),
+  ).filter(
+    (rule) =>
+      encodeSurgeRule(rule)
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()) &&
+      (filter === "all" || surgeRuleCategory(rule, targets) === filter),
   );
   const title = {
     groups: "策略组",
@@ -670,120 +775,91 @@ export function SurgeVisualEditor({
     const next = list[position + direction];
     if (next) update(moveSurgeLine(draft, section, index, next.index));
   };
-  const renderRule = (rule: SurgeRule, position: number) => (
-    <article
+  const renderRule = (rule: SurgeRule) => (
+    <SurgeRuleRow
       key={rule.index}
-      data-pointer-sort-index={rule.index}
-      data-pointer-sort-list="surge-rules"
-      className="flex flex-wrap items-center gap-2 rounded border bg-card p-3"
-    >
-      <button
-        type="button"
-        className="touch-none"
-        aria-label={`拖动规则 ${rule.index + 1}`}
-        onPointerDown={(event) => sort.begin(rule.index, event)}
-      >
-        <GripVertical className="size-4" />
-      </button>
-      <span className="rounded bg-primary/10 p-1 font-mono text-xs">
-        {rule.type}
-      </span>
-      <div className="min-w-32 flex-1">
-        <p className="break-all font-mono text-xs">
-          {rule.match || "其余全部流量"}
-        </p>
-        <p className="mt-1 text-xs text-primary">→ {rule.target}</p>
-        {rule.flags.length > 0 && (
-          <p className="mt-1 break-all text-[11px] text-muted-foreground">
-            {rule.flags.join(" · ")}
-          </p>
-        )}
-      </div>
-      <Switch
-        aria-label={`启用规则 ${rule.index + 1}`}
-        checked={!rule.disabled}
-        onCheckedChange={(enabled) =>
-          update(
-            editSurgeLine(
-              draft,
-              "Rule",
-              rule.index,
-              encodeSurgeRule({ ...rule, disabled: !enabled }),
-            ),
-          )
-        }
-      />
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={!position}
-        onClick={() => moveVisible(rule.index, -1)}
-      >
-        ↑
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={position === visibleRules.length - 1}
-        onClick={() => moveVisible(rule.index, 1)}
-      >
-        ↓
-      </Button>
-      <Button variant="outline" size="sm" onClick={() => setRuleEditor(rule)}>
-        编辑
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() =>
-          update(
-            editSurgeLine(
-              draft,
-              "Rule",
-              -1,
-              encodeSurgeRule({ ...rule, index: -1 }),
-            ),
-          )
-        }
-      >
-        复制
-      </Button>
-      {rule.type === "RULE-SET" && inlineSets.includes(rule.match) && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() =>
-            setInlineEditor({
-              previous: rule.match,
-              name: rule.match,
-              body: iniSection(draft, `Ruleset ${rule.match}`).join("\n"),
-            })
-          }
-        >
-          内联内容
-        </Button>
-      )}
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => update(editSurgeLine(draft, "Rule", rule.index, null))}
-      >
-        删除
-      </Button>
-    </article>
+      rule={rule}
+      ordinal={rules.findIndex((item) => item.index === rule.index) + 1}
+      onDrag={(event) => ruleSort.begin(rule.index, event)}
+      onMove={(direction) => {
+        const list =
+          view === "groups"
+            ? rules.filter((item) => item.target === rule.target)
+            : visibleRules;
+        const position = list.findIndex((item) => item.index === rule.index);
+        const next = list[position + direction];
+        if (next) update(moveSurgeLine(draft, "Rule", rule.index, next.index));
+      }}
+      onToggle={(enabled) => {
+        update(
+          editSurgeLine(
+            draft,
+            "Rule",
+            rule.index,
+            encodeSurgeRule({ ...rule, disabled: !enabled }),
+          ),
+        );
+        locate("Rule", rule.index);
+      }}
+      onEdit={() => {
+        locate("Rule", rule.index);
+        setRuleEditor(rule);
+      }}
+      onCopy={() =>
+        update(
+          editSurgeLine(
+            draft,
+            "Rule",
+            -1,
+            encodeSurgeRule({ ...rule, index: -1 }),
+          ),
+        )
+      }
+      onDelete={() => update(editSurgeLine(draft, "Rule", rule.index, null))}
+      onOpenRuleSet={
+        ["RULE-SET", "DOMAIN-SET"].includes(rule.type)
+          ? () => {
+              if (inlineSets.includes(rule.match)) {
+                locate(`Ruleset ${rule.match}`, 0);
+                setInlineEditor({
+                  previous: rule.match,
+                  name: rule.match,
+                  body: iniSection(draft, `Ruleset ${rule.match}`).join("\n"),
+                });
+              } else setRuleEditor(rule);
+            }
+          : undefined
+      }
+    />
   );
   return (
-    <section className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
-      <header className="flex flex-wrap items-center justify-between gap-2">
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-3">
         <div>
-          <h3 className="font-semibold">Surge · {title}</h3>
-          <p className="text-xs text-muted-foreground">
-            原生结构编辑；注释、未知参数及其他分段保持不变。
+          <h3 className="text-sm font-semibold">
+            Surge · {title}{" "}
+            {view !== "modules" && (
+              <span className="ml-1 rounded-full bg-primary/10 px-2 py-0.5 font-mono text-xs text-primary">
+                {view === "groups"
+                  ? groups.length
+                  : view === "ruleSets"
+                    ? inlineSets.length
+                    : rules.length}
+              </span>
+            )}
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {view === "rules"
+              ? "规则从上到下匹配；命中首条即停止。"
+              : view === "ruleSets"
+                ? "管理原生内联规则集、远程来源及流量引用。"
+                : "原生结构编辑；注释、未知参数及其他分段保持不变。"}
           </p>
         </div>
         <div className="flex gap-2">
           <Button
             variant="outline"
+            size="sm"
             disabled={!dirty}
             onClick={() => {
               update(value);
@@ -792,147 +868,182 @@ export function SurgeVisualEditor({
           >
             撤销更改
           </Button>
-          <Button disabled={!dirty} onClick={apply}>
+          <Button size="sm" disabled={!dirty} onClick={apply}>
             应用更改
           </Button>
         </div>
       </header>
-      {error && (
-        <p
-          role="alert"
-          className="rounded border border-destructive/40 p-3 text-sm text-destructive"
-        >
-          {error}
-        </p>
-      )}
-      {cycles.length > 0 && (
-        <p
-          role="alert"
-          className="rounded border border-amber-500/50 p-3 text-sm"
-        >
-          检测到策略组循环引用：
-          {cycles.map((cycle) => cycle.join(" → ")).join("；")}，请修复后应用。
-        </p>
-      )}
-      {view === "modules" ? (
-        <SurgeModuleEditor value={draft} onChange={update} onError={fail} />
-      ) : (
-        <>
-          <div className="flex flex-wrap gap-2">
-            <Input
-              className="max-w-sm"
-              aria-label="搜索 Surge 配置"
-              placeholder="搜索名称、规则内容或目标"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <Button
-              onClick={() =>
-                view === "groups"
-                  ? addGroup()
-                  : newRule(view === "ruleSets" ? "RULE-SET" : "DOMAIN-SUFFIX")
-              }
-            >
-              <Plus className="mr-1 size-4" />
-              {view === "groups"
-                ? "添加策略组"
-                : view === "ruleSets"
-                  ? "添加规则集引用"
-                  : "添加规则"}
-            </Button>
-            {view === "ruleSets" && (
+      <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
+        {error && (
+          <p
+            role="alert"
+            className="rounded border border-destructive/40 p-3 text-sm text-destructive"
+          >
+            {error}
+          </p>
+        )}
+        {cycles.length > 0 && (
+          <p
+            role="alert"
+            className="rounded border border-amber-500/50 p-3 text-sm"
+          >
+            检测到策略组循环引用：
+            {cycles.map((cycle) => cycle.join(" → ")).join("；")}
+            ，请修复后应用。
+          </p>
+        )}
+        {view === "modules" ? (
+          <SurgeModuleEditor value={draft} onChange={update} onError={fail} />
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-2">
+              <Input
+                className="h-8 min-w-40 flex-1 text-xs"
+                aria-label="搜索 Surge 配置"
+                placeholder="搜索名称、规则内容或目标"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {view === "groups" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setExpandedGroups(
+                      expandedGroups.length === groups.length
+                        ? []
+                        : groups.map((group) => group.name),
+                    )
+                  }
+                >
+                  {groups.length > 0 && expandedGroups.length === groups.length
+                    ? "全部收起"
+                    : "全部展开"}
+                </Button>
+              )}
               <Button
-                variant="outline"
+                size="sm"
                 onClick={() =>
-                  setInlineEditor({
-                    previous: "",
-                    name: "",
-                    body: "DOMAIN-SUFFIX,example.com",
-                  })
+                  view === "groups"
+                    ? addGroup()
+                    : newRule(
+                        view === "ruleSets" ? "RULE-SET" : "DOMAIN-SUFFIX",
+                      )
                 }
               >
-                新增内联规则集
+                <Plus className="mr-1 size-4" />
+                {view === "groups"
+                  ? "添加策略组"
+                  : view === "ruleSets"
+                    ? "添加规则集引用"
+                    : "添加规则"}
               </Button>
+              {view === "ruleSets" && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setInlineEditor({
+                      previous: "",
+                      name: "",
+                      body: "DOMAIN-SUFFIX,example.com",
+                    })
+                  }
+                >
+                  新增内联规则集
+                </Button>
+              )}
+            </div>
+            {view === "rules" && (
+              <div className="flex flex-wrap gap-2" aria-label="规则分类筛选">
+                {(
+                  [
+                    ["all", "全部全局"],
+                    ["direct", "DIRECT 直连"],
+                    ["reject", "REJECT 拦截"],
+                    ["orphan", "未归属异常"],
+                  ] as const
+                ).map(([category, label]) => {
+                  const scope = rules;
+                  const count =
+                    category === "all"
+                      ? scope.length
+                      : scope.filter(
+                          (rule) =>
+                            surgeRuleCategory(rule, targets) === category,
+                        ).length;
+                  return (
+                    <Button
+                      key={category}
+                      size="sm"
+                      variant={filter === category ? "secondary" : "outline"}
+                      className={`h-7 text-xs ${category === "direct" ? "border-emerald-500/30 text-emerald-700 dark:text-emerald-300" : category === "reject" ? "border-rose-500/30 text-rose-700 dark:text-rose-300" : ""}`}
+                      onClick={() => setFilter(category)}
+                    >
+                      {label}（{count}）
+                    </Button>
+                  );
+                })}
+              </div>
             )}
-          </div>
-          {view === "groups" && (
-            <p className="text-xs text-muted-foreground">
-              删除策略组会清理嵌套成员引用；子网映射、代理链及 FINAL
-              兜底引用会改为 DIRECT，避免留下无效默认路由。
-            </p>
-          )}
-          {view === "ruleSets" && (
-            <>
-              <p className="rounded border p-3 text-xs text-muted-foreground">
-                Surge 使用 RULE-SET / DOMAIN-SET 引用 URL、文件、内联名称或内置
-                LAN / SYSTEM，不使用 Loon
-                标签。规则集引用的顺序就是实际分流优先级；新增引用默认插在 FINAL
-                之前。
+            {view === "groups" && (
+              <p className="text-xs text-muted-foreground">
+                删除策略组会清理嵌套成员引用；子网映射、代理链及 FINAL
+                兜底引用会改为 DIRECT，避免留下无效默认路由。
               </p>
-              <section className="space-y-2">
-                <h4 className="text-sm font-semibold">
-                  内联规则集 · {inlineSets.length}
-                </h4>
-                {inlineSets
-                  .filter((name) =>
-                    name.toLowerCase().includes(query.toLowerCase()),
-                  )
-                  .map((name) => {
-                    const refs = inlineRuleSetReferences(draft, name);
-                    return (
-                      <article
-                        key={name}
-                        className="flex flex-wrap items-center gap-2 rounded border p-3"
-                      >
-                        <b className="min-w-24 flex-1 text-sm">{name}</b>
-                        <span className="text-xs text-muted-foreground">
-                          {refs.length} 处引用 ·{" "}
-                          {
-                            iniSection(draft, `Ruleset ${name}`).filter(
-                              (line) => line.trim() && !/^\s*[#;]/.test(line),
-                            ).length
-                          }{" "}
-                          行
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
+            )}
+            {view === "ruleSets" && (
+              <>
+                <p className="text-xs text-muted-foreground">
+                  RULE-SET / DOMAIN-SET 保留原生 URL、文件、内联名称或 LAN /
+                  SYSTEM；新增引用放在 FINAL 之前。
+                </p>
+                <section className="space-y-2">
+                  <h4 className="text-sm font-semibold">
+                    内联规则集 · {inlineSets.length}
+                  </h4>
+                  {inlineSets
+                    .filter((name) =>
+                      `${name} ${iniSection(draft, `Ruleset ${name}`).join(" ")}`
+                        .toLowerCase()
+                        .includes(query.trim().toLowerCase()),
+                    )
+                    .map((name) => {
+                      const refs = inlineRuleSetReferences(draft, name);
+                      return (
+                        <SurgeInlineRuleSetCard
+                          key={name}
+                          name={name}
+                          lines={iniSection(draft, `Ruleset ${name}`)}
+                          references={refs.length}
+                          policies={[
+                            ...new Set(
+                              surgeRuleSetRules(draft)
+                                .filter((rule) => rule.match === name)
+                                .map((rule) => rule.target),
+                            ),
+                          ]}
+                          onEdit={() => {
+                            locate(`Ruleset ${name}`, 0);
                             setInlineEditor({
                               previous: name,
                               name,
                               body: iniSection(draft, `Ruleset ${name}`).join(
                                 "\n",
                               ),
-                            })
+                            });
+                          }}
+                          onReferences={() =>
+                            setReferences({ name, inline: true })
                           }
-                        >
-                          编辑内容
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setReferences({ name, inline: true })}
-                        >
-                          引用
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
+                          onRename={() =>
                             setRename({
                               previous: name,
                               next: name,
                               inline: true,
                             })
                           }
-                        >
-                          重命名
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
+                          onDelete={() => {
                             if (
                               window.confirm(
                                 `删除内联规则集「${name}」及其 ${refs.length} 处引用？`,
@@ -940,63 +1051,71 @@ export function SurgeVisualEditor({
                             )
                               update(deleteInlineSurgeRuleSet(draft, name));
                           }}
-                        >
-                          删除
-                        </Button>
-                      </article>
-                    );
-                  })}
-              </section>
-              <h4 className="text-sm font-semibold">
-                外部 / 内置 / 内联引用 · {visibleRules.length}
-              </h4>
-            </>
-          )}
-          <div
-            className="space-y-2"
-            onPointerMove={sort.move}
-            onPointerUp={sort.end}
-            onPointerCancel={sort.end}
-          >
-            {view === "groups"
-              ? groups
+                        />
+                      );
+                    })}
+                </section>
+                <h4 className="text-sm font-semibold">
+                  外部 / 内置 / 内联引用 · {visibleRules.length}
+                </h4>
+              </>
+            )}
+            <div
+              className={
+                view === "groups"
+                  ? "space-y-2"
+                  : "overflow-x-auto rounded-lg border border-border"
+              }
+              onPointerMove={view === "groups" ? sort.move : ruleSort.move}
+              onPointerUp={view === "groups" ? sort.end : ruleSort.end}
+              onPointerCancel={view === "groups" ? sort.end : ruleSort.end}
+            >
+              {view === "groups" ? (
+                groups
                   .filter((group) =>
                     group.name.toLowerCase().includes(query.toLowerCase()),
                   )
                   .map((group) => (
                     <div
-                      key={group.index}
+                      key={group.name}
                       data-pointer-sort-index={group.index}
                       data-pointer-sort-list="surge-groups"
-                      className="flex items-start gap-2 rounded border bg-card p-3"
                     >
-                      <div className="flex flex-col">
-                        <button
-                          type="button"
-                          className="touch-none p-1"
-                          aria-label={`拖动策略组 ${group.name}`}
-                          onPointerDown={(event) =>
-                            sort.begin(group.index, event)
-                          }
-                        >
-                          <GripVertical className="size-4" />
-                        </button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => moveVisible(group.index, -1)}
-                        >
-                          ↑
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => moveVisible(group.index, 1)}
-                        >
-                          ↓
-                        </Button>
-                      </div>
                       <GroupCard
+                        expanded={expandedGroups.includes(group.name)}
+                        onToggle={() =>
+                          setExpandedGroups((names) =>
+                            names.includes(group.name)
+                              ? names.filter((name) => name !== group.name)
+                              : [...names, group.name],
+                          )
+                        }
+                        leading={
+                          <button
+                            type="button"
+                            className="touch-none cursor-grab text-muted-foreground"
+                            aria-label={`拖动策略组 ${group.name}`}
+                            onPointerDown={(event) =>
+                              sort.begin(group.index, event)
+                            }
+                          >
+                            <GripVertical className="size-4" />
+                          </button>
+                        }
+                        onMove={(direction) =>
+                          moveVisible(group.index, direction)
+                        }
+                        first={groups[0]?.index === group.index}
+                        last={groups.at(-1)?.index === group.index}
+                        ruleCount={
+                          rules.filter(
+                            (rule) => unquote(rule.target) === group.name,
+                          ).length
+                        }
+                        referenceCount={counts(group.name).reduce(
+                          (total, entry) => total + entry.count,
+                          0,
+                        )}
                         group={group}
                         targets={targets}
                         onChange={(next) => {
@@ -1015,30 +1134,93 @@ export function SurgeVisualEditor({
                         }
                         onDelete={() => setDeleting(group.name)}
                         onReferences={() => setReferences({ name: group.name })}
-                      />
+                      >
+                        <section className="space-y-2 border-t border-border pt-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <b>
+                              流量规则 ·{" "}
+                              {
+                                rules.filter(
+                                  (rule) => unquote(rule.target) === group.name,
+                                ).length
+                              }
+                            </b>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-xs"
+                              onClick={() =>
+                                setRuleEditor({
+                                  index: -1,
+                                  type: "DOMAIN-SUFFIX",
+                                  match: "",
+                                  target: group.name,
+                                  flags: [],
+                                  disabled: false,
+                                })
+                              }
+                            >
+                              添加规则
+                            </Button>
+                          </div>
+                          <div
+                            className="max-h-64 overflow-auto rounded border border-border"
+                            onPointerMove={ruleSort.move}
+                            onPointerUp={ruleSort.end}
+                            onPointerCancel={ruleSort.end}
+                            role="table"
+                            aria-label={`${group.name} 的关联规则`}
+                          >
+                            <div className="min-w-[760px]">
+                              <SurgeRuleTableHeader />
+                              {rules
+                                .filter(
+                                  (rule) => unquote(rule.target) === group.name,
+                                )
+                                .map(renderRule)}
+                            </div>
+                          </div>
+                        </section>
+                      </GroupCard>
                     </div>
                   ))
-              : visibleRules.map(renderRule)}
-            {sort.overlay}
-          </div>
-          {(view === "groups" ? groups.length : visibleRules.length) === 0 && (
-            <p className="p-5 text-center text-sm text-muted-foreground">
-              暂无匹配项目
-            </p>
-          )}
-          {view === "rules" && onOpenRuleSet && (
-            <Button
-              variant="outline"
-              onClick={() => {
-                if (dirty) fail("请先应用更改，再前往规则集页");
-                else onOpenRuleSet("");
-              }}
-            >
-              前往规则集管理
-            </Button>
-          )}
-        </>
-      )}
+              ) : (
+                <div
+                  className="min-w-[760px]"
+                  role="table"
+                  aria-label={
+                    view === "ruleSets"
+                      ? "Surge 规则集引用列表"
+                      : "Surge 流量规则列表"
+                  }
+                >
+                  <SurgeRuleTableHeader />
+                  {visibleRules.map(renderRule)}
+                </div>
+              )}
+              {sort.overlay}
+              {ruleSort.overlay}
+            </div>
+            {(view === "groups" ? groups.length : visibleRules.length) ===
+              0 && (
+              <p className="p-5 text-center text-sm text-muted-foreground">
+                暂无匹配项目
+              </p>
+            )}
+            {view === "rules" && onOpenRuleSet && (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (dirty) fail("请先应用更改，再前往规则集页");
+                  else onOpenRuleSet("");
+                }}
+              >
+                前往规则集管理
+              </Button>
+            )}
+          </>
+        )}
+      </div>
       {ruleEditor && (
         <SurgeRuleForm
           rule={ruleEditor}

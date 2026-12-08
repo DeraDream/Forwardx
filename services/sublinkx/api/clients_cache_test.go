@@ -47,6 +47,9 @@ func TestNormalizeSubscriptionTemplateConfigUsesEmbeddedDefaults(t *testing.T) {
 	config := node.SqlConfig{}
 	normalizeSubscriptionTemplateConfig(&config)
 
+	if config.Surge != "./template/surge.conf" {
+		t.Fatalf("unexpected Surge default: %q", config.Surge)
+	}
 	if config.Clash != "./template/clash.yaml" {
 		t.Fatalf("unexpected Clash default: %q", config.Clash)
 	}

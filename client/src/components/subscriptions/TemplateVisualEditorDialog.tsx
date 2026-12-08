@@ -49,6 +49,7 @@ import { LoonVisualEditor } from "@/components/subscriptions/LoonVisualEditor";
 import { SurgeVisualEditor } from "./SurgeVisualEditor";
 import { detectIniClient } from "./iniTemplate";
 import { ensureSurgeIdentity, validateSurgeEditorTemplate } from "./surgeTemplateModel";
+import { surgeEditorPreview } from "./surgeEditorView";
 import { RuleSetVisualEditor } from "@/components/subscriptions/RuleSetVisualEditor";
 import { ModuleVisualEditor } from "@/components/subscriptions/ModuleVisualEditor";
 import { useTemplatePhone } from "./templatePhone";
@@ -823,6 +824,19 @@ export function TemplateVisualEditorDialog({
   const [visualSaveConfirmOpen, setVisualSaveConfirmOpen] = useState(false);
   const [saveDiffOpen, setSaveDiffOpen] = useState(false);
   const [externalVisualDirty, setExternalVisualDirty] = useState(false);
+  const [surgePreviewSource, setSurgePreviewSource] = useState(initialText);
+  const [surgePreviewFocus, setSurgePreviewFocus] = useState<{ line: number; nonce: number } | null>(null);
+  const previousSurgePreview = useRef({ mode, text: "" });
+  const surgePreview = useMemo(() => surgeEditorPreview(surgePreviewSource, mode === "visual" || mode === "code" ? "groups" : mode), [surgePreviewSource, mode]);
+  useEffect(() => {
+    const previous = previousSurgePreview.current;
+    previousSurgePreview.current = { mode, text: surgePreview.text };
+    if (previous.mode !== mode) { setSurgePreviewFocus(null); return; }
+    if (!previous.text || previous.text === surgePreview.text) return;
+    const before = previous.text.split("\n");
+    const changed = surgePreview.text.split("\n").findIndex((line, index) => line !== before[index]);
+    setSurgePreviewFocus({ line: Math.max(1, changed + 1), nonce: Date.now() });
+  }, [mode, surgePreview.text]);
   const initialOutputRef = useRef(initialText);
   const previousVisualYamlRef = useRef("");
   const groupDragIndex = useRef<number | null>(null);
@@ -844,6 +858,8 @@ export function TemplateVisualEditorDialog({
     setExternalVisualDirty(false);
     setFilename(initialFilename);
     setSource(initialText);
+    setSurgePreviewSource(initialText);
+    setSurgePreviewFocus(null);
     setGroups(nextGroups);
     setRules(parsed.rules);
     setExpanded([]);
@@ -1201,11 +1217,11 @@ export function TemplateVisualEditorDialog({
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="template-phone-tabs flex items-center justify-between border-b border-border bg-muted/15 px-6 py-2.5"><div className="flex gap-6">{editorTabs}</div><div className="hidden items-center gap-5 font-mono text-[11px] text-muted-foreground md:flex"><span className={`inline-flex items-center gap-2 ${validation.valid ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}`}><i className={`size-2 rounded-full ${validation.valid ? "bg-emerald-500" : "bg-destructive"}`} />{validation.valid ? "语法校验通过" : validation.message}</span><span>UTF-8</span></div></div>
             {templateKind === "surge" && mode !== "code" ? (
-              <div className="grid min-h-0 flex-1 overflow-hidden bg-muted/20 lg:grid-cols-[minmax(420px,1fr)_minmax(420px,.95fr)]">
-                <SurgeVisualEditor key={mode} view={mode === "visual" ? "groups" : mode} value={source} onChange={setSource} onDirtyChange={setExternalVisualDirty} onError={(message) => { if (message) toast.error(message); }} onOpenRuleSet={() => switchEditorMode("ruleSets")} onFocusLine={(line) => setVisualYamlFocus({ line, nonce: Date.now() })} />
-                <section className="hidden min-h-0 flex-col overflow-hidden border-l border-border bg-background lg:flex">
-                  <header className="border-b border-border bg-muted/30 px-4 py-3 text-sm font-semibold">Surge 原生配置预览 · 应用更改后同步</header>
-                  <CodeSurface value={source} language="surge" readOnly focusLine={visualYamlFocus?.line} focusNonce={visualYamlFocus?.nonce} />
+              <div className="grid min-h-0 flex-1 gap-4 overflow-hidden bg-muted/20 p-4 lg:grid-cols-[minmax(0,1.04fr)_minmax(420px,.96fr)]">
+                <SurgeVisualEditor key={mode} view={mode === "visual" ? "groups" : mode} value={source} onChange={setSource} onPreviewChange={setSurgePreviewSource} onDirtyChange={setExternalVisualDirty} onError={(message) => { if (message) toast.error(message); }} onOpenRuleSet={() => switchEditorMode("ruleSets")} onFocusLine={(line) => { const index = surgePreview.sourceLines.indexOf(line); if (index >= 0) setSurgePreviewFocus({ line: index + 1, nonce: Date.now() }); }} />
+                <section className="template-phone-hide hidden min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-background lg:flex" aria-label="Surge 当前列表实时预览">
+                  <header className="flex items-center justify-between border-b border-border bg-muted/30 px-4 py-3"><div><p className="text-sm font-semibold">{mode === "visual" ? "策略组配置预览" : mode === "ruleSets" ? "规则集配置预览" : mode === "rules" ? "实时 INI 生成" : "Surge 模块配置预览"}<span className="ml-1 rounded bg-primary/10 px-1.5 py-0.5 font-mono text-[10px] text-primary">{externalVisualDirty ? "草稿 · 未应用" : "INI 实时同步"}</span></p><p className="mt-0.5 text-xs text-muted-foreground">仅预览当前列表；草稿实时同步，应用更改后写入模板。</p></div><Button variant="ghost" size="icon" className="size-8" aria-label="复制 Surge 当前列表预览" onClick={async () => { try { await navigator.clipboard.writeText(surgePreview.text); toast.success("已复制当前列表预览"); } catch { toast.error("复制失败"); } }}><Copy className="size-4" /></Button></header>
+                  <CodeSurface value={surgePreview.text} language="surge" readOnly focusLine={surgePreviewFocus?.line} focusNonce={surgePreviewFocus?.nonce} />
                 </section>
               </div>
             ) : mode === "modules" && (templateKind === "egern" || templateKind === "loon") ? (

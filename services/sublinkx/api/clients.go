@@ -101,7 +101,8 @@ func GetClient(c *gin.Context) {
 		format = "v2ray"
 	}
 	if err != nil {
-		c.Writer.WriteString(err.Error())
+		c.Header("Cache-Control", "no-store")
+		c.String(http.StatusInternalServerError, "订阅生成失败：%s", err.Error())
 		return
 	}
 	if cacheable {
@@ -219,8 +220,8 @@ func subscriptionCacheKey(c *gin.Context, sub models.Subcription, format string)
 		return "", false
 	}
 	requestFingerprint := ""
-	if format == "egern" {
-		requestFingerprint = Md5(egernSubscriptionURL(c))
+	if format == "egern" || format == "surge" {
+		requestFingerprint = Md5(subscriptionClientURL(c, format))
 	}
 	return fmt.Sprintf(
 		"%d:%s:%s:%s:%s:%s:%s",
@@ -235,6 +236,10 @@ func subscriptionCacheKey(c *gin.Context, sub models.Subcription, format string)
 }
 
 func egernSubscriptionURL(c *gin.Context) string {
+	return subscriptionClientURL(c, "egern")
+}
+
+func subscriptionClientURL(c *gin.Context, client string) string {
 	requestURL := *c.Request.URL
 	requestURL.Scheme = strings.ToLower(forwardedHeaderValue(c.GetHeader("X-Forwarded-Proto")))
 	if requestURL.Scheme != "http" && requestURL.Scheme != "https" {
@@ -249,7 +254,7 @@ func egernSubscriptionURL(c *gin.Context) string {
 		requestURL.Host = c.Request.Host
 	}
 	query := requestURL.Query()
-	query.Set("client", "egern")
+	query.Set("client", client)
 	requestURL.RawQuery = query.Encode()
 	requestURL.Fragment = ""
 	return requestURL.String()
@@ -615,7 +620,8 @@ func buildClashSubscription(c *gin.Context) (subscriptionCacheEntry, error) {
 func GetSurge(c *gin.Context) {
 	resp, err := buildSurgeSubscription(c)
 	if err != nil {
-		c.Writer.WriteString(err.Error())
+		c.Header("Cache-Control", "no-store")
+		c.String(http.StatusInternalServerError, "订阅生成失败：%s", err.Error())
 		return
 	}
 	writeSubscriptionResponse(c, resp)
@@ -785,28 +791,15 @@ func buildSurgeSubscription(c *gin.Context) (subscriptionCacheEntry, error) {
 	if err != nil {
 		return subscriptionCacheEntry{}, fmt.Errorf("配置读取错误")
 	}
-	// log.Println("surge路径:", configs)
-	DecodeClash, err := node.EncodeSurge(urls, configs)
+	normalizeSubscriptionTemplateConfig(&configs)
+	output, err := node.EncodeSurge(urls, configs)
 	if err != nil {
 		return subscriptionCacheEntry{}, err
 	}
-	host := c.Request.Host
-	url := c.Request.URL.String()
-	// 如果包含头部更新信息
-	if strings.Contains(DecodeClash, "#!MANAGED-CONFIG") {
-		return subscriptionCacheEntry{
-			contentType: "text/plain; charset=utf-8",
-			filename:    fmt.Sprintf("%s.conf", subName),
-			nodeCount:   len(urls),
-			body:        []byte(DecodeClash),
-		}, nil
-	}
-	// 否则就插入头部更新信息
-	interval := fmt.Sprintf("#!MANAGED-CONFIG %s interval=86400 strict=false", host+url)
 	return subscriptionCacheEntry{
 		contentType: "text/plain; charset=utf-8",
 		filename:    fmt.Sprintf("%s.conf", subName),
 		nodeCount:   len(urls),
-		body:        []byte(interval + "\n" + DecodeClash),
+		body:        []byte(surgeManagedConfig(output, subscriptionClientURL(c, "surge"))),
 	}, nil
 }
