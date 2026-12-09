@@ -1,0 +1,10 @@
+services:
+  nas-probe:
+    image: ghcr.io/deradream/forwardx-nas-probe:nas-v1
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    environment:
+      PANEL_URL: ${PANEL_URL:?set HTTPS panel URL}
+      PROBE_TOKEN: ${PROBE_TOKEN:?set NAS probe token}

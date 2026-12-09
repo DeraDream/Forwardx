@@ -47,6 +47,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
+import { NasProbeCard } from './NasProbeCard';
 import { pollingInterval } from "@/lib/polling";
 import { forwardChainGroupForRule } from "@shared/forwardChainRange";
 import { resolveReportedRuleDeployment, ruleDeploymentLabel, type ForwardRuleVisualStatus } from "@/lib/forwardRuleStatus";
@@ -1892,6 +1893,7 @@ function NetworkTopologyContent() {
 
   return (
     <div ref={topologyRootRef} className="network-topology-root relative space-y-5 text-foreground">
+      <NasProbeCard entries={entryGroups.map(group => group.entry)} />
       <style>{`
         .network-topology-root:fullscreen { background: var(--background); overflow: hidden; }
         .network-topology-root:fullscreen > :not(.topology-graph-section, .topology-node-popup, .topology-block-tooltip, style) { display: none; }
