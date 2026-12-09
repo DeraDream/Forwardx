@@ -1,0 +1,109 @@
+/* This skin is intentionally scoped to this dialog and phone widths only.
+   Keep the desktop markup, chart dimensions and shared dialog styles unchanged. */
+@media (max-width: 639px) {
+  .dialog-panel.link-quality-dialog {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: 100% !important;
+    border: 0;
+    border-radius: 0;
+    background: var(--background);
+  }
+
+  .link-quality-dialog .lq-header {
+    padding: calc(18px + var(--forwardx-safe-area-top, env(safe-area-inset-top, 0px))) 64px 16px 20px;
+    text-align: left;
+    background: var(--background);
+  }
+
+  .link-quality-dialog .lq-header h2 { font-size: 17px; line-height: 1.4; }
+  .link-quality-dialog .lq-header p { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+  .link-quality-dialog > button:last-child {
+    top: calc(12px + var(--forwardx-safe-area-top, env(safe-area-inset-top, 0px)));
+    right: 12px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+
+  .link-quality-dialog .lq-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 0 16px calc(24px + var(--forwardx-safe-area-bottom, env(safe-area-inset-bottom, 0px)));
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .link-quality-dialog .lq-body > * { flex-shrink: 0; margin-block: 0; }
+  .link-quality-dialog .lq-toolbar {
+    order: 0;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    min-height: 64px;
+    background: var(--background);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+    padding-block: 8px;
+  }
+  .link-quality-dialog .lq-toolbar button { min-height: 40px; font-size: 12px; }
+  .link-quality-dialog .lq-toolbar > div:first-child { flex-shrink: 0; }
+  .link-quality-dialog .lq-toolbar > div:first-child button { min-width: 42px; }
+
+  .link-quality-dialog .lq-mobile-hero {
+    order: 1;
+    padding: 20px 16px 0;
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    background: linear-gradient(160deg, color-mix(in oklch, var(--chart-2) 9%, var(--card)), var(--card));
+    text-align: center;
+  }
+  .link-quality-dialog .lq-hero-value {
+    margin: 6px 0;
+    font-size: 52px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .link-quality-dialog .lq-hero-value > span { margin-left: 6px; font-size: 18px; letter-spacing: 0; }
+  .link-quality-dialog .lq-hero-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 20px;
+    padding-block: 16px;
+    border-top: 1px solid var(--border);
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+  .link-quality-dialog .lq-hero-summary strong { display: block; margin-top: 6px; color: var(--foreground); font-size: 15px; font-variant-numeric: tabular-nums; }
+
+  .link-quality-dialog .lq-trend { order: 2; padding: 16px 10px; border-radius: 18px; }
+  .link-quality-dialog .lq-trend > div:first-child { padding-inline: 4px; margin-bottom: 14px; }
+  .link-quality-dialog .lq-trend h2,
+  .link-quality-dialog .lq-probes h2 { font-size: 15px; line-height: 1.4; }
+  .link-quality-dialog .lq-trend [role="switch"] { transform: none; }
+  .link-quality-dialog .lq-chart { height: 230px; }
+  .link-quality-dialog .lq-chart .recharts-cartesian-axis-tick text { font-size: 11px; }
+  .link-quality-dialog .recharts-tooltip-wrapper { max-width: calc(100vw - 48px); }
+
+  .link-quality-dialog .lq-primary-stats { order: 3; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .link-quality-dialog .lq-primary-stats > :first-child { display: none; }
+  .link-quality-dialog .lq-primary-stats > :last-child { grid-column: span 2; }
+  .link-quality-dialog .lq-distribution { order: 4; gap: 10px; }
+  .link-quality-dialog .lq-probes { order: 5; padding: 16px; border-radius: 18px; }
+  .link-quality-dialog .lq-probes > div:first-child > span { font-size: 12px; line-height: 1.6; }
+  .link-quality-dialog .lq-probes > div:last-child { gap: 10px; }
+  .link-quality-dialog .lq-probes .lq-stat:last-child { grid-column: 1 / -1; }
+  .link-quality-dialog .lq-stat { min-width: 0; padding: 14px 10px; border-radius: 14px; }
+  .link-quality-dialog .lq-stat > div:first-child { font-size: 12px; line-height: 1.3; gap: 4px; }
+  .link-quality-dialog .lq-stat > div:first-child svg { display: none; }
+  .link-quality-dialog .lq-stat > div:nth-child(2) { margin-top: 10px; font-size: 20px; line-height: 1.2; }
+  .link-quality-dialog .lq-stat > div:nth-child(3) { white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 1.6; margin-top: 8px; }
+  .link-quality-dialog .lq-footer { order: 6; padding: 14px; font-size: 12px; line-height: 1.6; border-radius: 14px; }
+}

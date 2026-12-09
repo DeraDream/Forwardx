@@ -34,7 +34,7 @@ function formatAgo(value: number | null) {
 }
 
 function CompactStat({ label, value, hint, hintClassName, icon: Icon }: { label: string; value: string; hint?: string; hintClassName?: string; icon: typeof Activity }) {
-  return <div className="rounded-lg border border-border/55 bg-card/75 px-2.5 py-2 transition-colors hover:border-border">
+  return <div className="lq-stat rounded-lg border border-border/55 bg-card/75 px-2.5 py-2 transition-colors hover:border-border">
     <div className="flex items-center justify-between gap-2 text-[11px] font-medium leading-none text-muted-foreground"><span>{label}</span><Icon className="h-3 w-3 shrink-0 text-muted-foreground/75" /></div>
     <div className="mt-1.5 truncate font-mono text-[15px] font-bold leading-tight tracking-tight text-foreground">{value}</div>
     {hint && <div className={`mt-1 truncate text-[10px] leading-none ${hintClassName || "text-muted-foreground"}`}>{hint}</div>}
@@ -82,19 +82,26 @@ export function LinkQualityDialog({ target, open, onOpenChange }: { target: Link
   const windowLabel = rangeHours === 1 ? "近 1 小时" : rangeHours === 24 ? "近 24 小时" : "近 7 天";
 
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="flex max-h-[92svh] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[820px]">
-      <DialogHeader className="shrink-0 border-b border-border/50 px-4 py-3 pr-12 sm:px-5">
+    <DialogContent className="link-quality-dialog flex max-h-[92svh] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[820px]">
+      <DialogHeader className="lq-header shrink-0 border-b border-border/50 px-4 py-3 pr-12 sm:px-5">
         <DialogTitle className="flex min-w-0 items-center gap-2 text-[15px] tracking-tight"><Activity className="h-4 w-4 shrink-0 text-primary" strokeWidth={2.2} /><span className="truncate">链路质量 · {target?.name || "未命名链路"}</span></DialogTitle>
         <DialogDescription className="mt-1 pl-6 text-[11px] leading-none">{target?.subtitle || "规则链路质量历史"} · 最近探测 {formatAgo(stats.lastRecordedAt)}</DialogDescription>
       </DialogHeader>
 
-      <div className="dialog-scroll-area min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 py-3 sm:px-5">
-        <div className="flex items-center justify-between gap-2">
+      <div className="lq-body dialog-scroll-area min-h-0 flex-1 space-y-2.5 overflow-y-auto px-4 py-3 sm:px-5">
+        <div className="lq-toolbar flex items-center justify-between gap-2">
           <div className="inline-flex items-center rounded-lg border border-border/60 bg-muted/55 p-0.5">{rangeOptions.map((option) => <button key={option.value} type="button" onClick={() => setRangeHours(option.value)} className={option.value === rangeHours ? "rounded-md bg-card px-2.5 py-0.5 font-mono text-[11px] font-semibold text-foreground shadow-sm" : "rounded-md px-2.5 py-0.5 font-mono text-[11px] font-semibold text-muted-foreground transition-colors hover:text-foreground"}>{option.label}</button>)}</div>
           <div className="flex items-center gap-2"><span className={unstable ? "inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium leading-none text-amber-700 dark:text-amber-300" : "inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium leading-none text-emerald-700 dark:text-emerald-300"}>{unstable ? <Clock3 className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />}{linkQualityStatusLabel(stats.status)}</span><Button type="button" variant="outline" size="sm" className="h-7 gap-1 px-2.5 text-[11px]" onClick={() => void activeQuery.refetch()} disabled={activeQuery.isFetching}><RefreshCw className={activeQuery.isFetching ? "h-3 w-3 animate-spin" : "h-3 w-3"} />刷新</Button></div>
         </div>
 
-        <section className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+        <section className="lq-mobile-hero sm:hidden" aria-label="当前链路延迟">
+          <span className="text-sm text-muted-foreground">当前延迟</span>
+          <div className={stats.currentIsTimeout ? "lq-hero-value text-destructive" : "lq-hero-value text-chart-2"}>{stats.currentIsTimeout ? "超时" : stats.currentLatency == null ? "—" : <>{Math.round(stats.currentLatency)}<span>ms</span></>}</div>
+          <p className="text-xs text-muted-foreground">最近探测 {formatAgo(stats.lastRecordedAt)} · {windowLabel}</p>
+          <div className="lq-hero-summary"><span>平均 <strong>{formatLatency(stats.average)}</strong></span><span>P95 <strong>{formatLatency(stats.p95)}</strong></span><span>探测失败 <strong>{formatPercent(stats.timeoutRate)}</strong></span></div>
+        </section>
+
+        <section className="lq-primary-stats grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
           <CompactStat label="当前延迟" value={stats.currentIsTimeout ? "超时" : formatLatency(stats.currentLatency)} hint={formatDateTime(stats.lastRecordedAt)} icon={Activity} />
           <CompactStat label="可用率" value={formatPercent(stats.availability)} hint={`${stats.success}/${stats.total || 0} 次成功`} icon={CheckCircle2} />
           <CompactStat label="P95" value={formatLatency(stats.p95)} hint="95% 探测低于该值" icon={Gauge} />
@@ -103,13 +110,13 @@ export function LinkQualityDialog({ target, open, onOpenChange }: { target: Link
           <CompactStat label="连续异常" value={String(stats.consecutiveFailures)} hint={stats.lastFailureAt ? `最近 ${formatDateTime(stats.lastFailureAt)}` : "暂无异常"} icon={AlertTriangle} />
         </section>
 
-        <section className="rounded-xl border border-border/55 bg-card/65 p-3">
+        <section className="lq-trend rounded-xl border border-border/55 bg-card/65 p-3">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-[13px] font-bold leading-none text-foreground">延迟趋势</h2></div><div className="flex items-center gap-2.5"><span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">{stats.total} 个样本</span><span className="border-l border-border/60 pl-2 text-[11px] font-medium text-foreground">削峰</span><Switch checked={peakCut} onCheckedChange={setPeakCut} aria-label="削峰延迟趋势" className="scale-75 origin-right" /></div></div>
-          <div className="h-[155px] w-full text-primary">{chartData.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={displayedChartData} margin={{ top: 6, right: 8, left: 16, bottom: 0 }}><defs><linearGradient id="linkQualityGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="var(--color-chart-2)" stopOpacity={peakCut ? .30 : .14} /><stop offset="95%" stopColor="var(--color-chart-2)" stopOpacity="0" /></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} /><XAxis dataKey="label" minTickGap={48} tick={{ fontSize: 9 }} interval="preserveStartEnd" /><YAxis width={48} tick={{ fontSize: 9 }} tickFormatter={(value) => `${value}ms`} /><RechartsTooltip content={<LinkQualityTooltip peakCut={peakCut} />} /><Area type={peakCut ? "monotone" : "linear"} dataKey="chartLatency" stroke="var(--color-chart-2)" strokeWidth={peakCut ? 1.6 : 1.25} strokeLinecap="round" strokeLinejoin="round" fill="url(#linkQualityGradient)" fillOpacity={peakCut ? 1 : .35} connectNulls={false} dot={false} activeDot={{ r: 3.5, fill: "var(--color-chart-2)", stroke: "var(--color-background)", strokeWidth: 2 }} isAnimationActive={false} /></AreaChart></ResponsiveContainer> : <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border/60 text-sm text-muted-foreground">当前时间范围暂无历史探测数据</div>}</div>
+          <div className="lq-chart h-[155px] w-full text-primary">{chartData.length ? <ResponsiveContainer width="100%" height="100%"><AreaChart data={displayedChartData} margin={{ top: 6, right: 8, left: 16, bottom: 0 }}><defs><linearGradient id="linkQualityGradient" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="var(--color-chart-2)" stopOpacity={peakCut ? .30 : .14} /><stop offset="95%" stopColor="var(--color-chart-2)" stopOpacity="0" /></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} /><XAxis dataKey="label" minTickGap={48} tick={{ fontSize: 9 }} interval="preserveStartEnd" /><YAxis width={48} tick={{ fontSize: 9 }} tickFormatter={(value) => `${value}ms`} /><RechartsTooltip content={<LinkQualityTooltip peakCut={peakCut} />} /><Area type={peakCut ? "monotone" : "linear"} dataKey="chartLatency" stroke="var(--color-chart-2)" strokeWidth={peakCut ? 1.6 : 1.25} strokeLinecap="round" strokeLinejoin="round" fill="url(#linkQualityGradient)" fillOpacity={peakCut ? 1 : .35} connectNulls={false} dot={false} activeDot={{ r: 3.5, fill: "var(--color-chart-2)", stroke: "var(--color-background)", strokeWidth: 2 }} isAnimationActive={false} /></AreaChart></ResponsiveContainer> : <div className="flex h-full items-center justify-center rounded-lg border border-dashed border-border/60 text-sm text-muted-foreground">当前时间范围暂无历史探测数据</div>}</div>
         </section>
 
-        <section className="grid grid-cols-2 gap-2 sm:grid-cols-4"><CompactStat label="最低延迟" value={formatLatency(stats.min)} icon={Activity} /><CompactStat label="平均延迟" value={formatLatency(stats.average)} icon={Gauge} /><CompactStat label="P50" value={formatLatency(stats.p50)} icon={Clock3} /><CompactStat label="最高延迟" value={formatLatency(stats.max)} icon={AlertTriangle} /></section>
-        {target?.scope === "rule" && <section className="rounded-xl border border-border/55 bg-card/65 p-3" aria-label="探测详情">
+        <section className="lq-distribution grid grid-cols-2 gap-2 sm:grid-cols-4"><CompactStat label="最低延迟" value={formatLatency(stats.min)} icon={Activity} /><CompactStat label="平均延迟" value={formatLatency(stats.average)} icon={Gauge} /><CompactStat label="P50" value={formatLatency(stats.p50)} icon={Clock3} /><CompactStat label="最高延迟" value={formatLatency(stats.max)} icon={AlertTriangle} /></section>
+        {target?.scope === "rule" && <section className="lq-probes rounded-xl border border-border/55 bg-card/65 p-3" aria-label="探测详情">
           <div className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1"><h2 className="text-[13px] font-bold">探测详情</h2><span className="text-[11px] text-muted-foreground">{windowLabel} · 按尝试次数统计；评分不受削峰影响</span></div>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
             <CompactStat label="尝试次数" value={String(probeDetails.total)} icon={Activity} />
@@ -119,7 +126,7 @@ export function LinkQualityDialog({ target, open, onOpenChange }: { target: Link
             <CompactStat label="探测稳定性" value={probeDetails.score == null ? "—" : `${probeDetails.score}/100`} hint={probeDetails.score == null ? "暂无数据" : probeDetails.rating.label} hintClassName={probeDetails.rating.className} icon={Gauge} />
           </div>
         </section>}
-        <div className="rounded-lg border border-border/45 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground"><div className="flex flex-wrap items-center gap-x-4 gap-y-1"><span>统计窗口：{windowLabel}</span><span>成功：{stats.success}</span><span>超时：{stats.timeout}</span><span>最近异常：{formatDateTime(stats.lastFailureAt)}</span></div></div>
+        <div className="lq-footer rounded-lg border border-border/45 bg-muted/25 px-3 py-2 text-[11px] text-muted-foreground"><div className="flex flex-wrap items-center gap-x-4 gap-y-1"><span>统计窗口：{windowLabel}</span><span>成功：{stats.success}</span><span>超时：{stats.timeout}</span><span>最近异常：{formatDateTime(stats.lastFailureAt)}</span></div></div>
       </div>
     </DialogContent>
   </Dialog>;
