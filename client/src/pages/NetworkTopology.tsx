@@ -48,6 +48,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { trpc } from "@/lib/trpc";
 import { useRealtimeEndpoint } from './useRealtimeEndpoint';
+import { useTopologyFullscreen } from './useTopologyFullscreen';
 import { EndpointGraphOverlay } from './EndpointGraphOverlay';
 import { pollingInterval } from "@/lib/polling";
 import { forwardChainGroupForRule } from "@shared/forwardChainRange";
@@ -1183,12 +1184,8 @@ function NetworkTopologyContent() {
   const [canvasActivated, setCanvasActivated] = useState(false);
   const canvasRef = useRef<HTMLDivElement>(null);
   const topologyRootRef = useRef<HTMLDivElement>(null);
-  const [canvasFullscreen, setCanvasFullscreen] = useState(false);
-  useEffect(() => {
-    const syncFullscreen = () => setCanvasFullscreen(document.fullscreenElement === topologyRootRef.current);
-    document.addEventListener("fullscreenchange", syncFullscreen);
-    return () => document.removeEventListener("fullscreenchange", syncFullscreen);
-  }, []);
+  const fullscreen = useTopologyFullscreen(topologyRootRef);
+  const canvasFullscreen = fullscreen.active;
   useEffect(() => {
     const deactivate = (event: PointerEvent) => {
       if (event.target instanceof Node && !canvasRef.current?.contains(event.target)) setCanvasActivated(false);
@@ -1811,7 +1808,16 @@ function NetworkTopologyContent() {
       cancelAnimationFrame(zoomFrame);
       cancelAnimationFrame(positionFrame);
     };
-  }, [activeEntry, canvasHeight, canvasWidth, category, graph.centerY, graph.nodes.length, isLoading, layoutMode]);
+  }, [activeEntry, canvasHeight, canvasWidth, category, graph.centerY, graph.nodes.length, isLoading, layoutMode, canvasFullscreen]);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvasFullscreen || !canvas) return;
+    const resize = new ResizeObserver(() => {
+      setZoom(fitTopologyZoom(canvas.clientWidth, canvas.clientHeight, canvasWidth, canvasHeight, false));
+    });
+    resize.observe(canvas);
+    return () => resize.disconnect();
+  }, [canvasFullscreen, canvasWidth, canvasHeight]);
 
   const focusNode = (nodeId: string) => {
     const position = graph.positions.get(nodeId);
@@ -1889,24 +1895,20 @@ function NetworkTopologyContent() {
     ? Math.max(nodePopupWidth / 2 + 16, Math.min(nodePathSelection.anchor.left, popupContainerWidth - nodePopupWidth / 2 - 16))
     : 0;
 
-  const toggleCanvasFullscreen = async () => {
-    const root = topologyRootRef.current;
-    if (!root) return;
-    try {
-      if (document.fullscreenElement === root) await document.exitFullscreen();
-      else await root.requestFullscreen();
-    } catch {
-      setProbeMessage("无法切换全屏，请检查浏览器权限。");
-    }
-  };
+  const toggleCanvasFullscreen = fullscreen.toggle;
 
-  return (
-    <div ref={topologyRootRef} className="network-topology-root relative space-y-5 text-foreground">
+  const topologyContent = (
+    <div ref={topologyRootRef} className={cn("network-topology-root relative space-y-5 text-foreground", canvasFullscreen && 'topology-fullscreen')}>
       <style>{`
-        .network-topology-root:fullscreen { background: var(--background); overflow: hidden; }
-        .network-topology-root:fullscreen > :not(.topology-graph-section, .topology-node-popup, .topology-block-tooltip, style) { display: none; }
-        .network-topology-root:fullscreen > .topology-graph-section { display: flex; flex-direction: column; height: 100%; margin: 0; border: 0; border-radius: 0; }
-        .network-topology-root:fullscreen .topo-grid-bg { flex: 1; min-height: 0; overflow: auto; }
+        .network-topology-root.topology-fullscreen { position: fixed; inset: 0; z-index: 2147483000; width: 100vw; height: 100vh; width: 100dvw; height: 100dvh; margin: 0; background: var(--background); overflow: hidden; }
+        .topology-fullscreen > :not(.topology-graph-section, .topology-node-popup, .topology-block-tooltip, style) { display: none; }
+        .topology-fullscreen > .topology-graph-section { position: relative; display: flex; flex-direction: column; height: 100%; margin: 0; border: 0; border-radius: 0; }
+        .topology-fullscreen .topo-grid-bg { flex: 1; min-height: 0; overflow: auto; }
+        .topology-fullscreen .topology-fullscreen-exit { display: block; position: absolute; top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); z-index: 30; min-height: 40px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); }
+        .topology-fullscreen .topology-graph-section > .topology-graph-toolbar { padding-left: calc(112px + env(safe-area-inset-left)); min-height: 56px; }
+        @media (pointer: coarse) and (orientation: portrait) {
+          .topology-fullscreen > .topology-graph-section { position: absolute; top: 0; left: 0; width: 100vh; height: 100vw; width: 100dvh; height: 100dvw; transform-origin: top left; transform: translateX(100vw) rotate(90deg); transform: translateX(100dvw) rotate(90deg); }
+        }
         @keyframes topoDashFlow { to { stroke-dashoffset: -24; } }
         .network-topology-root {
           color: var(--foreground);
@@ -2095,7 +2097,7 @@ function NetworkTopologyContent() {
             />;
           })}
         </div>}
-        {layoutMode !== "list" && <section className="topology-graph-section overflow-hidden rounded-xl border border-border/60 bg-card/80 shadow-sm backdrop-blur-md"> <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/40 px-4 py-2.5 text-[11px]"><div className="flex items-center gap-2"><Network className="h-4 w-4 text-primary" /><h2 className="font-bold text-foreground">转发链路实时拓扑图谱</h2><span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-emerald-600">{graph.nodes.filter((node) => node.online === true).length}/{graph.nodes.length} 在线</span></div><div className="flex flex-wrap gap-3 text-muted-foreground"><span>🔵 入口节点</span><span>🟢 中转节点</span><span>🟠 落地节点</span><span>⚪ 离线/备用</span></div><div className="ml-auto flex rounded-lg border border-border bg-muted/50 p-0.5">{(["compact", "standard", "detailed"] as const).map((mode) => <button key={mode} type="button" onClick={() => { setDensity(mode); setNodePathSelection(null); }} className={cn("rounded-md px-2 py-1 text-[11px]", density === mode ? "bg-card font-semibold text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}>{mode === "compact" ? "紧凑" : mode === "standard" ? "标准" : "详细遥测"}</button>)}</div><div className="flex items-center rounded-lg border border-border bg-card text-foreground"><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value - .1))} className="px-2 py-1 hover:bg-muted" aria-label="缩小拓扑">−</button><span className="border-x border-border px-2 py-1 font-mono" aria-label="当前缩放比例">{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value + .1))} className="px-2 py-1 hover:bg-muted" aria-label="放大拓扑">+</button><button type="button" onClick={() => { const canvas = canvasRef.current; if (canvas) setZoom(fitTopologyZoom(canvas.clientWidth, canvas.clientHeight, graph.width, graph.height, window.matchMedia('(max-width: 767px)').matches)); }} className="border-l border-border px-2 py-1 hover:bg-muted" title="适配画布" aria-label="适配画布"><Scan className="h-3.5 w-3.5" /></button><button type="button" onClick={() => void toggleCanvasFullscreen()} className="border-l border-border px-2 py-1 hover:bg-muted" title={canvasFullscreen ? "退出全屏（Esc）" : "全屏查看链路图"} aria-label={canvasFullscreen ? "退出全屏" : "全屏查看链路图"} aria-pressed={canvasFullscreen}>{canvasFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}</button></div></div><div ref={canvasRef} onPointerDown={() => setCanvasActivated(true)} onClick={(event) => {
+        {layoutMode !== "list" && <section className="topology-graph-section overflow-hidden rounded-xl border border-border/60 bg-card/80 shadow-sm backdrop-blur-md"> {canvasFullscreen && <button type="button" className="topology-fullscreen-exit" onClick={() => void fullscreen.exit()} aria-label="退出全屏">← 退出全屏</button>}<div className="topology-graph-toolbar flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border/40 px-4 py-2.5 text-[11px]"><div className="flex items-center gap-2"><Network className="h-4 w-4 text-primary" /><h2 className="font-bold text-foreground">转发链路实时拓扑图谱</h2><span className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-emerald-600">{graph.nodes.filter((node) => node.online === true).length}/{graph.nodes.length} 在线</span></div><div className="flex flex-wrap gap-3 text-muted-foreground"><span>🔵 入口节点</span><span>🟢 中转节点</span><span>🟠 落地节点</span><span>⚪ 离线/备用</span></div><div className="ml-auto flex rounded-lg border border-border bg-muted/50 p-0.5">{(["compact", "standard", "detailed"] as const).map((mode) => <button key={mode} type="button" onClick={() => { setDensity(mode); setNodePathSelection(null); }} className={cn("rounded-md px-2 py-1 text-[11px]", density === mode ? "bg-card font-semibold text-primary shadow-sm" : "text-muted-foreground hover:text-foreground")}>{mode === "compact" ? "紧凑" : mode === "standard" ? "标准" : "详细遥测"}</button>)}</div><div className="flex items-center rounded-lg border border-border bg-card text-foreground"><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value - .1))} className="px-2 py-1 hover:bg-muted" aria-label="缩小拓扑">−</button><span className="border-x border-border px-2 py-1 font-mono" aria-label="当前缩放比例">{Math.round(zoom * 100)}%</span><button type="button" onClick={() => setZoom((value) => clampTopologyZoom(value + .1))} className="px-2 py-1 hover:bg-muted" aria-label="放大拓扑">+</button><button type="button" onClick={() => { const canvas = canvasRef.current; if (canvas) setZoom(fitTopologyZoom(canvas.clientWidth, canvas.clientHeight, graph.width, graph.height, window.matchMedia('(max-width: 767px)').matches)); }} className="border-l border-border px-2 py-1 hover:bg-muted" title="适配画布" aria-label="适配画布"><Scan className="h-3.5 w-3.5" /></button><button type="button" onClick={() => void toggleCanvasFullscreen()} className="border-l border-border px-2 py-1 hover:bg-muted" title={canvasFullscreen ? "退出全屏（Esc）" : "全屏查看链路图"} aria-label={canvasFullscreen ? "退出全屏" : "全屏查看链路图"} aria-pressed={canvasFullscreen}>{canvasFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}</button></div></div><div ref={canvasRef} onPointerDown={() => setCanvasActivated(true)} onClick={(event) => {
           const target = event.target;
           if (!(target instanceof Element) || target.closest("[data-topology-node], [data-topology-edge]")) return;
           setSelectedPathId(null);
@@ -2157,6 +2159,7 @@ function NetworkTopologyContent() {
       {networkProfileTarget && <HostNetworkProfileDialog hostId={networkProfileTarget.hostId} hostName={networkProfileTarget.hostName} open onOpenChange={(open) => !open && setNetworkProfileTarget(null)} />}
     </div>
   );
+  return fullscreen.overlay ? createPortal(topologyContent, document.body) : topologyContent;
 }
 
 export default function NetworkTopologyPage() {
