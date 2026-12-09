@@ -413,6 +413,8 @@ async function getHostsWithUpgradeStateCleanup(userId?: number) {
   return clearCompletedHostAgentUpgradeRequests(await db.getHosts(userId));
 }
 
+import { saveUserEndpoint } from '../userEndpoint';
+
 export async function visibleHostQueryScope(user: { id: number; role: string }) {
   if (user.role === "admin") return {} as { ownerUserId?: number; allowedHostIds?: number[]; sortUserId?: number };
   const [allowedHostIds, billingResourceIds] = await Promise.all([
@@ -1158,6 +1160,7 @@ export const hostsRouter = router({
     update: protectedProcedure
       .input(z.object({
         id: z.number(),
+        userEndpoint: z.boolean().optional(),
         name: z.string().min(1).max(128).optional(),
         ip: hostAddressSchema.optional(),
         hostType: z.enum(["master", "slave"]).optional(),
@@ -1206,7 +1209,8 @@ export const hostsRouter = router({
         const nextPortAllowlist = input.portAllowlist !== undefined
           ? normalizePortAllowlist(input.portAllowlist)
           : String((host as any).portAllowlist || "");
-        const { id, ...data } = input;
+        const { id, userEndpoint, ...data } = input;
+        if (userEndpoint && (!host.agentVersion || host.agentVersion.includes('iptables-only'))) throw new Error('请选择已注册标准 Agent 的主机');
         let ddnsConfigChanged = false;
         if (data.networkInterface !== undefined) data.networkInterface = data.networkInterface || null;
         if ((data as any).sortOrder !== undefined) (data as any).sortOrder = Math.min(200, Math.max(0, Math.floor(Number((data as any).sortOrder) || 0)));
@@ -1295,6 +1299,7 @@ export const hostsRouter = router({
           });
         }
         await db.updateHost(id, data as any);
+        if (userEndpoint !== undefined) await saveUserEndpoint(ctx.user.id, id, userEndpoint);
         if (ddnsConfigChanged) {
           scheduleHostDdnsUpdate({ ...host, ...(data as any), id }, "host-ddns-config-updated", { force: true });
         }

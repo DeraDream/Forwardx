@@ -9,7 +9,6 @@ import { fileURLToPath } from "url";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { appRouter } from "./routers";
 import { createContext } from "./_core/context";
-import { nasProbeApi } from "./nasProbe";
 import { agentRouter } from "./agentRoutes";
 import { paymentCallbackRouter } from "./payment";
 import { migrationRouter } from "./migration";
@@ -135,7 +134,6 @@ async function startServer() {
 
   // Payment webhooks need the original request body for signature verification.
   app.use(paymentCallbackRouter);
-  app.use('/api/nas-probe', nasProbeApi);
   // Encrypted backups can include the subscription archive. Keep the larger
   // request limit restricted to this authenticated import procedure.
   app.use("/api/trpc/system.importPanelBackup", express.json({ limit: "130mb" }));

@@ -84,7 +84,7 @@ import {
 } from "@/components/ui/table";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { trpc } from "@/lib/trpc";
-import { NasProbeCard } from './NasProbeCard';
+import { UserEndpointLatency } from './UserEndpointLatency';
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { buildFinalLandingSsUri } from "@/lib/ruleCopySs";
 import { buildPinnedHy2Uri } from "@/lib/landingHy2Uri";
@@ -12968,7 +12968,7 @@ function SelfTestDialog({
           <DialogDescription>{ruleName}</DialogDescription>
         </DialogHeader>
 
-        <NasProbeCard hostIds={probeEntryIds} />
+        <UserEndpointLatency hostIds={probeEntryIds} />
         <LinkTestProbeView
           parsed={parsedMessage}
           fallbackLatencyMs={

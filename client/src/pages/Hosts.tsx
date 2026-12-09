@@ -66,7 +66,6 @@ import { normalizeForwardProtocolSettings } from "@shared/forwardTypes";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { pollingInterval } from "@/lib/polling";
 import { trpc } from "@/lib/trpc";
-import { NasProbeHost } from './NasProbeHost';
 import { cn } from "@/lib/utils";
 import {
   Activity,
@@ -1465,6 +1464,9 @@ function HostsContent() {
   const [trafficCorrectionHost, setTrafficCorrectionHost] = useState<any>(null);
   const [trafficCorrectionInput, setTrafficCorrectionInput] = useState("0");
   const [trafficCorrectionCurrentBytes, setTrafficCorrectionCurrentBytes] = useState(0);
+  const selectedEndpoint = trpc.userEndpoint.selected.useQuery();
+  const [endpointChange, setEndpointChange] = useState<boolean | undefined>();
+  const [editingStandardAgent, setEditingStandardAgent] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [hostCardModeTransitionKey, setHostCardModeTransitionKey] = useState(0);
   const [tokenViewMode, setTokenViewMode] = useState<AgentTokenViewMode>(() => getStoredAgentTokenViewMode());
@@ -1696,6 +1698,7 @@ function HostsContent() {
 
   const updateMutation = trpc.hosts.update.useMutation({
     onSuccess: () => {
+      void utils.userEndpoint.selected.invalidate();
       utils.hosts.list.invalidate();
       utils.hosts.options.invalidate();
       utils.hosts.listPage.invalidate();
@@ -1837,6 +1840,8 @@ function HostsContent() {
   };
 
   const openEdit = (host: any) => {
+    setEndpointChange(undefined);
+    setEditingStandardAgent(!!host.agentVersion && !String(host.agentVersion).includes('iptables-only'));
     setForm({
       name: host.name,
       ip: host.ip,
@@ -1971,8 +1976,10 @@ function HostsContent() {
       : {};
 
     if (editingId) {
+      if (endpointChange && selectedEndpoint.data && selectedEndpoint.data !== editingId && !window.confirm('替换当前账号的用户端观测点？')) return;
       updateMutation.mutate({
         id: editingId,
+        userEndpoint: endpointChange,
         name,
         hostType: form.hostType,
         networkInterface: ni || null,
@@ -2488,7 +2495,6 @@ function HostsContent() {
         <SlidingTabsList items={hostManageTabItems} activeValue={activeManageTab} ariaLabel="主机管理" minItemWidthRem={7.5} />
 
         <TabsContent value="hosts" className="space-y-4">
-        <NasProbeHost />
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <HostSummaryCard
             title="在线状态"
@@ -3266,6 +3272,7 @@ function HostsContent() {
                         onChange={(e) => setForm({ ...form, networkInterface: e.target.value })}
                       />
                     </div>
+                    {editingId && <label className="col-span-full flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={endpointChange ?? (selectedEndpoint.data === editingId)} disabled={!selectedEndpoint.isSuccess || (!editingStandardAgent && selectedEndpoint.data !== editingId)} onChange={e=>setEndpointChange(e.target.checked)} /><span>将这台主机作为我的用户端观测点<small className="block text-muted-foreground">使用本机标准 Agent 测量到转发入口的 ICMP 延迟，不会新增或修改转发规则。</small></span></label>}
                   </div>
                 </section>
 

@@ -1,4 +1,4 @@
-import { nasProbeRouter } from "./nasProbe";
+import { userEndpointRouter } from "./routers/userEndpoint";
 import { systemRouter } from "./_core/systemRouter";
 import { paymentRouter } from "./payment";
 import { router } from "./_core/trpc";
@@ -29,7 +29,7 @@ import { usersRouter } from "./routers/users";
 
 export const appRouter = router({
   system: systemRouter,
-  nasProbe: nasProbeRouter,
+  userEndpoint: userEndpointRouter,
   setup: setupRouter,
   payment: paymentRouter,
   billing: billingRouter,
