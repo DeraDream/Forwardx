@@ -336,6 +336,10 @@ export function pushAgentRefresh(hostId: number, reason: string, options: AgentR
   });
 }
 
+export function pushEndpointPing(hostId:number, task:{id:string;ips:string[]}) {
+  return sendAgentEvent(hostId, 'agent-endpoint-ping', task);
+}
+
 export function pushAgentSelfTest(hostId: number, diagnosticId: string) {
   const id = Number(hostId);
   if (!Number.isFinite(id) || id <= 0) return false;

@@ -32,6 +32,7 @@ export const AGENT_TUNNEL_PATHS = new Set([
   "/api/agent/migration-rollback",
   "/api/agent/traffic",
   "/api/agent/host-network-metrics",
+  "/api/agent/endpoint-ping",
   "/api/agent/tcping",
   "/api/agent/protocol-block",
   "/api/agent/rule-status",

@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import crypto from "node:crypto";
+import { acceptEndpointReport } from './endpointRealtime';
 import * as db from "./db";
 import { notifyTopologyBlockTransitions } from "./topologyBlockNotifier";
 import { isHostMetricsWatching, isHostTopologyTrafficWatching, pushAgentRefresh } from "./agentEvents";
@@ -535,6 +536,13 @@ function compactHostTraffic(value: unknown): AgentHostTrafficStat | null {
 }
 
 export function registerAgentReportRoutes(agentRouter: Router) {
+  agentRouter.post('/api/agent/endpoint-ping', async (req, res, next) => {
+    try {
+      const host = await getAgentHostIdentityFromRequest(req);
+      if (!host) { res.status(401).json({error:'Invalid token'}); return; }
+      res.json({accepted:acceptEndpointReport(host.id,req.body)});
+    } catch (err) { next(err); }
+  });
 agentRouter.post("/api/agent/host-network-metrics", async (req: Request, res: Response) => {
   try {
     const host = await getAgentHostIdentityFromRequest(req);

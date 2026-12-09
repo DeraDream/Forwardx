@@ -1,3 +1,5 @@
+import { realtimeEdges } from '../endpointRealtime';
+import { isAgentVersionAtLeast } from '../agentRouteUtils';
 import { isIP } from "node:net";
 import { z } from "zod";
 import { protectedProcedure, router } from "../_core/trpc";
@@ -19,7 +21,7 @@ const samples = new Map<string, { taskId: string; at: number }>();
 export const userEndpointRouter = router({
   selected: protectedProcedure.query(({ ctx }) => getUserEndpoint(ctx.user.id)),
   measure: protectedProcedure
-    .input(z.object({ hostIds: z.array(z.number().int().positive()).max(256) }))
+    .input(z.object({ hostIds: z.array(z.number().int().positive()).max(256), realtime: z.boolean().optional() }))
     .mutation(async ({ ctx, input }) => {
       const user = ctx.user;
       const sourceId = await getUserEndpoint(user.id);
@@ -56,6 +58,10 @@ export const userEndpointRouter = router({
           name: h.name,
           ip: (h.entryIp || h.ipv4 || h.ip || h.ipv6 || "").trim(),
         }));
+      if (input.realtime) {
+        const unavailable = !source.isOnline ? '观测点离线' : !isAgentVersionAtLeast(source.agentVersion, '2.2.258') ? '需升级 Agent' : '';
+        return {name:source.name, entries:realtimeEdges(source.id,entries,unavailable)};
+      }
       const prefix = `${user.id}:${source.id}:`;
       const valid = (ip: string) => !!isIP(ip) && !isRestrictedOutboundIp(ip);
       const age = (ip: string) => samples.get(prefix + ip)?.at || 0;

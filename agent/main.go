@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.257"
+var Version = "2.2.258"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -5053,6 +5053,8 @@ func runAgentEventStream(cfg Config) error {
 					}
 				} else if msg.Type == "agent-selftest" {
 					go pullSelfTestsOnce(cfg)
+				} else if msg.Type == "agent-endpoint-ping" && !iptablesOnlyBuild {
+					startEndpointPing(cfg, msg.Data)
 				} else if msg.Type == "agent-external-port-check" && iptablesOnlyBuild {
 					var request externalPortCheckRequest
 					if err := json.Unmarshal(msg.Data, &request); err == nil {
