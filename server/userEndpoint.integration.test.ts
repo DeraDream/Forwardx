@@ -1,18 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { connectDatabase } from "./dbRuntime";
-import { ensureDatabaseSchema } from "./dbSchema";
-import { createHost } from "./repositories/hostRepository";
-import { createUser } from "./repositories/userRepository";
-import { userEndpointRouter } from "./routers/userEndpoint";
-import { hostsRouter } from "./routers/hosts";
-import {
-  completeLookingGlassAgentTask,
-  takeLookingGlassAgentTasks,
-} from "./lookingGlassAgentTasks";
-import { pingAverage } from "./userEndpoint";
 
 test("observer is per user, saves with host edits and uses existing Agent Ping", async () => {
+  // The schema dialect is selected on first import. Never depend on the
+  // developer's .env or the release runner's default database kind.
+  process.env.DATABASE_TYPE = "sqlite";
+  const { connectDatabase } = await import("./dbRuntime");
+  const { ensureDatabaseSchema } = await import("./dbSchema");
+  const { createHost } = await import("./repositories/hostRepository");
+  const { createUser } = await import("./repositories/userRepository");
+  const { userEndpointRouter } = await import("./routers/userEndpoint");
+  const { hostsRouter } = await import("./routers/hosts");
+  const { completeLookingGlassAgentTask, takeLookingGlassAgentTasks } = await import("./lookingGlassAgentTasks");
+  const { pingAverage } = await import("./userEndpoint");
   await connectDatabase({ type: "sqlite", sqlite: { path: ":memory:" } });
   await ensureDatabaseSchema();
   const uid = await createUser({ username: "observer", password: "test" });
