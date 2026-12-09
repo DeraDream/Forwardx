@@ -66,6 +66,7 @@ import { normalizeForwardProtocolSettings } from "@shared/forwardTypes";
 import { useUrlTab } from "@/hooks/useUrlTab";
 import { pollingInterval } from "@/lib/polling";
 import { trpc } from "@/lib/trpc";
+import { NasProbeHost } from './NasProbeHost';
 import { cn } from "@/lib/utils";
 import {
   Activity,
@@ -2487,6 +2488,7 @@ function HostsContent() {
         <SlidingTabsList items={hostManageTabItems} activeValue={activeManageTab} ariaLabel="主机管理" minItemWidthRem={7.5} />
 
         <TabsContent value="hosts" className="space-y-4">
+        <NasProbeHost />
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <HostSummaryCard
             title="在线状态"

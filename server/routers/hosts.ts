@@ -413,7 +413,7 @@ async function getHostsWithUpgradeStateCleanup(userId?: number) {
   return clearCompletedHostAgentUpgradeRequests(await db.getHosts(userId));
 }
 
-async function visibleHostQueryScope(user: { id: number; role: string }) {
+export async function visibleHostQueryScope(user: { id: number; role: string }) {
   if (user.role === "admin") return {} as { ownerUserId?: number; allowedHostIds?: number[]; sortUserId?: number };
   const [allowedHostIds, billingResourceIds] = await Promise.all([
     db.getUserEffectiveAllowedHostIds(user.id),

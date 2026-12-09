@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHost } from './repositories/hostRepository';
+import { createUser } from './repositories/userRepository';
 import { once } from 'node:events';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
@@ -10,10 +12,16 @@ import { nasProbeApi, nasProbeRouter } from './nasProbe';
 test('NAS enrollment, scoped report and revocation', async () => {
   await connectDatabase({type:'sqlite', sqlite:{path:':memory:'}});
   await ensureDatabaseSchema();
-  const caller = (role: string) => nasProbeRouter.createCaller({user:{id:1,role},req:{headers:{}}} as any);
-  await assert.rejects(caller('user').enroll(['127.0.0.1']));
-  const admin = caller('admin');
-  const {token} = await admin.enroll(['127.0.0.1']);
+  const uid = await createUser({username:'nas-user',password:'test-password'});
+  const other = await createUser({username:'other-user',password:'test-password'});
+  const host = await createHost({userId:uid,name:'entry',ip:'127.0.0.1',agentToken:'test-entry'} as any);
+  const caller = (id: number) => nasProbeRouter.createCaller({user:{id,role:'user'},req:{headers:{}}} as any);
+  const input = { name:'家庭 NAS', hostIds:[host] };
+  await assert.rejects(caller(other).enroll(input));
+  const admin = caller(uid);
+  const {token} = await admin.enroll(input);
+  assert.equal((await caller(other).status()).name,null);
+  await caller(other).revoke();
   const server = express().use(nasProbeApi).listen(0, '127.0.0.1');
   try {
     await once(server, 'listening');

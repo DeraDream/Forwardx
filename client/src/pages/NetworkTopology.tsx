@@ -1893,7 +1893,7 @@ function NetworkTopologyContent() {
 
   return (
     <div ref={topologyRootRef} className="network-topology-root relative space-y-5 text-foreground">
-      <NasProbeCard entries={entryGroups.map(group => group.entry)} />
+      <NasProbeCard hostIds={entryGroups.map(group => physicalNodeHostId(group.entry))} />
       <style>{`
         .network-topology-root:fullscreen { background: var(--background); overflow: hidden; }
         .network-topology-root:fullscreen > :not(.topology-graph-section, .topology-node-popup, .topology-block-tooltip, style) { display: none; }

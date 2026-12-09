@@ -84,6 +84,7 @@ import {
 } from "@/components/ui/table";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { trpc } from "@/lib/trpc";
+import { NasProbeCard } from './NasProbeCard';
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { buildFinalLandingSsUri } from "@/lib/ruleCopySs";
 import { buildPinnedHy2Uri } from "@/lib/landingHy2Uri";
@@ -6981,6 +6982,7 @@ function RulesContent() {
     if (!rule) {
       return {
         nodeMeta: meta,
+        probeEntryIds: [] as number[],
         sourceLabel: selfTestRule?.name || "源节点",
         targetLabel: selfTestRule?.name || "目标",
         plannedSegments: [] as LinkTestPlannedSegment[],
@@ -7305,6 +7307,7 @@ function RulesContent() {
 
     return {
       nodeMeta: meta,
+      probeEntryIds: chainEntryMembers.length ? chainEntryMembers.map((member: any) => Number(member.hostId)) : tunnelEntryHostIds.length ? tunnelEntryHostIds : [Number(sourceHost?.id || rule.hostId)],
       sourceLabel:
         chainEntryMembers.length > 0
           ? chainEntryMembers
@@ -10579,6 +10582,7 @@ function RulesContent() {
         <SelfTestDialog
           ruleId={selfTestRule.id}
           ruleName={selfTestRule.name}
+          probeEntryIds={selfTestLinkTestNodeData.probeEntryIds}
           sourceLabel={selfTestLinkTestNodeData.sourceLabel}
           targetLabel={selfTestLinkTestNodeData.targetLabel}
           nodeMeta={selfTestLinkTestNodeData.nodeMeta}
@@ -12795,6 +12799,7 @@ function RulesContent() {
 }
 
 function SelfTestDialog({
+  probeEntryIds,
   ruleId,
   ruleName,
   sourceLabel,
@@ -12806,6 +12811,7 @@ function SelfTestDialog({
 }: {
   ruleId: number;
   ruleName: string;
+  probeEntryIds: number[];
   sourceLabel?: string;
   targetLabel?: string;
   nodeMeta?: Record<string, any>;
@@ -12962,6 +12968,7 @@ function SelfTestDialog({
           <DialogDescription>{ruleName}</DialogDescription>
         </DialogHeader>
 
+        <NasProbeCard hostIds={probeEntryIds} />
         <LinkTestProbeView
           parsed={parsedMessage}
           fallbackLatencyMs={
