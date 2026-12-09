@@ -33,6 +33,14 @@ export async function getFullChainNodes(chainId: number) {
     WHERE n.${q("chainId")} = ? ORDER BY n.${q("sortOrder")} ASC`, [chainId]);
 }
 
+export async function getFullChainIngressNodes(userId?: number) {
+  return queryRaw<{hostId:number|null;forwardGroupId:number|null}>(`SELECT n.${q("hostId")}, n.${q("forwardGroupId")}
+    FROM ${q("full_chains")} c JOIN ${q("full_chain_nodes")} n ON n.${q("chainId")} = c.${q("id")}
+    WHERE c.${q("isEnabled")} = ? AND c.${q("status")} = 'running'
+    AND n.${q("sortOrder")} = (SELECT MIN(first_node.${q("sortOrder")}) FROM ${q("full_chain_nodes")} first_node WHERE first_node.${q("chainId")} = c.${q("id")})
+    ${userId ? `AND c.${q("userId")} = ?` : ''}`, userId ? [true,userId] : [true]);
+}
+
 export async function listFullChains(userId?: number) {
   const where = userId ? `WHERE c.${q("userId")} = ?` : "";
   const chains = await queryRaw<any>(`SELECT c.* FROM ${q("full_chains")} c ${where} ORDER BY c.${q("createdAt")} DESC, c.${q("id")} DESC`, userId ? [userId] : []);

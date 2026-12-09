@@ -1,3 +1,4 @@
+import { startEndpointMonitoring } from './endpointMonitoring';
 import { startScheduler } from "./scheduler";
 import { startRulePublicationWorker } from "./rulePublication";
 import { startTelegramBot } from "./telegramBot";
@@ -14,6 +15,7 @@ export function startBackgroundServices() {
   }
   backgroundServicesStarted = true;
   startScheduler();
+  startEndpointMonitoring();
   startRulePublicationWorker();
   startTelegramBot().catch((error) => {
     console.warn(`[Telegram] Failed to start bot: ${error instanceof Error ? error.message : String(error)}`);

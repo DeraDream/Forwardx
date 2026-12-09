@@ -11,7 +11,8 @@ test("observer is per user, saves with host edits and uses existing Agent Ping",
   const { createUser } = await import("./repositories/userRepository");
   const { userEndpointRouter } = await import("./routers/userEndpoint");
   const { hostsRouter } = await import("./routers/hosts");
-  const { completeLookingGlassAgentTask, takeLookingGlassAgentTasks } = await import("./lookingGlassAgentTasks");
+  const { completeLookingGlassAgentTask, takeLookingGlassAgentTasks } =
+    await import("./lookingGlassAgentTasks");
   const { pingAverage } = await import("./userEndpoint");
   await connectDatabase({ type: "sqlite", sqlite: { path: ":memory:" } });
   await ensureDatabaseSchema();
@@ -23,7 +24,7 @@ test("observer is per user, saves with host edits and uses existing Agent Ping",
       name,
       ip,
       agentToken: name,
-      agentVersion: "2.2.257",
+      agentVersion: "2.2.258",
       isOnline: true,
       lastHeartbeat: new Date(),
     } as any);
@@ -42,6 +43,27 @@ test("observer is per user, saves with host edits and uses existing Agent Ping",
   );
   await edit.update({ id: nas, userEndpoint: true });
   assert.equal(await observe.selected(), nas);
+  const { buildEndpointPlans } = await import("./endpointMonitoring");
+  const { getAllSettings } = await import("./repositories/settingsRepository");
+  const { createForwardRule, updateForwardRule } = await import(
+    "./repositories/forwardRuleRepository"
+  );
+  const ruleId = await createForwardRule({
+    userId: uid,
+    hostId: entry,
+    name: "monitored rule",
+    sourcePort: 12345,
+    targetIp: "1.0.0.1",
+    targetPort: 443,
+    isEnabled: true,
+  } as any);
+  const plans = await buildEndpointPlans(await getAllSettings());
+  assert.deepEqual(
+    plans.map((p) => [p.sourceId, p.entries.map((e) => e.id)]),
+    [[nas, [entry]]],
+  );
+  await updateForwardRule(ruleId, { isEnabled: false });
+  assert.deepEqual(await buildEndpointPlans(await getAllSettings()), []);
   assert.equal(
     await userEndpointRouter.createCaller(ctx(other)).selected(),
     null,

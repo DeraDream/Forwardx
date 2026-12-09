@@ -18,6 +18,9 @@ const report = z.object({
     )
     .max(8),
 });
+export function endpointSample(host: number, ip: string) {
+  return samples.get(`${host}:${ip}`);
+}
 export function acceptEndpointReport(
   host: number,
   body: unknown,
@@ -51,6 +54,7 @@ export function realtimeEdges(
   unavailable: string,
   now = Date.now(),
   push = pushEndpointPing,
+  intervalMs = 2000,
 ) {
   const valid = (ip: string) => !!isIP(ip) && !isRestrictedOutboundIp(ip);
   const sample = (ip: string) => samples.get(`${host}:${ip}`);
@@ -61,7 +65,7 @@ export function realtimeEdges(
       ...new Set(
         entries
           .map((e) => e.ip)
-          .filter((ip) => valid(ip) && now - (sample(ip)?.at || 0) >= 2000),
+          .filter((ip) => valid(ip) && now - (sample(ip)?.at || 0) >= intervalMs),
       ),
     ]
       .sort((a, b) => (sample(a)?.at || 0) - (sample(b)?.at || 0))
