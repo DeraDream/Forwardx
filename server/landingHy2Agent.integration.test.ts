@@ -107,8 +107,8 @@ test("managed HY2 reserves a checked port, coexists with SS and preserves its pi
         await db.updateRuleRunningStatus(rule.id,true);
         assert.equal((await caller.references({hostId:11})).portForwards.find(item => item.id === rule.id).isRunning,true);
         await assert.rejects(() => rules.update({id:rule.id,protocol:'tcp'}), /要求 UDP/);
-        await assert.rejects(() => caller.remove({id}), /引用/);
-        await db.deleteForwardRule(rule.id);
+        const impact = await caller.removeImpact({id});
+        assert.ok(impact.rules.some(item => item.id === rule.id), 'deletion preview includes dependent relay');
         await caller.toggle({id,isEnabled:false});
         assert.equal((await db.getLandingServiceById(id)).status,'stopping');
         const stop = await getAction(type,'remove');
@@ -121,6 +121,7 @@ test("managed HY2 reserves a checked port, coexists with SS and preserves its pi
         assert.equal((await db.getLandingServiceById(id)).status,'disabled');
         assert.equal((await db.getLandingServiceById(id)).hy2Fingerprint,pin);
         await caller.remove({id});
+        assert.equal((await db.getForwardRuleById(rule.id)).pendingDelete,true,'landing removal schedules dependent relay cleanup');
         const remove = await getAction(type,'remove');
         assert.match(remove.commands.join('\n'),/rm -rf \/etc\/forwardx\/hysteria\//);
         await report(remove,false);

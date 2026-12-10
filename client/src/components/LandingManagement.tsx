@@ -485,8 +485,11 @@ export function LandingManagement({ viewMode = "card", serviceId, serviceIds, sh
   useEffect(() => { if (!qrService) return void setQrData(""); void QRCode.toDataURL(ssUri(qrService), { width: 240, margin: 1 }).then(setQrData).catch(() => setQrData("")); }, [qrService]);
   const confirmRemove = async (service: any) => {
     if (onRemove) return onRemove(service);
-    if (!await confirmDialog({ title: "删除落地服务", description: service.isExternal ? <>确定删除外部 SS“{service.name}”吗？若仍有端口转发、转发组或转发链引用它，面板会阻止删除。</> : <>确定删除“{service.name}”吗？这会通知 Agent 停止服务并清理监听端口；若仍有端口转发、转发组或转发链引用它，面板会阻止删除。</>, confirmText: "删除", tone: "destructive" })) return;
-    remove.mutate({ id: service.id });
+    try {
+      const impact = await utils.landing.removeImpact.fetch({id:service.id});
+      if (!await confirmDialog({title:'删除落地服务及关联转发', description:<div className="space-y-2"><p>删除“{service.name}”并通知 Agent 清理对应监听。下列直接或间接依赖规则将同步删除，离线节点回连后继续清理。</p><p>关联规则：{impact.rules.length} 条</p><ul className="max-h-48 overflow-y-auto">{impact.rules.map(rule=><li key={rule.id}>{rule.name} · 主机 #{rule.hostId} · {rule.port}</li>)}</ul>{impact.preservedGroups.length>0 && <p>有可用替代成员的落地组将保留并切换成员；无关规则不受影响。</p>}</div>,confirmText:'确认删除',tone:'destructive'}))return;
+      remove.mutate({id:service.id,expectedRuleIds:impact.rules.map(rule=>rule.id)});
+    } catch(error) { toast.error(error instanceof Error ? error.message : '无法读取删除影响范围'); }
   };
   const confirmForceRemove = async (service: any) => {
     if (!await confirmDialog({ title: "强制从面板移除", description: <>该 VPS 当前离线，面板无法确认落地服务是否已经清理。将它从面板移除后，若该 VPS 日后恢复，遗留的服务和相关配置需在 VPS 上手动清理。确定继续吗？</>, confirmText: "强制移除", tone: "destructive" })) return;

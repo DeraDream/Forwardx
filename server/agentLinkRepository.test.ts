@@ -58,8 +58,11 @@ test("Agent Link repository stores idempotent history and rejects stale latest u
     assert.deepEqual(history.map((row) => row.probeRoundId), ["round-new", "round-old"]);
     assert.equal((await repository.getAgentLinkRoundSamples("round-new", [edgeKey])).length, 1);
 
-    const indexes = await runtime.queryRaw<{ name: string }>("PRAGMA index_list(agent_link_latency_stats)");
-    assert.ok(indexes.some((row) => String(row.name).includes("edgeKey_probeRoundId")));
+    const indexes = await runtime.queryRaw<{ name: string; unique: number }>("PRAGMA index_list(agent_link_latency_stats)");
+    const uniqueIndexes = indexes.filter(row => Number(row.unique) === 1);
+    assert.equal(uniqueIndexes.length, 1, 'one UNIQUE constraint index is sufficient; no duplicate named copy');
+    const columns = await runtime.queryRaw<{ name: string }>(`PRAGMA index_info("${uniqueIndexes[0].name.replace(/"/g, '""')}")`);
+    assert.deepEqual(columns.map(row => row.name), ['edgeKey', 'probeRoundId']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

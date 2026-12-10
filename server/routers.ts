@@ -1,3 +1,4 @@
+import { storageRouter } from './routers/storage';
 import { userEndpointRouter } from "./routers/userEndpoint";
 import { systemRouter } from "./_core/systemRouter";
 import { paymentRouter } from "./payment";
@@ -30,6 +31,7 @@ import { usersRouter } from "./routers/users";
 export const appRouter = router({
   system: systemRouter,
   userEndpoint: userEndpointRouter,
+  storage: storageRouter,
   setup: setupRouter,
   payment: paymentRouter,
   billing: billingRouter,

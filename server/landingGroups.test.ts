@@ -56,7 +56,12 @@ test("landing groups save only membership and batch SS without overwriting exist
         assert.ok(bound.activeServiceId > 0);
         assert.equal((await db.getForwardRuleById(ruleId)).targetLandingGroupId, group.id);
         assert.equal((await db.getForwardRuleById(ruleId)).copySsHostMode, "entry", "group SS links must use the forwarding entry");
-        await assert.rejects(() => owner.remove({ id: services.find(service => service.id !== bound.activeServiceId).id }), /仍被/, "standby SS remains protected while the group is in use");
+        const standbyId = services.find(service => service.id !== bound.activeServiceId).id;
+        await owner.remove({id:standbyId});
+        assert.equal((await db.getForwardRuleById(ruleId)).pendingDelete,false,'removing a standby must preserve the shared landing-group rule');
+        assert.equal((await owner.groups())[0].activeServiceId,bound.activeServiceId);
+        // Restore this fixture's standby for the subsequent independent failover tests.
+        await db.updateLandingService(standbyId,{status:'running',isEnabled:true});
         await assert.rejects(() => caller(2).unbindGroupRule({ ruleId }), /无权/);
         const planned = await landingGroupProbePlansForHost(15, [await db.getForwardRuleById(ruleId)]);
         assert.equal(planned.length, 2, "the entry Agent probes each landing SS endpoint");

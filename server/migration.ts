@@ -1,4 +1,5 @@
 import { Request, Response, Router } from "express";
+import { isStorageMaintenanceActive, withPanelBackupGuard } from './storageMaintenanceGuard';
 import { remapRulePublicationSetting } from "../shared/rulePublication";
 import nodeCrypto from "crypto";
 import fs from "fs";
@@ -2934,11 +2935,16 @@ migrationRouter.post("/api/migration/export", async (req: Request, res: Response
       });
       return;
     }
+    if (isStorageMaintenanceActive()) {
+      res.status(409).json({ error: '存储扫描或清理正在执行，请完成后再导出迁移数据' });
+      return;
+    }
     const takeover = consumeApprovedMigrationRequest(request.id, migrationCode, normalizePanelUrl(targetPanelUrl));
     if (!takeover) {
       res.status(401).json({ error: "迁移码无效、已过期或已使用" });
       return;
     }
+    await withPanelBackupGuard(async () => {
     const settings = await getAllSettings();
     if (takeover.dataScope === "full"
       && takeover.directSqliteRequested
@@ -2961,6 +2967,7 @@ migrationRouter.post("/api/migration/export", async (req: Request, res: Response
     });
     snapshot.takeoverToken = takeover.takeoverToken;
     await sendStructuredMigrationSnapshot(req, res, snapshot);
+    });
   } catch (error) {
     if (res.headersSent) {
       res.destroy(error instanceof Error ? error : undefined);

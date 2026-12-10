@@ -3766,7 +3766,7 @@ export async function replaceForwardGroupMembers(
   }
 }
 
-export async function deleteForwardGroup(id: number) {
+export async function deleteForwardGroup(id: number, options: { pendingRulesSettledByCaller?: boolean } = {}) {
   const db = await getDb();
   const childRules = await getForwardGroupChildRules(id);
   const ownedIds = new Set([...childRules, ...await getForwardGroupTemplateRules(id)].map((rule: any) => Number(rule.id)));
@@ -3775,6 +3775,10 @@ export async function deleteForwardGroup(id: number) {
   for (const rule of childRules as any[]) await removeManagedRule(Number(rule.id));
   const templates = await getForwardGroupTemplateRules(id);
   for (const template of templates as any[]) {
+    // Dependency cleanup has already fenced these templates and schedules
+    // settlement after commit, outside the DB lock. Normal deletion keeps
+    // its original synchronous settlement behavior.
+    if (options.pendingRulesSettledByCaller && dbBool(template.pendingDelete)) continue;
     const billingResource = await findTrafficBillingResourceForRule(template);
     const fallback = trafficBillingResourceCandidatesForRule(template)[0];
     const resource = billingResource || fallback;

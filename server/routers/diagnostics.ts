@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { reconcileOrphanedTopologyIncidents } from '../topologyIncidentLifecycle';
 import { requireSelfTestCapability } from "../selfTestCapability";
 import { protectedProcedure, router } from "../_core/trpc";
 import * as db from "../db";
@@ -368,11 +369,14 @@ export const diagnosticsRouter = router({
 
   topologyBlockLogs: protectedProcedure
     .input(z.object({ limit: z.number().int().min(1).max(500).default(100) }).optional())
-    .query(async ({ input, ctx }) => db.getTopologyBlockLogs({
-      userId: Number(ctx.user.id),
-      isAdmin: String(ctx.user.role) === "admin",
-      limit: input?.limit || 100,
-    })),
+    .query(async ({ input, ctx }) => {
+      await reconcileOrphanedTopologyIncidents();
+      return db.getTopologyBlockLogs({
+        userId: Number(ctx.user.id),
+        isAdmin: String(ctx.user.role) === "admin",
+        limit: input?.limit || 100,
+      });
+    }),
 
   refreshSegments: protectedProcedure
     .input(z.object({ ruleId: z.number().int().positive() }))

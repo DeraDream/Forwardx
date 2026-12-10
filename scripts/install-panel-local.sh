@@ -673,7 +673,10 @@ install_deps() {
 download_panel_bundle() {
   local version="$1"
   local tmp_dir url archive http_code
-  tmp_dir="$(mktemp -d)"
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/forwardx-panel-upgrade.XXXXXX")"
+  # Only this private, explicitly owned directory is eligible for later
+  # storage cleanup. Never infer ownership from a generic /tmp archive.
+  printf '{"appDir":"%s","pid":%s,"createdAt":%s}\n' "$(json_escape "$APP_DIR")" "$$" "$(date +%s)" > "$tmp_dir/.forwardx-panel-upgrade.json"
   archive="$tmp_dir/panel.tar.gz"
   url="$(panel_bundle_url "$version")"
 

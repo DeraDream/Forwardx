@@ -2626,11 +2626,15 @@ export async function updateTopologySegmentIncidents(samples: TopologySegmentInc
     const occurredAtSec = epochSeconds(occurredAt);
     const openRows = await queryRaw<any>(
       `SELECT * FROM ${q("topology_segment_incidents")}
-        WHERE ${q("userId")} = ? AND ${q("sourceHostId")} = ? AND ${q("segmentKey")} = ? AND ${q("recoveredAt")} IS NULL
+        WHERE ${q("userId")} = ? AND ${q("sourceHostId")} = ? AND ${q("segmentKey")} = ? AND ${q("recoveredAt")} IS NULL AND ${q("closedAt")} IS NULL
         ORDER BY ${q("id")} DESC LIMIT 1`,
       [sample.userId, sample.sourceHostId, sample.segmentKey],
     );
     const open = openRows[0];
+    if (!open) {
+      const closed = await queryRaw<any>(`SELECT MAX(${q('closedAt')}) AS ${q('lastClosedAt')} FROM ${q('topology_segment_incidents')} WHERE ${q('userId')} = ? AND ${q('sourceHostId')} = ? AND ${q('segmentKey')} = ?`, [sample.userId, sample.sourceHostId, sample.segmentKey]);
+      if (Number(closed[0]?.lastClosedAt || 0) >= occurredAtSec) continue;
+    }
     if (!sample.isTimeout && sample.latencyMs != null) {
       if (!open) continue;
       if (open.blockedAt == null) {
@@ -2641,7 +2645,7 @@ export async function updateTopologySegmentIncidents(samples: TopologySegmentInc
         const updated = await executeRaw(
           `UPDATE ${q("topology_segment_incidents")}
               SET ${q("recoveredAt")} = ?, ${q("recoveryLatencyMs")} = ?, ${q("updatedAt")} = ?
-            WHERE ${q("id")} = ? AND ${q("recoveredAt")} IS NULL`,
+            WHERE ${q("id")} = ? AND ${q("recoveredAt")} IS NULL AND ${q("closedAt")} IS NULL`,
           [occurredAtSec, recoveryLatencyMs, occurredAtSec, Number(open.id)],
         );
         if (rawAffectedRows(updated) > 0) transitions.push({
@@ -2680,11 +2684,13 @@ export async function updateTopologySegmentIncidents(samples: TopologySegmentInc
 export type TopologyBlockLogEntry = {
   id: string;
   incidentId: number;
-  type: "blocked" | "recovered";
+  type: "blocked" | "recovered" | "closed";
   occurredAt: Date;
   failureStartedAt: Date;
   blockedAt: Date;
   recoveredAt: Date | null;
+  closedAt: Date | null;
+  closeReason: string | null;
   sourceHostId: number;
   sourceName: string;
   targetHostId: number | null;
@@ -2703,8 +2709,8 @@ export async function getTopologyBlockLogs(input: { userId: number; isAdmin?: bo
   const rows = await queryRaw<any>(
     `SELECT * FROM ${q("topology_segment_incidents")}
       WHERE ${q("blockedAt")} IS NOT NULL ${scope}
-      ORDER BY CASE WHEN ${q("recoveredAt")} IS NULL THEN 0 ELSE 1 END,
-               COALESCE(${q("recoveredAt")}, ${q("blockedAt")}) DESC
+      ORDER BY CASE WHEN ${q("recoveredAt")} IS NULL AND ${q("closedAt")} IS NULL THEN 0 ELSE 1 END,
+               COALESCE(${q("closedAt")}, ${q("recoveredAt")}, ${q("blockedAt")}) DESC
       LIMIT ?`,
     params,
   );
@@ -2715,6 +2721,8 @@ export async function getTopologyBlockLogs(input: { userId: number; isAdmin?: bo
       failureStartedAt: rowDate(row.failureStartedAt),
       blockedAt: rowDate(row.blockedAt),
       recoveredAt: row.recoveredAt == null ? null : rowDate(row.recoveredAt),
+      closedAt: row.closedAt == null ? null : rowDate(row.closedAt),
+      closeReason: row.closeReason == null ? null : String(row.closeReason),
       sourceHostId: Number(row.sourceHostId),
       sourceName: String(row.sourceName || `Host #${row.sourceHostId}`),
       targetHostId: Number(row.targetHostId) || null,
@@ -2724,10 +2732,11 @@ export async function getTopologyBlockLogs(input: { userId: number; isAdmin?: bo
     };
     entries.push({ ...base, id: `${row.id}:blocked`, type: "blocked", occurredAt: base.blockedAt });
     if (base.recoveredAt) entries.push({ ...base, id: `${row.id}:recovered`, type: "recovered", occurredAt: base.recoveredAt });
+    if (base.closedAt) entries.push({ ...base, id: `${row.id}:closed`, type: "closed", occurredAt: base.closedAt });
   }
   return entries.sort((left, right) => {
-    const leftActive = left.type === "blocked" && left.recoveredAt === null;
-    const rightActive = right.type === "blocked" && right.recoveredAt === null;
+    const leftActive = left.type === "blocked" && left.recoveredAt === null && left.closedAt === null;
+    const rightActive = right.type === "blocked" && right.recoveredAt === null && right.closedAt === null;
     if (leftActive !== rightActive) return leftActive ? -1 : 1;
     return right.occurredAt.getTime() - left.occurredAt.getTime();
   }).slice(0, limit);
@@ -2739,8 +2748,9 @@ export async function cleanOldTopologySegmentIncidents(retentionHours = 30 * 24)
   await executeRaw(
     `DELETE FROM ${q("topology_segment_incidents")}
       WHERE (${q("recoveredAt")} IS NOT NULL AND ${q("recoveredAt")} < ?)
-         OR (${q("blockedAt")} IS NULL AND ${q("updatedAt")} < ?)`,
-    [cutoff, cutoff],
+         OR (${q("blockedAt")} IS NULL AND ${q("updatedAt")} < ?)
+         OR (${q("closedAt")} IS NOT NULL AND ${q("closedAt")} < ?)`,
+    [cutoff, cutoff, cutoff],
   );
 }
 

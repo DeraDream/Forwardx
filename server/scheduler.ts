@@ -1,4 +1,7 @@
 import * as db from "./db";
+import { reconcileOrphanedTopologyIncidents } from './topologyIncidentLifecycle';
+import { STORAGE_HISTORY_DAYS } from '../shared/storage';
+import { pruneProbeHistory } from './probeHistoryRetention';
 import { pushAgentRefresh, pushAgentSelfTest } from "./agentEvents";
 import { appendPanelLog } from "./_core/panelLogger";
 import { parseSelfTestMeta } from "./agentRouteUtils";
@@ -392,8 +395,9 @@ async function runTcpingCleanup() {
       db.cleanOldAgentExecutionEvents(),
       db.cleanOldRuleDeployments(),
       db.cleanOldHostProbeServiceStats(72),
-      db.cleanOldAgentLinkStats(30 * 24),
-      db.cleanOldProbeOutcomeStats(30 * 24),
+      db.cleanOldAgentLinkStats(STORAGE_HISTORY_DAYS * 24),
+      db.cleanOldProbeOutcomeStats(STORAGE_HISTORY_DAYS * 24),
+      pruneProbeHistory('topology_segment_latency_stats',new Date(Date.now()-STORAGE_HISTORY_DAYS*86400000)),
       db.cleanOldTopologySegmentIncidents(30 * 24),
       cleanOldAddressGeoCache(),
     ]);
@@ -674,6 +678,9 @@ export function startScheduler() {
   const hostStatusSweep = createNonOverlappingScheduledTask("host status sweep", async () => {
     await runHostStatusSweep();
   });
+  const topologyIncidentSweep = createNonOverlappingScheduledTask('orphaned topology incidents', async () => {
+    await reconcileOrphanedTopologyIncidents();
+  });
   const landingGroupSweep = createNonOverlappingScheduledTask("landing group failover", runLandingGroupFailoverSweep);
   const reminderSweep = createNonOverlappingScheduledTask("email and Telegram reminders", async () => {
     await runEmailReminders();
@@ -714,6 +721,7 @@ export function startScheduler() {
 
   repeatAfter(hostStatusSweep, 30 * 1000, 5_000);
   repeatAfter(landingGroupSweep, 10 * 1000, 8_000);
+  repeatAfter(topologyIncidentSweep, 60 * 1000, 12_000);
   startSelfTestSweepTimer(async () => { await selfTestTimeoutSweep(); });
   void recoverPendingSelfTestSweep();
   // Agent probe reports and host state transitions trigger failover work.

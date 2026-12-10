@@ -2,6 +2,9 @@ import { protectedProcedure, adminProcedure, publicProcedure, router } from "../
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { nanoid } from "nanoid";
+import { hostCleanupPlan, applyDependencyCleanup } from '../dependencyCleanup';
+import { closeDeletedHostIncidents } from '../topologyIncidentLifecycle';
+import { withDatabaseTransaction } from '../dbRuntime';
 import * as db from "../db";
 import { appendPanelLog } from "../_core/panelLogger";
 import { markHostMetricsWatching, pushAgentRefresh, pushAgentUpgrade } from "../agentEvents";
@@ -51,14 +54,15 @@ async function refreshForcedHostDeleteJob(job: ForcedHostDeleteJob) {
 }
 
 async function forcedHostDeleteImpact(hostId: number) {
-  const [host, rules, groups, tunnels, services] = await Promise.all([
-    db.getHostById(hostId), db.getForwardRules(), db.getForwardGroups(undefined, { includeRuntime: true }), db.getTunnelsByHost(hostId), db.getLandingServicesForHost(hostId, true, true),
+  const [host, services] = await Promise.all([
+    db.getHostById(hostId), db.getLandingServicesForHost(hostId, true, true),
   ]);
   if (!host) throw new Error("主机不存在");
-  const ownRules = (rules as any[]).filter((rule) => Number(rule.hostId) === hostId);
-  const memberGroups = (groups as any[]).filter((group) => (group.members || []).some((member: any) => member.memberType === "host" && Number(member.hostId) === hostId));
-  const landingServiceIds = new Set((services as any[]).map((service: any) => Number(service.id)));
-  const landingReferences = (rules as any[]).filter((rule) => landingServiceIds.has(Number(rule.targetLandingServiceId || 0)));
+  const plan = await hostCleanupPlan(hostId);
+  const ownRules = plan.rules.filter(rule => Number(rule.hostId) === hostId);
+  const memberGroups = [...plan.deletedGroups, ...plan.changedGroups.map(item=>item.group)];
+  const landingReferences = plan.rules.filter(rule => Number(rule.hostId) !== hostId);
+  const affectedTunnels = plan.tunnels;
   const affected = new Map<number, { hostId: number; name: string; online: boolean; resources: string[] }>();
   const add = async (id: number, resource: string) => {
     if (!id || id === hostId) return;
@@ -68,13 +72,13 @@ async function forcedHostDeleteImpact(hostId: number) {
     entry.resources.push(resource); affected.set(id, entry);
   };
   for (const group of memberGroups) for (const member of group.members || []) if (member.memberType === "host") await add(Number(member.hostId), `转发组：${group.name}`);
-  for (const rule of landingReferences) await add(Number(rule.hostId), `引用落地 SS 的规则：${rule.name || `规则 #${rule.id}`}`);
-  for (const tunnel of tunnels as any[]) {
+  for (const rule of landingReferences) await add(Number(rule.hostId), `依赖此主机的规则：${rule.name || `规则 #${rule.id}`}`);
+  for (const tunnel of affectedTunnels) {
     await add(Number(tunnel.entryHostId), `隧道：${tunnel.name}`); await add(Number(tunnel.exitHostId), `隧道：${tunnel.name}`);
     for (const hop of await db.getTunnelHops(Number(tunnel.id))) await add(Number((hop as any).hostId), `隧道跳点：${tunnel.name}`);
     for (const exit of await db.getTunnelExitNodes(Number(tunnel.id))) await add(Number((exit as any).hostId), `隧道出口：${tunnel.name}`);
   }
-  return { host: { id: Number((host as any).id), name: String((host as any).name), online: !!(host as any).isOnline }, rules: ownRules.map((rule: any) => ({ id: Number(rule.id), name: String(rule.name || `规则 #${rule.id}`), port: Number(rule.sourcePort) })), landingReferences: landingReferences.map((rule: any) => ({ id: Number(rule.id), name: String(rule.name || `规则 #${rule.id}`), hostId: Number(rule.hostId), port: Number(rule.sourcePort) })), groups: memberGroups.map((group: any) => ({ id: Number(group.id), name: String(group.name), mode: String(group.groupMode) })), tunnels: (tunnels as any[]).map((tunnel) => ({ id: Number(tunnel.id), name: String(tunnel.name) })), landingServices: (services as any[]).map((service) => ({ id: Number(service.id), name: String(service.name), port: Number(service.port) })), affectedHosts: Array.from(affected.values()) };
+  return { host: { id: Number((host as any).id), name: String((host as any).name), online: !!(host as any).isOnline }, rules: ownRules.map((rule: any) => ({ id: Number(rule.id), name: String(rule.name || `规则 #${rule.id}`), port: Number(rule.sourcePort) })), landingReferences: landingReferences.map((rule: any) => ({ id: Number(rule.id), name: String(rule.name || `规则 #${rule.id}`), hostId: Number(rule.hostId), port: Number(rule.sourcePort) })), groups: memberGroups.map((group: any) => ({ id: Number(group.id), name: String(group.name), mode: String(group.groupMode) })), tunnels: affectedTunnels.map((tunnel) => ({ id: Number(tunnel.id), name: String(tunnel.name) })), landingServices: (services as any[]).map((service) => ({ id: Number(service.id), name: String(service.name), port: Number(service.port) })), affectedHosts: Array.from(affected.values()) };
 }
 
 async function refreshHostPolicyRuntime(hostId: number, reason: string) {
@@ -1350,37 +1354,21 @@ export const hostsRouter = router({
         if (ctx.user.role !== "admin" && Number(host.userId) !== Number(ctx.user.id)) throw new Error("无权操作此主机");
         const impact = await forcedHostDeleteImpact(input.id);
         const job: ForcedHostDeleteJob = { id: nanoid(), hostId: input.id, targetName: impact.host.name, createdAt: Date.now(), targetDeadlineAt: Date.now() + 20_000, targetState: "清理中", status: "cleaning", affectedHosts: impact.affectedHosts.map((item) => ({ ...item, ruleIds: impact.landingReferences.filter((rule: any) => Number(rule.hostId) === item.hostId).map((rule: any) => Number(rule.id)), state: "清理中" })) };
+        await withDatabaseTransaction(async () => {
+          const plan = await hostCleanupPlan(input.id);
+          await closeDeletedHostIncidents(input.id);
+          await applyDependencyCleanup(plan, 'forced-host-delete');
+          for (const service of await db.getLandingServicesForHost(input.id, true, true) as any[]) await db.deleteLandingService(Number(service.id));
+          await db.deleteLandingHost(input.id);
+          await db.deleteHostPermissions(input.id);
+          await db.deleteHost(input.id);
+        });
         forcedHostDeleteJobs.set(job.id, job);
-        // Remove desired-state references first. Every remaining affected Agent
-        // is then refreshed so stale listeners and chain rules are reconciled.
-        for (const rule of [...impact.rules, ...impact.landingReferences]) {
-          // A panel-side stop is not a remote cleanup receipt. Keep a fenced
-          // tombstone until the owning Agent confirms the removal.
-          await db.markForwardRulePendingDelete(rule.id, { fenceStaleRemoval: true });
-        }
-        for (const group of (await db.getForwardGroups(undefined, { includeRuntime: true }) as any[])) {
-          const members = (group.members || []).filter((member: any) => !(member.memberType === "host" && Number(member.hostId) === input.id));
-          if (members.length === (group.members || []).length) continue;
-          // A chain needs at least two hops.  Removing one node from a
-          // two-node chain therefore invalidates the whole group; retaining
-          // it would leave an unusable configuration and abort host deletion.
-          const minimumMembers = String(group.groupMode || "") === "chain" ? 2 : 1;
-          if (members.length >= minimumMembers) await db.replaceForwardGroupMembers(Number(group.id), members.map((member: any) => ({ memberType: member.memberType, hostId: member.hostId, tunnelId: member.tunnelId, connectHost: member.connectHost, priority: member.priority, isEnabled: member.isEnabled })) as any, { deferRefresh: true });
-          else await db.deleteForwardGroup(Number(group.id));
-        }
-        for (const tunnel of await db.getTunnelsByHost(input.id) as any[]) {
-          await pushTunnelEndpointRefresh(tunnel, "forced-host-delete", { urgent: true });
-          await db.deleteTunnel(Number(tunnel.id));
-        }
-        for (const service of await db.getLandingServicesForHost(input.id, true, true) as any[]) await db.deleteLandingService(Number(service.id));
-        await db.deleteLandingHost(input.id);
         pushAgentRefresh(input.id, "forced-host-delete", { urgent: true });
         for (const item of job.affectedHosts) {
           const delivered = pushAgentRefresh(item.hostId, "forced-host-delete", { urgent: true });
           item.state = delivered ? "清理中" : "清理失败：Agent 未连接";
         }
-        await db.deleteHostPermissions(input.id);
-        await db.deleteHost(input.id);
         // The removed host may never acknowledge the final desired-state push.
         // Keep this operation visible for the bounded 20-second grace window,
         // then finish without making the panel wait indefinitely.

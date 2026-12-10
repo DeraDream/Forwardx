@@ -1,6 +1,8 @@
 import { executeRaw, getDatabaseKind, queryRaw } from "../dbRuntime";
 import { quoteIdentifier } from "../dbCompat";
 import { normalizeAgentLinkAddress, normalizeAgentLinkTransport, type AgentLinkTransport } from "../../shared/agentLink";
+import { STORAGE_HISTORY_DAYS } from '../../shared/storage';
+import { pruneProbeHistory } from '../probeHistoryRetention';
 import { buildRuleEndpointKey, buildServiceHealthKey } from "../../shared/probeStorage";
 
 export type RuleEndpointLatencySample = {
@@ -128,13 +130,12 @@ export async function recordServiceHealthStats(samples: ServiceHealthSample[]) {
   return inserted;
 }
 
-export async function cleanOldProbeOutcomeStats(retainHours = 30 * 24) {
-  const q = quoteIdentifier;
-  const hours = Math.max(1, Math.floor(Number(retainHours) || 30 * 24));
+export async function cleanOldProbeOutcomeStats(retainHours = STORAGE_HISTORY_DAYS * 24) {
+  const hours = Math.max(1, Math.floor(Number(retainHours) || STORAGE_HISTORY_DAYS * 24));
   const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000);
   const [ruleEndpoints, serviceHealth] = await Promise.all([
-    executeRaw(`DELETE FROM ${q("rule_endpoint_latency_stats")} WHERE ${q("recordedAt")} < ?`, [cutoff]),
-    executeRaw(`DELETE FROM ${q("service_health_stats")} WHERE ${q("recordedAt")} < ?`, [cutoff]),
+    pruneProbeHistory('rule_endpoint_latency_stats',cutoff),
+    pruneProbeHistory('service_health_stats',cutoff),
   ]);
   return { ruleEndpoints, serviceHealth };
 }

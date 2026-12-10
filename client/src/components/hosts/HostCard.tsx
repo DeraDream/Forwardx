@@ -305,7 +305,7 @@ export function HostActionButtons({
             ) : (
               <>
                 <div className="rounded-md border p-3">
-                  本机规则 {impact.rules.length} 条 · 引用其落地 SS 的规则{" "}
+                  本机规则 {impact.rules.length} 条 · 直接/间接依赖规则{" "}
                   {impact.landingReferences.length} 条 · 转发组{" "}
                   {impact.groups.length} 个 · 隧道 {impact.tunnels.length} 条 ·
                   落地 SS {impact.landingServices.length} 个
@@ -330,7 +330,7 @@ export function HostActionButtons({
                 )}
                 {impact.landingReferences.length > 0 && (
                   <div>
-                    <b>引用该机落地 SS 的规则</b>
+                    <b>直接或间接依赖该主机的规则</b>
                     <p className="text-muted-foreground">
                       {impact.landingReferences
                         .map((item: any) => `${item.name} (${item.port})`)

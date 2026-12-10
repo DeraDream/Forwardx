@@ -5,7 +5,8 @@ import {
   type AgentLinkProbeSample,
 } from "../../shared/agentLink";
 
-const AGENT_LINK_HISTORY_RETENTION_DAYS = 30;
+import { STORAGE_HISTORY_DAYS as AGENT_LINK_HISTORY_RETENTION_DAYS } from '../../shared/storage';
+import { pruneProbeHistory } from '../probeHistoryRetention';
 const MAX_EDGE_QUERY_COUNT = 500;
 
 const sampleColumns = [
@@ -168,14 +169,11 @@ export async function getAgentLinkRoundSamples(probeRoundId: string, edgeKeys?: 
 }
 
 export async function cleanOldAgentLinkStats(retainHours = AGENT_LINK_HISTORY_RETENTION_DAYS * 24) {
-  const q = quoteIdentifier;
   const hours = Math.max(1, Math.floor(Number(retainHours) || AGENT_LINK_HISTORY_RETENTION_DAYS * 24));
   const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000);
-  const [history, latest] = await Promise.all([
-    executeRaw(`DELETE FROM ${q("agent_link_latency_stats")} WHERE ${q("recordedAt")} < ?`, [cutoff]),
-    executeRaw(`DELETE FROM ${q("agent_link_latest")} WHERE ${q("recordedAt")} < ?`, [cutoff]),
-  ]);
-  return { history, latest };
+  const history = await pruneProbeHistory('agent_link_latency_stats',cutoff);
+  // Current state is not historical garbage, even when a host is offline.
+  return { history, latest: 0 };
 }
 
 export async function pruneAgentLinkHistory(retentionDays = AGENT_LINK_HISTORY_RETENTION_DAYS) {

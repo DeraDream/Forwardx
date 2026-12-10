@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import type pg from "pg";
 import { getDatabaseKind, getPool, getPostgresPool, getSqlite } from "./dbRuntime";
 import { repairSqliteFractionalPorts } from "./fractionalPortRepair";
+import { ensureSqliteSchemaIndex } from './sqliteSchemaIndexes';
 
 export type ColumnType = "id" | "text" | "longtext" | "varchar" | "int" | "bigint" | "bool" | "epoch";
 
@@ -565,7 +566,7 @@ const tables: TableDef[] = [
   { name: "topology_segment_latest", columns: [c("id", "id"), c("ruleId", "int", { notNull: true }), c("sourceHostId", "int", { notNull: true }), c("targetHostId", "int"), c("targetAddress", "varchar", { length: 253, notNull: true }), c("targetPort", "int", { notNull: true, default: 0 }), c("segmentKey", "varchar", { length: 191, notNull: true }), c("method", "varchar", { length: 16, notNull: true, default: "ping" }), c("latencyMs", "int"), c("isTimeout", "bool", { notNull: true, default: false }), c("lastSuccessLatencyMs", "int"), c("failureSince", "epoch"), c("probeCount", "int", { notNull: true, default: 1 }), c("probeSuccesses", "int", { notNull: true, default: 0 }), c("recordedAt", "epoch", { notNull: true, default: "now" })], unique: [["ruleId", "segmentKey"]], indexes: [["ruleId"]] },
   // One incident per user-visible physical edge outage. Confirmation rows are
   // kept hidden until blockedAt is set; recovery closes the same incident.
-  { name: "topology_segment_incidents", columns: [c("id", "id"), c("userId", "int", { notNull: true }), c("sourceHostId", "int", { notNull: true }), c("sourceName", "text", { notNull: true }), c("targetHostId", "int"), c("targetName", "text", { notNull: true }), c("targetAddress", "varchar", { length: 253, notNull: true }), c("segmentKey", "varchar", { length: 191, notNull: true }), c("method", "varchar", { length: 16, notNull: true, default: "ping" }), c("failureStartedAt", "epoch", { notNull: true }), c("blockedAt", "epoch"), c("recoveredAt", "epoch"), c("recoveryLatencyMs", "int"), c("createdAt", "epoch", { notNull: true, default: "now" }), c("updatedAt", "epoch", { notNull: true, default: "now" })], indexes: [["userId", "blockedAt"], ["userId", "recoveredAt"], ["sourceHostId", "segmentKey", "recoveredAt"], ["updatedAt"]] },
+  { name: "topology_segment_incidents", columns: [c("id", "id"), c("userId", "int", { notNull: true }), c("sourceHostId", "int", { notNull: true }), c("sourceName", "text", { notNull: true }), c("targetHostId", "int"), c("targetName", "text", { notNull: true }), c("targetAddress", "varchar", { length: 253, notNull: true }), c("segmentKey", "varchar", { length: 191, notNull: true }), c("method", "varchar", { length: 16, notNull: true, default: "ping" }), c("failureStartedAt", "epoch", { notNull: true }), c("blockedAt", "epoch"), c("recoveredAt", "epoch"), c("closedAt", "epoch"), c("closeReason", "varchar", { length: 64 }), c("recoveryLatencyMs", "int"), c("createdAt", "epoch", { notNull: true, default: "now" }), c("updatedAt", "epoch", { notNull: true, default: "now" })], indexes: [["userId", "blockedAt"], ["userId", "recoveredAt"], ["sourceHostId", "segmentKey", "recoveredAt"], ["updatedAt"]] },
   { name: "forward_tests", columns: [c("id", "id"), c("ruleId", "int", { notNull: true }), c("hostId", "int", { notNull: true }), c("userId", "int", { notNull: true }), c("status", "varchar", { length: 32, notNull: true, default: "pending" }), c("listenOk", "bool", { notNull: true, default: false }), c("targetReachable", "bool", { notNull: true, default: false }), c("forwardOk", "bool", { notNull: true, default: false }), c("latencyMs", "int"), c("message", "text"), c("createdAt", "epoch", { notNull: true, default: "now" }), c("updatedAt", "epoch", { notNull: true, default: "now" })], indexes: [["ruleId", "createdAt"], ["ruleId", "hostId", "updatedAt"], ["hostId", "status"], ["status", "createdAt"], ["status", "updatedAt"], ["updatedAt"]] },
   { name: "user_host_permissions", columns: [c("id", "id"), c("userId", "int", { notNull: true }), c("hostId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" })], unique: [["userId", "hostId"]], indexes: [["hostId"]] },
   { name: "user_tunnel_permissions", columns: [c("id", "id"), c("userId", "int", { notNull: true }), c("tunnelId", "int", { notNull: true }), c("createdAt", "epoch", { notNull: true, default: "now" })], unique: [["userId", "tunnelId"]], indexes: [["tunnelId"]] },
@@ -874,9 +875,8 @@ function ensureSqliteSchema(sqlite: Database.Database) {
       }
     }
     for (const cols of [...(table.indexes || []), ...(table.unique || [])]) {
-      const uniquePrefix = (table.unique || []).some((u) => u.join("|") === cols.join("|")) ? "UNIQUE " : "";
-      const indexName = quote("sqlite", `${uniquePrefix ? "uniq" : "idx"}_${table.name}_${cols.join("_")}`.slice(0, 60));
-      sqlite.exec(`CREATE ${uniquePrefix}INDEX IF NOT EXISTS ${indexName} ON ${quote("sqlite", table.name)} (${cols.map((col) => quote("sqlite", col)).join(", ")})`);
+      const unique = (table.unique || []).some((u) => u.join("|") === cols.join("|"));
+      ensureSqliteSchemaIndex(sqlite, table.name, cols, unique);
     }
   }
   for (const [key, value] of seedSettings) {

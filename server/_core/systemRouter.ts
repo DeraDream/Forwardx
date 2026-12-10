@@ -34,6 +34,7 @@ import { maskSecret } from "../ddns";
 import { reconcileHostDdnsRecords } from "../hostDdns";
 import type { DatabaseConfig } from "../dbRuntime";
 import { appendPersistentPanelUpgradeLog } from "../panelUpgradeLog";
+import { isStorageMaintenanceActive, withPanelBackupGuard } from '../storageMaintenanceGuard';
 import { clearNetworkProfileProviderCache, NETWORK_PROFILE_KEY_PROVIDERS, validateNetworkProfileProvider } from "../agentNetworkProfileRoutes";
 import { defaultSqlitePath } from "../dbRuntime";
 import {
@@ -366,6 +367,8 @@ let lastUpdateInfo: UpdateInfo | null = null;
 let updateCheckInFlight: Promise<UpdateInfo> | null = null;
 let rollbackVersionInfo: RollbackVersionInfo | null = null;
 let rollbackVersionCheckInFlight: Promise<RollbackVersionInfo> | null = null;
+export function isPanelVersionTaskRunning() { return upgradeJob.status === 'running'; }
+
 let upgradeJob: UpgradeJob = {
   status: "idle",
   mode: null,
@@ -1262,6 +1265,7 @@ async function startPanelVersionTask(targetVersionInput: string | null | undefin
     setUpgradeWaitingForAssets(targetVersion, pendingReason, mode);
     return { success: false, targetVersion, pendingReason };
   }
+  if (isStorageMaintenanceActive()) throw new Error('存储扫描或清理正在执行，请完成后再升级或回退面板');
   const operationText = mode === "rollback" ? "回退" : "升级";
   console.info(`[Upgrade] Starting panel ${mode} current=v${APP_VERSION} target=${targetVersion}`);
 
@@ -2748,7 +2752,7 @@ export const systemRouter = router({
     .input(z.object({
       password: z.string().min(8, "备份密码至少需要 8 位").max(256),
     }))
-    .mutation(async ({ input }) => {
+    .mutation(async ({ input }) => withPanelBackupGuard(async () => {
       const settings = await db.getAllSettings();
       const snapshot = await exportMigrationSnapshot(settings.panelPublicUrl || undefined);
       const backupSnapshot = pruneMigrationSnapshotForPanelBackup(snapshot);
@@ -2764,7 +2768,7 @@ export const systemRouter = router({
         content,
         summary: summarizeMigrationSnapshot(backupSnapshot),
       };
-    }),
+    })),
 
   importPanelBackup: adminProcedure
     .input(z.object({
@@ -2773,7 +2777,7 @@ export const systemRouter = router({
       targetPanelUrl: z.string().trim().max(256).optional(),
       confirmed: z.literal(true),
     }))
-    .mutation(async ({ input }) => withKeyedTaskLock("panel-backup-import", async () => {
+    .mutation(async ({ input }) => withPanelBackupGuard(() => withKeyedTaskLock("panel-backup-import", async () => {
       // Always decrypt first so a repeated file cannot bypass password verification.
       const snapshot = decryptMigrationSnapshotBackup(input.content, input.password);
       const fingerprint = crypto.createHash("sha256").update(input.content, "utf8").digest("hex");
@@ -2846,7 +2850,7 @@ export const systemRouter = router({
       }
       console.info(`[Backup] Imported encrypted panel backup mode=${result.mode} hosts=${result.hostCount} inserted=${result.insertedRows} reused=${result.reusedRows} skipped=${result.skippedRows} partial=${result.partial}`);
       return result;
-    })),
+    }))),
 
   startPanelMigration: adminProcedure
     .input(z.object({
@@ -2857,6 +2861,7 @@ export const systemRouter = router({
       confirmed: z.literal(true),
     }))
     .mutation(({ input }) => {
+      if (isStorageMaintenanceActive()) throw new Error('存储扫描或清理正在执行，请完成后再迁移面板');
       const job = beginPanelMigration({
         oldPanelUrl: input.oldPanelUrl,
         migrationCode: input.migrationCode,
@@ -2886,6 +2891,7 @@ export const systemRouter = router({
       confirmed: z.literal(true),
     }))
     .mutation(({ input }) => {
+      if (isStorageMaintenanceActive()) throw new Error('存储扫描或清理正在执行，请完成后再切换数据库');
       return startDatabaseSwitch(input.target as DatabaseConfig);
     }),
 

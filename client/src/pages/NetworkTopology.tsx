@@ -107,11 +107,13 @@ type TopologyRuleTest = {
 type TopologyBlockLog = {
   id: string;
   incidentId: number;
-  type: "blocked" | "recovered";
+  type: "blocked" | "recovered" | "closed";
   occurredAt: Date | string;
   failureStartedAt: Date | string;
   blockedAt: Date | string;
   recoveredAt: Date | string | null;
+  closedAt?: Date | string | null;
+  closeReason?: string | null;
   sourceHostId: number;
   sourceName: string;
   targetHostId: number | null;
@@ -1380,12 +1382,12 @@ function NetworkTopologyContent() {
   const topologyBlockLogs = (topologyBlockLogsQuery.data || []) as TopologyBlockLog[];
   const [topologyLogNow, setTopologyLogNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!topologyBlockLogs.some((entry) => entry.type === "blocked" && !entry.recoveredAt)) return;
+    if (!topologyBlockLogs.some((entry) => entry.type === "blocked" && !entry.recoveredAt && !entry.closedAt)) return;
     const timer = window.setInterval(() => setTopologyLogNow(Date.now()), 1_000);
     return () => window.clearInterval(timer);
   }, [topologyBlockLogs]);
   const activeBlockIncidents = useMemo(
-    () => topologyBlockLogs.filter((entry) => entry.type === "blocked" && !entry.recoveredAt),
+    () => topologyBlockLogs.filter((entry) => entry.type === "blocked" && !entry.recoveredAt && !entry.closedAt),
     [topologyBlockLogs],
   );
   const blockIncidentForSegment = (segment: AutomaticTopologySegment | null) => segment ? activeBlockIncidents.find((incident) => (
@@ -2123,16 +2125,20 @@ function NetworkTopologyContent() {
             const failureStartedAt = new Date(entry.failureStartedAt).getTime();
             const recoveredAt = entry.recoveredAt ? new Date(entry.recoveredAt).getTime() : null;
             const blockedAt = new Date(entry.blockedAt).getTime();
+            const closedAt = entry.closedAt ? new Date(entry.closedAt).getTime() : null;
+            const closed = entry.type === 'closed';
             const target = entry.targetAddress && entry.targetAddress !== entry.targetName ? `${entry.targetName}（${entry.targetAddress}）` : entry.targetName;
-            const duration = entry.type === "recovered"
+            const duration = closedAt ? closedAt - failureStartedAt : entry.type === "recovered"
               ? (recoveredAt || new Date(entry.occurredAt).getTime()) - failureStartedAt
               : (recoveredAt ? blockedAt : topologyLogNow) - failureStartedAt;
-            const message = entry.type === "recovered"
+            const message = closed
+              ? `${entry.sourceName} → ${target} 的阻断事件已结束：${entry.closeReason === 'target-deleted' ? '节点已删除' : '链路已移除'}；计时已停止，非探测恢复。`
+              : entry.type === "recovered"
               ? `${entry.sourceName} 探测 ${target} 已恢复，阻断共持续 ${formatTopologyDuration(duration)}${entry.recoveryLatencyMs == null ? "" : `，恢复延迟 ${Math.round(entry.recoveryLatencyMs)} ms`}。`
-              : `监测到 ${entry.sourceName} 探测 ${target} 出现阻断，${recoveredAt ? "阻断确认时" : "当前"}已持续 ${formatTopologyDuration(duration)}。`;
-            return <div key={entry.id} className={cn("grid gap-2 px-5 py-3 text-xs sm:grid-cols-[10.5rem_minmax(0,1fr)]", entry.type === "blocked" ? "bg-red-50/45" : "bg-emerald-50/45")}>
-              <time className={cn("font-mono text-[11px] font-semibold", entry.type === "blocked" ? "text-red-600" : "text-emerald-600")}>{formatTopologyLogTime(entry.occurredAt)}</time>
-              <div className={cn("leading-5", entry.type === "blocked" ? "text-red-700" : "text-emerald-700")}><span className={cn("mr-2 inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold", entry.type === "blocked" ? "border-red-200 bg-red-100 text-red-700" : "border-emerald-200 bg-emerald-100 text-emerald-700")}>{entry.type === "blocked" ? "阻断" : "恢复"}</span>{message}</div>
+              : `监测到 ${entry.sourceName} 探测 ${target} 出现阻断，${closedAt ? '结束时' : recoveredAt ? "阻断确认时" : "当前"}已持续 ${formatTopologyDuration(duration)}。`;
+            return <div key={entry.id} className={cn("grid gap-2 px-5 py-3 text-xs sm:grid-cols-[10.5rem_minmax(0,1fr)]", closed ? 'bg-muted/40' : entry.type === "blocked" ? "bg-red-50/45" : "bg-emerald-50/45")}>
+              <time className={cn("font-mono text-[11px] font-semibold", closed ? 'text-muted-foreground' : entry.type === "blocked" ? "text-red-600" : "text-emerald-600")}>{formatTopologyLogTime(entry.occurredAt)}</time>
+              <div className={cn("leading-5", closed ? 'text-muted-foreground' : entry.type === "blocked" ? "text-red-700" : "text-emerald-700")}><span className={cn("mr-2 inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-bold", closed ? 'border-border bg-muted text-muted-foreground' : entry.type === "blocked" ? "border-red-200 bg-red-100 text-red-700" : "border-emerald-200 bg-emerald-100 text-emerald-700")}>{closed ? '结束' : entry.type === "blocked" ? "阻断" : "恢复"}</span>{message}</div>
             </div>;
           })}
         </div>}

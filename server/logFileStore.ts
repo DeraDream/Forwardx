@@ -257,12 +257,12 @@ export async function readRecentJsonLogsAsync(filePath: string) {
   });
 }
 
-export function pruneJsonLogFile(filePath: string) {
+export function pruneJsonLogFile(filePath: string, options: { now?: number; preserveInvalid?: boolean } = {}) {
   queuePendingAppend(filePath);
   return queueFileOperation(filePath, async () => {
     if (!fs.existsSync(filePath)) return [];
     ensureLogDir();
-    const now = Date.now();
+    const now = options.now ?? Date.now();
     const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     const input = fs.createReadStream(filePath, { encoding: "utf8" });
     const lines = readline.createInterface({ input, crlfDelay: Infinity });
@@ -270,7 +270,11 @@ export function pruneJsonLogFile(filePath: string) {
     try {
       for await (const line of lines) {
         const entry = line ? parseLogLine(line) : null;
-        if (!entry || !recentEntry(entry, now)) continue;
+        if (!entry) {
+          if (options.preserveInvalid && !output.write(`${line}\n`)) await once(output, "drain");
+          continue;
+        }
+        if (!recentEntry(entry, now)) continue;
         if (!output.write(`${JSON.stringify(entry)}\n`)) await once(output, "drain");
       }
       output.end();

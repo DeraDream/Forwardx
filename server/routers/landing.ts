@@ -1,3 +1,4 @@
+import { applyDependencyCleanup, landingCleanupPlan } from '../dependencyCleanup';
 import { randomBytes, randomInt } from "node:crypto";
 import { protectedProcedure, router } from "../_core/trpc";
 import { hy2DraftInput, hy2ManagedInput, hy2Port, renderHy2ServerConfig } from "../landingHy2";
@@ -65,17 +66,6 @@ function landingReferenceKind(rule: any, groupModes: Map<number, string>) {
   if (groupMode === "chain") return "chain";
   if (groupMode) return "group";
   return String(rule?.forwardType || "") === "gost" && Number(rule?.tunnelId || 0) > 0 ? "tunnel" : "port";
-}
-
-async function activeLandingServiceReferences(serviceId: number) {
-  // A rule which is already pending removal no longer has a usable runtime
-  // reference.  It must not keep a landing service stuck in the UI while its
-  // own Agent cleanup is finishing.
-  const [rules, service] = await Promise.all([db.getForwardRules(), db.getLandingServiceById(serviceId, true)]);
-  return rules.filter((rule: any) => !rule.pendingDelete && (
-    Number(rule.targetLandingServiceId || 0) === serviceId
-    || (Number((service as any)?.landingGroupId || 0) > 0 && Number(rule.targetLandingGroupId || 0) === Number((service as any).landingGroupId))
-  ));
 }
 
 const landingGroupInput = z.object({
@@ -491,23 +481,26 @@ export const landingRouter = router({
   random: protectedProcedure.input(z.object({ method: z.enum(METHODS) }).optional()).query(({ input }) => ({
     password: generateLandingSSPassword(input?.method), port: Math.floor(20000 + Math.random() * 30000),
   })),
-  remove: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(({ input, ctx }) => withLandingServiceLock(input.id, async () => {
+  removeImpact: protectedProcedure.input(z.object({ id: z.number().int().positive() })).query(async ({input,ctx}) => {
+    const service = await db.getLandingServiceById(input.id, true) as any;
+    if (!service || (!isAdmin(ctx.user) && Number(service.userId)!==Number(ctx.user.id))) throw new Error('无权删除该服务');
+    const plan = await landingCleanupPlan(input.id);
+    return {rules:plan.rules.filter(rule=>!rule.pendingDelete).map(rule=>({id:Number(rule.id),name:String(rule.name),hostId:Number(rule.hostId),port:Number(rule.sourcePort)})),preservedGroups:plan.landingSwitches.map(change=>change.groupId)};
+  }),
+  remove: protectedProcedure.input(z.object({ id: z.number().int().positive(), expectedRuleIds: z.array(z.number().int().positive()).optional() })).mutation(({ input, ctx }) => withLandingServiceLock(input.id, async () => {
     const service = await db.getLandingServiceById(input.id, true) as any;
     if (!service) return { success: true };
     if (!isAdmin(ctx.user) && Number(service.userId) !== Number(ctx.user.id)) throw new Error("无权删除该服务");
     await assertLandingServiceNotMigrating(service);
-    const references = await activeLandingServiceReferences(input.id);
-    if (references.length > 0) {
-      throw new Error(`该落地 SS 仍被 ${references.length} 条端口转发/转发组/转发链规则引用，请先删除或解除对应规则`);
-    }
-    if (service.isExternal) {
-      await db.deleteLandingService(input.id);
-      return { success: true };
-    }
-    if (service.status === "removing") return { success: true, removing: true };
-    await db.updateLandingService(input.id, { isEnabled: false, status: "removing", statusMessage: "等待 Agent 清理" });
-    pushAgentRefresh(Number(service.hostId), "landing-service-remove", { urgent: true });
-    return { success: true };
+    await withDatabaseTransaction(async () => {
+      const plan = await landingCleanupPlan(input.id);
+      if (input.expectedRuleIds && JSON.stringify([...new Set(input.expectedRuleIds)].sort((a,b)=>a-b))!==JSON.stringify(plan.rules.filter(rule=>!rule.pendingDelete).map(rule=>Number(rule.id)).sort((a,b)=>a-b))) throw new Error('引用关系已变更，请重新确认删除范围');
+      await applyDependencyCleanup(plan, 'landing-service-remove');
+      if (service.isExternal) await db.deleteLandingService(input.id);
+      else await db.updateLandingService(input.id, { isEnabled: false, status: "removing", statusMessage: "等待 Agent 清理" });
+    });
+    if (!service.isExternal) pushAgentRefresh(Number(service.hostId), "landing-service-remove", { urgent: true });
+    return { success: true, removing: !service.isExternal };
   })),
   forceRemove: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
     const service = await db.getLandingServiceById(input.id, true) as any;
@@ -516,15 +509,14 @@ export const landingRouter = router({
     if (service.isExternal || service.status !== "removing") throw new Error("仅可强制移除等待清理的托管落地 SS");
     const host = await db.getHostById(Number(service.hostId)) as any;
     if (host?.isOnline) throw new Error("主机仍在线，请等待 Agent 完成清理");
-    const references = await activeLandingServiceReferences(input.id);
-    if (references.length > 0) {
-      throw new Error(`该落地 SS 仍被 ${references.length} 条端口转发/转发组/转发链规则引用，请先删除或解除对应规则`);
-    }
     // The host is offline (or no longer exists), so it cannot acknowledge the
     // remove action.  Removing the desired-state row prevents a permanently
     // disabled UI; if this machine later returns, its old local SS unit must
     // be cleaned manually because the panel no longer manages it.
-    await db.deleteLandingService(input.id);
+    await withDatabaseTransaction(async () => {
+      await applyDependencyCleanup(await landingCleanupPlan(input.id), 'landing-service-force-remove');
+      await db.deleteLandingService(input.id);
+    });
     return { success: true, forced: true };
   }),
 });

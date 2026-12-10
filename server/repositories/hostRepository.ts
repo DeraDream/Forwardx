@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, inArray, isNotNull, or, sql, type SQLWrapper } from "drizzle-orm";
+import { closeDeletedHostIncidents } from '../topologyIncidentLifecycle';
 import {
   agentTokens,
   forwardGroupMembers,
@@ -647,6 +648,7 @@ export async function deleteHost(id: number) {
     eq(trafficBillingConfigs.resourceId, id),
   ));
   await db.delete(hosts).where(eq(hosts.id, id));
+  await closeDeletedHostIncidents(id);
   removePresenceCapableHost(id);
   invalidateAgentAuthTokenCandidates();
   if (before) await recordConfigAuditEvent({ resourceType: "host", resourceId: id, hostId: id, action: "delete", before });
