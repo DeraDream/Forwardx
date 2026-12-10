@@ -1,4 +1,5 @@
 import fs from "fs";
+import crypto from 'node:crypto';
 import { assertIntegerConfigPorts } from "./portValidation";
 import path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -452,8 +453,25 @@ export function writeDatabaseConfig(config: DatabaseConfig) {
     (normalized as any).setupPending = true;
   }
   const file = configFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(normalized, null, 2), { mode: 0o600 });
+  const directory = path.dirname(file);
+  fs.mkdirSync(directory, { recursive: true });
+  // Never truncate the active configuration: a process/power interruption
+  // during database cutover must leave either the old or complete new file.
+  const temporary = path.join(directory, `.database-config-${process.pid}-${crypto.randomBytes(8).toString('hex')}.tmp`);
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(temporary, 'wx', 0o600);
+    fs.writeFileSync(fd, JSON.stringify(normalized, null, 2));
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(temporary, file);
+    // Persist the directory entry where supported (some filesystems reject it).
+    try { const dirfd = fs.openSync(directory, 'r'); try { fs.fsyncSync(dirfd); } finally { fs.closeSync(dirfd); } } catch { /* best effort on unsupported filesystems */ }
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    try { fs.unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }
 }
 
 export function clearDatabaseSetupPendingConfig() {
@@ -541,8 +559,19 @@ export async function testPostgresqlConnection(config: PostgresqlConfig) {
   }
 }
 
+function assertNotHistoryDatabase(file: string) {
+  if ((process.env.FORWARDX_HISTORY_SPLIT ?? process.env.FORWARDX_EXPERIMENTAL_HISTORY_SPLIT ?? '1') === '0' || file === ':memory:') return;
+  const reserved = path.resolve(process.env.FORWARDX_HISTORY_DB_PATH || path.join(path.dirname(configFilePath()), 'forwardx-history.db'));
+  if (path.resolve(file) === reserved) throw new Error('业务数据库不能使用独立历史库文件，请选择其他路径');
+  try {
+    const a=fs.statSync(file),b=fs.statSync(reserved);
+    if(a.dev===b.dev&&a.ino===b.ino) throw new Error('业务数据库不能指向独立历史库文件');
+  } catch(error) {if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;}
+}
+
 export function testSqliteConnection(config: SqliteConfig) {
   const normalized = normalizeSqlite(config);
+  assertNotHistoryDatabase(normalized.path);
   fs.mkdirSync(path.dirname(normalized.path), { recursive: true });
   const sqlite = new Database(normalized.path);
   try {
@@ -601,6 +630,7 @@ export async function connectDatabase(config = readDatabaseConfig()) {
   }
 
   const normalized = normalizeSqlite(config.sqlite);
+  assertNotHistoryDatabase(normalized.path);
   fs.mkdirSync(path.dirname(normalized.path), { recursive: true });
   _sqlite = new Database(normalized.path);
   _sqlite.pragma("journal_mode = WAL");

@@ -18,7 +18,8 @@ test("storage routes require admin, reject arbitrary cleanup targets, serialize 
   await runtime.connectDatabase({type:'sqlite',sqlite:{path:path.join(process.cwd(),'panel.db')}});await schema.ensureDatabaseSchema();
   const {storageRouter}=await load('server/routers/storage.ts');
   const admin=storageRouter.createCaller({req:{headers:{}},res:{},user:{id:1,role:'admin'}}),user=storageRouter.createCaller({req:{headers:{}},res:{},user:{id:2,role:'user'}});
-  await assert.rejects(user.scan());await assert.rejects(user.state());
+  await assert.rejects(user.scan());await assert.rejects(user.state());await assert.rejects(user.quickStatus());
+  const quick=await admin.quickStatus();assert.equal(quick.database.kind,'sqlite');assert.ok(quick.disk.total>0);assert.ok(quick.database.bytes>0);assert.equal((await admin.state()).scan,null);
   await assert.rejects(admin.cleanup({scanId:'12345678-1234-1234-1234-123456789abc',categories:['forward_rules'],confirmed:true}));
   await assert.rejects(admin.cleanup({scanId:'12345678-1234-1234-1234-123456789abc',categories:['logs'],confirmed:true,path:'/etc/passwd'}));
   const log=path.join(process.env.FORWARDX_LOG_DIR,'panel.jsonl');
@@ -33,7 +34,7 @@ test("storage routes require admin, reject arbitrary cleanup targets, serialize 
   const cleaned=await wait(cleanup.id);assert.equal(cleaned.state,'success',cleaned.message);assert.ok(cleaned.result.logBytesRemoved>0);
   assert.doesNotMatch(fs.readFileSync(log,'utf8'),/old/);assert.match(fs.readFileSync(log,'utf8'),/new/);
   for(let i=0;i<100 && (await admin.state()).active;i++)await new Promise(r=>setTimeout(r,20));
-  const final=await admin.state();assert.equal(final.scanId,null);assert.equal(final.history[0].state,'success');
+  const final=await admin.state();assert.equal(final.scanId,null);assert.equal(final.history[0].state,'success');assert.ok(final.scan,'last result remains visible but cannot be used for cleanup');
   await assert.rejects(admin.cleanup({scanId:scan.id,categories:['logs'],confirmed:true}),/扫描结果已过期/);
   await runtime.closeDatabase();console.log('ok');
  `;

@@ -1,5 +1,5 @@
-import { executeRaw, getDatabaseKind, queryRaw } from "../dbRuntime";
-import { quoteIdentifier } from "../dbCompat";
+import { executeHistoryRaw as executeRaw, queryHistoryRaw as queryRaw, historyQuote as quoteIdentifier, historySplitEnabled } from '../historyRuntime';
+import {getDatabaseKind} from '../dbRuntime';
 import { normalizeAgentLinkAddress, normalizeAgentLinkTransport, type AgentLinkTransport } from "../../shared/agentLink";
 import { STORAGE_HISTORY_DAYS } from '../../shared/storage';
 import { pruneProbeHistory } from '../probeHistoryRetention';
@@ -69,7 +69,7 @@ function cleanText(value: unknown, maxLength: number) {
 
 function insertConflict(columns: string[]) {
   const q = quoteIdentifier;
-  return getDatabaseKind() === "mysql"
+  return !historySplitEnabled() && getDatabaseKind()==='mysql'
     ? `ON DUPLICATE KEY UPDATE ${q(columns[0])} = ${q(columns[0])}`
     : `ON CONFLICT (${columns.map(q).join(", ")}) DO NOTHING`;
 }

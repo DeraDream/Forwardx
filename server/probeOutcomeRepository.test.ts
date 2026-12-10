@@ -10,6 +10,8 @@ test("rule endpoint and service health histories stay in separate stores", async
   const { ensureDatabaseSchema } = await import("./dbSchema");
   const repository = await import("./repositories/probeOutcomeRepository");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-probe-outcome-"));
+  process.env.FORWARDX_HISTORY_DB_PATH=path.join(directory,'probe-history.db');
+  const history=await import('./historyRuntime');
   try {
     await runtime.connectDatabase({ type: "sqlite", sqlite: { path: path.join(directory, "probe.db") } });
     await ensureDatabaseSchema();
@@ -53,6 +55,8 @@ test("rule endpoint and service health histories stay in separate stores", async
     assert.equal(healthRows[0].status, "healthy");
     assert.equal(Number(healthRows[0].latencyMs), 5);
   } finally {
+    history.closeHistoryDatabase();
+    await runtime.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });

@@ -17,6 +17,7 @@ import { normalizeLinkProbeMethod } from "@shared/latencyProbe";
 import { clearRuleLatencyQueryCaches } from "./ruleLatencyQueryCache";
 import { structuredLinkTestMessage, tunnelHopLatencyMode, tunnelHopModeText } from "./linkTestMessages";
 import { cleanOldAddressGeoCache } from "./hostGeo";
+import {historySplitEnabled} from './historyRuntime';
 import { reconcileHostDdnsRecords } from "./hostDdns";
 import { checkPanelUpdateTask } from "./_core/systemRouter";
 import { createNonOverlappingScheduledTask } from "./scheduledTask";
@@ -389,6 +390,7 @@ async function runTcpingCleanup() {
       db.cleanOldTcpingStats(7 * 24),
       db.cleanOldTunnelLatencyStats(7 * 24),
       db.cleanOldFullChainLatencyStats(7 * 24),
+      historySplitEnabled()?pruneProbeHistory('landing_service_latency_stats',new Date(Date.now()-7*86400000)):Promise.resolve(),
       // Chain rules without automatic entry probes use completed forward tests as history.
       db.cleanOldForwardTests(7 * 24),
       db.cleanOldForwardGroupEvents(72),

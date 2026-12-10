@@ -12,7 +12,12 @@ import {
   tunnelLatencyStats, InsertTunnelLatencyStat,
   forwardGroupLatencyStats, InsertForwardGroupLatencyStat,
 } from "../../drizzle/schema";
-import { executeRaw, getDb, getDatabaseKind, nowDate, queryRaw, rawAffectedRows, withDatabaseTransaction } from "../dbRuntime";
+import { getDb, getDatabaseKind, nowDate, rawAffectedRows, withDatabaseTransaction } from "../dbRuntime";
+import {executeRaw,queryRaw} from '../historyRepositoryRouting';
+import {historySplitEnabled,insertHistoryRows} from '../historyRuntime';
+import {STORAGE_HISTORY_TABLES} from '../../shared/storage';
+import {pruneProbeHistory} from '../probeHistoryRetention';
+import {recordCurrentTcping} from '../tcpingCurrent';
 import { boolLiteral, bucketExpression, limitOffset, quoteIdentifier } from "../dbCompat";
 import { clampPositiveInt, epochSeconds, sqlBool } from "./repositoryUtils";
 import { getSetting, setSetting } from "./settingsRepository";
@@ -132,6 +137,9 @@ async function deleteExpiredHistoryRows(
   cutoff: number,
   options: { whereSql?: string; whereParams?: unknown[] } = {},
 ) {
+  if(historySplitEnabled()&&(STORAGE_HISTORY_TABLES as readonly string[]).includes(tableName)) {
+    return pruneProbeHistory(tableName as typeof STORAGE_HISTORY_TABLES[number],new Date(cutoff*1000));
+  }
   const q = quoteIdentifier;
   const whereSql = String(options.whereSql || "").trim();
   const prefix = whereSql ? `${whereSql} AND ` : "";
@@ -243,7 +251,8 @@ function canUseTrafficBuckets(since?: Date) {
 export async function insertHostMetric(metric: InsertHostMetric) {
   const db = await getDb();
   if (!db) return;
-  await db.insert(hostMetrics).values(metric);
+  if(historySplitEnabled()) await insertHistoryRows('host_metrics',[metric]);
+  else await db.insert(hostMetrics).values(metric);
 }
 
 export async function cleanOldHostMetrics(retainHours: number = 72) {
@@ -256,6 +265,10 @@ export async function cleanOldHostMetrics(retainHours: number = 72) {
 export async function getLatestHostMetrics(hostId: number, limit = 60) {
   const db = await getDb();
   if (!db) return [];
+  if(historySplitEnabled()) {
+    const rows=await queryRaw<any>('SELECT * FROM host_metrics WHERE hostId = ? ORDER BY recordedAt DESC,id DESC LIMIT ?',[hostId,Math.max(1,Math.min(10000,Math.floor(Number(limit)||60)))]);
+    return rows.map(row=>({...row,recordedAt:rowDate(row.recordedAt)}));
+  }
   return db.select().from(hostMetrics).where(eq(hostMetrics.hostId, hostId))
     .orderBy(desc(hostMetrics.recordedAt), desc(hostMetrics.id)).limit(limit);
 }
@@ -2240,10 +2253,10 @@ export async function getTrafficSummaryByRule(opts: {
               s.${q("latencyMs")} AS ${q("latencyMs")},
               s.${q("isTimeout")} AS ${q("isTimeout")},
               s.${q("recordedAt")} AS ${q("recordedAt")}
-         FROM ${q("tcping_stats")} s
+         FROM ${q(historySplitEnabled()?'tcping_latest':'tcping_stats')} s
          INNER JOIN (
            SELECT ${q("ruleId")}, MAX(${q("recordedAt")}) AS ${q("recordedAt")}
-             FROM ${q("tcping_stats")}
+             FROM ${q(historySplitEnabled()?'tcping_latest':'tcping_stats')}
             WHERE ${q("ruleId")} IN (${latencyRuleIds.map(() => "?").join(",")})
             GROUP BY ${q("ruleId")}
          ) latest ON latest.${q("ruleId")} = s.${q("ruleId")} AND latest.${q("recordedAt")} = s.${q("recordedAt")}
@@ -2867,14 +2880,24 @@ export async function getGlobalTrafficSeries(opts: { bucketMinutes?: number; sin
 export async function insertTcpingStat(stat: InsertTcpingStat) {
   const db = await getDb();
   if (!db) return;
-  await db.insert(tcpingStats).values(withProbeCounts(stat) as InsertTcpingStat);
+  if(historySplitEnabled()) {
+    const normalized=withProbeCounts(stat);
+    await recordCurrentTcping(normalized);
+    await insertHistoryRows('tcping_stats',[normalized]);
+  }
+  else await db.insert(tcpingStats).values(withProbeCounts(stat) as InsertTcpingStat);
 }
 
 export async function insertTcpingStats(stats: InsertTcpingStat[]) {
   const db = await getDb();
   if (!db) return;
   if (stats.length === 0) return;
-  await db.insert(tcpingStats).values(stats.map((stat) => withProbeCounts(stat)) as InsertTcpingStat[]);
+  if(historySplitEnabled()) {
+    const normalized=stats.map(stat=>withProbeCounts(stat));
+    for(const row of normalized) await recordCurrentTcping(row);
+    await insertHistoryRows('tcping_stats',normalized);
+  }
+  else await db.insert(tcpingStats).values(stats.map((stat) => withProbeCounts(stat)) as InsertTcpingStat[]);
 }
 
 /** Insert a tunnel latency sample and update latest tunnel test state. */
@@ -2885,7 +2908,8 @@ export async function insertTunnelLatencyStat(
   const db = await getDb();
   if (!db) return;
   const normalizedStat = withProbeCounts(stat) as InsertTunnelLatencyStat;
-  await db.insert(tunnelLatencyStats).values(normalizedStat);
+  if(historySplitEnabled()) await insertHistoryRows('tunnel_latency_stats',[normalizedStat]);
+  else await db.insert(tunnelLatencyStats).values(normalizedStat);
   const seriesKey = String((stat as any).seriesKey || "").trim().toLowerCase();
   if (!seriesKey || seriesKey === "total") notifyTunnelLatencyRefresh(stat.tunnelId);
   if (options.updateTunnel === false) return;
@@ -3112,7 +3136,8 @@ export async function getTunnelLatencySeries(
 export async function insertForwardGroupLatencyStat(stat: InsertForwardGroupLatencyStat) {
   const db = await getDb();
   if (!db) return;
-  await db.insert(forwardGroupLatencyStats).values(withProbeCounts(stat) as InsertForwardGroupLatencyStat);
+  if(historySplitEnabled()) await insertHistoryRows('forward_group_latency_stats',[withProbeCounts(stat)]);
+  else await db.insert(forwardGroupLatencyStats).values(withProbeCounts(stat) as InsertForwardGroupLatencyStat);
 }
 
 // Allow up to two samples per minute over the requested window, including the 7D view.

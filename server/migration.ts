@@ -9,6 +9,7 @@ import { pipeline } from "stream/promises";
 import { createGzip } from "zlib";
 import Database from "better-sqlite3";
 import { MIGRATION_TABLES, ensureDatabaseSchema, getDatabaseTableDefs } from "./dbSchema";
+import {STORAGE_HISTORY_TABLES} from '../shared/storage';
 import {
   connectDatabase,
   defaultSqlitePath,
@@ -256,6 +257,7 @@ export async function exportMigrationSnapshot(
   sourcePanelUrl?: string,
   options: {
     dataScope?: PanelMigrationScope;
+    omitProbeHistory?: boolean;
     onProgress?: (progress: MigrationSnapshotExportProgress) => void;
   } = {},
 ): Promise<MigrationSnapshot> {
@@ -264,7 +266,8 @@ export async function exportMigrationSnapshot(
   const dataScope = normalizePanelMigrationScope(options.dataScope);
   const tables: MigrationSnapshot["tables"] = {};
   const includedTables = MIGRATION_TABLES.filter((table) => (
-    dataScope !== "essential" || !ESSENTIAL_MIGRATION_OMITTED_TABLES.has(table)
+    (dataScope !== "essential" || !ESSENTIAL_MIGRATION_OMITTED_TABLES.has(table))
+    && (!options.omitProbeHistory || !(STORAGE_HISTORY_TABLES as readonly string[]).includes(table))
   ));
   for (let index = 0; index < includedTables.length; index += 1) {
     const table = includedTables[index];
@@ -762,6 +765,7 @@ const IMPORT_TABLE_ORDER = [
   "traffic_stat_buckets",
   "agent_traffic_reports",
   "tcping_stats",
+  "tcping_latest",
   "topology_segment_latest",
   "forward_tests",
   "forward_group_events",
@@ -1447,9 +1451,10 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
     }
 
     case "tcping_stats":
+    case "tcping_latest":
       row.ruleId = mapRequiredId(maps, "forward_rules", source.ruleId);
       row.hostId = mapRequiredId(maps, "hosts", source.hostId);
-      return { row };
+      return { row, ...(table==='tcping_latest'?{existingWhere:{ruleId:row.ruleId}}:{}) };
 
     case "topology_segment_latest":
       row.ruleId = mapRequiredId(maps, "forward_rules", source.ruleId);

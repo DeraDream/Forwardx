@@ -631,6 +631,7 @@ export async function deleteHost(id: number) {
   const before = await getHostById(id).catch(() => undefined);
   await repairPortForwardRuleHostReferences();
   await db.delete(forwardRules).where(eq(forwardRules.hostId, id));
+  await executeRaw(`DELETE FROM ${quoteIdentifier('tcping_latest')} WHERE ${quoteIdentifier('hostId')} = ?`,[id]);
   await db.delete(forwardRuleTunnelExits).where(eq(forwardRuleTunnelExits.exitHostId, id));
   await db.delete(agentTokens).where(eq(agentTokens.hostId, id));
   await db.delete(userHostPermissions).where(eq(userHostPermissions.hostId, id));
@@ -638,8 +639,14 @@ export async function deleteHost(id: number) {
   await db.delete(hostGroupMembers).where(eq(hostGroupMembers.hostId, id));
   await db.delete(landingGroupMembers).where(eq(landingGroupMembers.hostId, id));
   await db.delete(landingGroupProbeLatest).where(eq(landingGroupProbeLatest.sourceHostId, id));
-  await db.delete(hostMetrics).where(eq(hostMetrics.hostId, id));
-  await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.hostId, id));
+  const {historySplitEnabled,executeHistoryRaw}=await import('../historyRuntime');
+  if(historySplitEnabled()) {
+    await executeHistoryRaw('DELETE FROM host_metrics WHERE hostId = ?',[id]);
+    await executeHistoryRaw('DELETE FROM host_probe_service_stats WHERE hostId = ?',[id]);
+  } else {
+    await db.delete(hostMetrics).where(eq(hostMetrics.hostId, id));
+    await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.hostId, id));
+  }
   await db.delete(hostTrafficCounters).where(eq(hostTrafficCounters.hostId, id));
   await db.delete(trafficStats).where(eq(trafficStats.hostId, id));
   await db.delete(trafficStatBuckets).where(eq(trafficStatBuckets.hostId, id));

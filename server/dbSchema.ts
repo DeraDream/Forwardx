@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import type pg from "pg";
 import { getDatabaseKind, getPool, getPostgresPool, getSqlite } from "./dbRuntime";
 import { repairSqliteFractionalPorts } from "./fractionalPortRepair";
+import { STORAGE_HISTORY_TABLES } from '../shared/storage';
 import { ensureSqliteSchemaIndex } from './sqliteSchemaIndexes';
 
 export type ColumnType = "id" | "text" | "longtext" | "varchar" | "int" | "bigint" | "bool" | "epoch";
@@ -69,6 +70,7 @@ export const MIGRATION_TABLES = [
   "ip_geo_cache",
   "agent_tokens",
   "tcping_stats",
+  "tcping_latest",
   "topology_segment_latest",
   "forward_tests",
   "user_host_permissions",
@@ -656,6 +658,11 @@ const seedSettings = [
   ["ddnsTtl", "600"],
 ] as const;
 
+// Current forwarding health is business state, not disposable history.
+// Keep one row per rule so a failed history disk cannot trigger failover.
+const tcpingDefinition = tables.find(table=>table.name==='tcping_stats')!;
+tables.push({name:'tcping_latest',columns:tcpingDefinition.columns,unique:[['ruleId']],indexes:[['hostId']]});
+
 export function getDatabaseTableDefs(): readonly TableDef[] {
   return tables;
 }
@@ -887,6 +894,24 @@ function ensureSqliteSchema(sqlite: Database.Database) {
   repairSqliteFractionalPorts(sqlite);
   backfillSqliteLastAutoTrafficReset(sqlite);
   backfillSqliteTopologySnapshot(sqlite);
+}
+
+/** Initialize only disposable probe-history tables in a separate SQLite DB.
+ * Does not migrate, attach, read, or modify the business database. */
+export function ensureSqliteHistorySchema(sqlite: Database.Database) {
+  const selected = tables.filter(table => (STORAGE_HISTORY_TABLES as readonly string[]).includes(table.name));
+  if (selected.length !== STORAGE_HISTORY_TABLES.length) throw new Error('History schema definition missing');
+  sqlite.transaction(() => {
+    for (const table of selected) {
+      const columns = table.columns.map(column => columnSql('sqlite', column)).filter(Boolean);
+      const unique = (table.unique || []).map(cols => `UNIQUE (${cols.map(col => quote('sqlite', col)).join(', ')})`);
+      sqlite.exec(`CREATE TABLE IF NOT EXISTS ${quote('sqlite',table.name)} (${[...columns,...unique].join(', ')})`);
+      for (const cols of [...(table.indexes || []),...(table.unique || [])]) {
+        const isUnique = (table.unique || []).some(u=>u.join('|')===cols.join('|'));
+        ensureSqliteSchemaIndex(sqlite,table.name,cols,isUnique);
+      }
+    }
+  })();
 }
 
 export async function ensureDatabaseSchema(target?: Pool | pg.Pool | Database.Database) {

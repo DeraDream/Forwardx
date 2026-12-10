@@ -19,6 +19,7 @@ import {
   writeDatabaseConfig,
 } from "./dbRuntime";
 import { ENV } from "./env";
+import {historySplitEnabled} from './historyRuntime';
 import { exportMigrationSnapshot, summarizeMigrationSnapshot, type MigrationSnapshotSummary } from "./migration";
 import { maintainPostgresqlDatabase } from "./postgresqlMaintenance";
 
@@ -633,6 +634,7 @@ async function copySnapshotIntoTarget(
     totalTables: MIGRATION_TABLES.length,
   });
   const snapshot = await exportMigrationSnapshot(undefined, {
+    omitProbeHistory: historySplitEnabled(),
     onProgress: ({ table, tableIndex, tableTotal, status, rowCount }) => {
       setJobStage(job, "export", {
         progress: 34 + Math.floor((tableIndex / Math.max(1, tableTotal)) * 10),

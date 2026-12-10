@@ -12,7 +12,9 @@ test("SQLite Agent reports isolate multi-hop exit branches and reject an obsolet
       import assert from 'node:assert/strict';
       import http from 'node:http';
       import express from 'express';
-      const runtime = await import('./server/dbRuntime.ts');
+      const business = await import('./server/dbRuntime.ts');
+      const {queryRaw}=await import('./server/historyRepositoryRouting.ts');
+      const runtime={...business,queryRaw};
       const schema = await import('./server/dbSchema.ts');
       const reports = await import('./server/agentReportRoutes.ts');
       const heartbeat = await import('./server/agentHeartbeatRoute.ts');
@@ -120,7 +122,7 @@ test("SQLite Agent reports isolate multi-hop exit branches and reject an obsolet
       console.log('ok'); process.exit(0);
     `;
     const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
-      cwd: process.cwd(), env: { ...process.env, DATABASE_TYPE: "sqlite", FORWARDX_TEST_DB: path.join(dir, "db.sqlite") }, encoding: "utf8", timeout: 60_000,
+      cwd: process.cwd(), env: { ...process.env, DATABASE_TYPE: "sqlite", FORWARDX_TEST_DB: path.join(dir, "db.sqlite"), FORWARDX_HISTORY_DB_PATH:path.join(dir,'probe-history.db') }, encoding: "utf8", timeout: 60_000,
     });
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     assert.match(result.stdout, /ok/);

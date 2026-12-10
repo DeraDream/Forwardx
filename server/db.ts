@@ -353,6 +353,8 @@ export async function clearRetiredOneClickDiagnosticsOnce() {
 }
 
 export async function clearLegacyTunnelRuleLatencyHistoryOnce() {
+  // Legacy history is owned by the operator after splitting; do not mutate it.
+  if ((await import('./historyRuntime')).historySplitEnabled()) return 0;
   const marker = "tunnel-rule-exit-latency-v1";
   if (await getSetting(marker)) return 0;
   const q = quoteIdentifier;
@@ -394,6 +396,13 @@ export async function initDatabase() {
     }
 
     await runInitializationStep("schema", () => ensureDatabaseSchema());
+    if ((await import('./historyRuntime')).historySplitEnabled()) {
+      await runInitializationStep('backfill-tcping-current', async () => {
+        const {backfillCurrentTcping}=await import('./tcpingCurrent');
+        const count=await backfillCurrentTcping();
+        if(count) console.log(`[Database] Preserved current rule probe state count=${count}`);
+      });
+    }
     await runInitializationStep("remove-one-click-diagnostics", clearRetiredOneClickDiagnosticsOnce);
     await runInitializationStep("isolate-full-chain-services", () => isolateLegacyFullChainLandingServicesOnce().then((count) => {
       if (count > 0) console.log(`[Database] Isolated legacy full-chain terminal services count=${count}`);

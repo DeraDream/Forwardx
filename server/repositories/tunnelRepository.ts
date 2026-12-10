@@ -601,7 +601,9 @@ export async function clearTunnelTestSnapshot(id: number, options: { clearHistor
   if (options.clearHistory) {
     // Measurements from a previous topology have different labels and are no
     // longer comparable (for example, an exit group changed to a direct exit).
-    await db.delete(tunnelLatencyStats).where(eq(tunnelLatencyStats.tunnelId, id));
+    const {historySplitEnabled,executeHistoryRaw}=await import('../historyRuntime');
+    if(historySplitEnabled()) await executeHistoryRaw('DELETE FROM tunnel_latency_stats WHERE tunnelId = ?',[id]);
+    else await db.delete(tunnelLatencyStats).where(eq(tunnelLatencyStats.tunnelId, id));
   }
   await db.update(tunnels).set({
     lastLatencyMs: null,

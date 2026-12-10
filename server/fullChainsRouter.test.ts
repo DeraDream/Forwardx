@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnRaw, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
+function spawnSync(command:string,args:string[],options:SpawnSyncOptionsWithStringEncoding) {
+  return spawnRaw(command,args,{...options,env:{...options.env,FORWARDX_HISTORY_DB_PATH:options.env!.FORWARDX_TEST_DB+'.history'}});
+}
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

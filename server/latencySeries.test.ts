@@ -14,7 +14,10 @@ test("latency series resolve direct rules, active forward-group children, tunnel
     import { pathToFileURL } from "node:url";
 
     const moduleUrl = (file) => pathToFileURL(path.join(process.cwd(), file)).href;
-    const runtime = await import(moduleUrl("server/dbRuntime.ts"));
+    const business = await import(moduleUrl("server/dbRuntime.ts"));
+    const routing=await import(moduleUrl('server/historyRepositoryRouting.ts'));
+    const history=await import(moduleUrl('server/historyRuntime.ts'));
+    const runtime={...business,queryRaw:routing.queryRaw,executeRaw:routing.executeRaw};
     const schema = await import(moduleUrl("server/dbSchema.ts"));
     const metrics = await import(moduleUrl("server/repositories/metricsRepository.ts"));
     const tunnels = await import(moduleUrl("server/repositories/tunnelRepository.ts"));
@@ -27,6 +30,7 @@ test("latency series resolve direct rules, active forward-group children, tunnel
 
     const q = (name) => '"' + name + '"';
     const insert = async (table, columns, values) => {
+      if(table==='tcping_stats') {const row=Object.fromEntries(columns.map((column,index)=>[column,values[index]]));if(typeof row.recordedAt==='number')row.recordedAt=new Date(row.recordedAt*1000);await metrics.insertTcpingStat(row);return;}
       const placeholders = values.map(() => "?").join(", ");
       await runtime.executeRaw(
         "INSERT INTO " + q(table) + " (" + columns.map(q).join(", ") + ") VALUES (" + placeholders + ")",
@@ -219,12 +223,12 @@ test("latency series resolve direct rules, active forward-group children, tunnel
     assert.ok(denseUnscopedSeries.length > 600 && denseUnscopedSeries.length < 1_200);
     assert.deepEqual(new Set(denseUnscopedSeries.map((item) => item.hostId)), new Set([1]));
 
-    assert.equal(await database.clearLegacyTunnelRuleLatencyHistoryOnce(), 1);
-    assert.equal(Number((await runtime.queryRaw('SELECT COUNT(*) AS count FROM "tcping_stats" WHERE "ruleId" = 140'))[0]?.count || 0), 0);
+    assert.equal(await database.clearLegacyTunnelRuleLatencyHistoryOnce(), history.historySplitEnabled()?0:1);
+    assert.equal(Number((await runtime.queryRaw('SELECT COUNT(*) AS count FROM "tcping_stats" WHERE "ruleId" = 140'))[0]?.count || 0), history.historySplitEnabled()?1:0);
     assert.equal(Number((await runtime.queryRaw('SELECT COUNT(*) AS count FROM "tcping_stats" WHERE "ruleId" = 130'))[0]?.count || 0), 1);
     await insert("tcping_stats", ["ruleId", "hostId", "latencyMs", "isTimeout", "recordedAt"], [140, 1, 44, 0, now]);
     assert.equal(await database.clearLegacyTunnelRuleLatencyHistoryOnce(), 0);
-    assert.equal(Number((await runtime.queryRaw('SELECT COUNT(*) AS count FROM "tcping_stats" WHERE "ruleId" = 140'))[0]?.count || 0), 1);
+    assert.equal(Number((await runtime.queryRaw('SELECT COUNT(*) AS count FROM "tcping_stats" WHERE "ruleId" = 140'))[0]?.count || 0), history.historySplitEnabled()?2:1);
 
     await runtime.closeDatabase();
   `;
@@ -236,6 +240,7 @@ test("latency series resolve direct rules, active forward-group children, tunnel
         ...process.env,
         DATABASE_TYPE: "sqlite",
         FORWARDX_TEST_DB: databasePath,
+        FORWARDX_HISTORY_DB_PATH:path.join(directory,'probe-history.db'),
         FORWARDX_LOG_DIR: path.join(directory, "logs"),
       },
       encoding: "utf8",

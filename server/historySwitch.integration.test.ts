@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+
+test('online SQLite switch preserves business and separate history; occupied target rolls back',()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fx-history-switch-'));
+ const configFile=path.join(dir,'database.json'),source=path.join(dir,'source.db'),history=path.join(dir,'history.db');
+ fs.writeFileSync(configFile,JSON.stringify({type:'sqlite',sqlite:{path:source}}));
+ const script=String.raw`
+  import assert from 'node:assert/strict';import path from 'node:path';import Database from 'better-sqlite3';
+  const rt=await import('./server/dbRuntime.ts');const schema=await import('./server/dbSchema.ts');
+  const router=await import('./server/databaseSwitch.ts');const metrics=await import('./server/repositories/metricsRepository.ts');
+  const hr=await import('./server/historyRuntime.ts');const current=await import('./server/tcpingCurrent.ts');
+  await rt.connectDatabase();await schema.ensureDatabaseSchema();
+  await rt.executeRaw('INSERT INTO users(id,username,password) VALUES(1,?,?)',['switch-user','key']);
+  await rt.executeRaw('INSERT INTO hosts(id,name,ip,agentToken,userId) VALUES(1,?,?,?,1)',['host','127.0.0.1','secret']);
+  await rt.executeRaw('INSERT INTO forward_rules(id,hostId,name,sourcePort,targetIp,targetPort,userId) VALUES(77,1,?,1000,?,2000,1)',['rule','a']);
+  await rt.executeRaw('INSERT INTO tcping_stats(ruleId,hostId,latencyMs,isTimeout,recordedAt) VALUES(77,1,10,0,1)');
+  await current.backfillCurrentTcping();
+  await metrics.insertTcpingStat({ruleId:77,hostId:1,latencyMs:23,isTimeout:false,probeCount:1,probeSuccesses:1});
+  assert.equal((await metrics.getTcpingSeriesByRule(77)).length,1);
+  const root=path.dirname(process.env.SQLITE_PATH);const occupied=path.join(root,'occupied.db');
+  const other=new Database(occupied);await schema.ensureDatabaseSchema(other);other.prepare('INSERT INTO users(username,password) VALUES(?,?)').run('occupied','password');other.close();
+  const wait=async id=>{for(let i=0;i<1000;i++){const j=router.getDatabaseSwitchJob(id);if(j.status==='success'||j.status==='failed')return j;await new Promise(r=>setTimeout(r,20));}throw Error('switch timeout');};
+  const bad=await wait(router.startDatabaseSwitch({type:'sqlite',sqlite:{path:occupied}}).id);
+  assert.equal(bad.status,'failed');assert.equal(rt.readDatabaseConfig().sqlite.path,process.env.SQLITE_PATH);
+  assert.equal((await rt.queryRaw('SELECT agentToken FROM hosts WHERE id=1'))[0].agentToken,'secret');
+  assert.equal((await metrics.getTcpingSeriesByRule(77)).length,1);
+  assert.throws(()=>rt.testSqliteConnection({path:process.env.FORWARDX_HISTORY_DB_PATH}),/业务数据库不能/);
+  const failing=path.join(root,'fails-mid-write.db');const fault=new Database(failing);
+  await schema.ensureDatabaseSchema(fault);
+  fault.exec("CREATE TRIGGER fault_before_host BEFORE INSERT ON hosts BEGIN SELECT RAISE(ABORT, 'injected write failure'); END");fault.close();
+  const interrupted=await wait(router.startDatabaseSwitch({type:'sqlite',sqlite:{path:failing}}).id);
+  assert.equal(interrupted.status,'failed');assert.equal(rt.readDatabaseConfig().sqlite.path,process.env.SQLITE_PATH);
+  const failedTarget=new Database(failing,{readonly:true});assert.equal(failedTarget.prepare('SELECT COUNT(*) n FROM users').get().n,0,'transaction rolled back already-inserted users');failedTarget.close();
+  assert.equal((await rt.queryRaw('SELECT agentToken FROM hosts WHERE id=1'))[0].agentToken,'secret');
+  assert.equal((await metrics.getTcpingSeriesByRule(77))[0].latencyMs,23);
+  const target=path.join(root,'target.db');const good=await wait(router.startDatabaseSwitch({type:'sqlite',sqlite:{path:target}}).id);
+  assert.equal(good.status,'success',JSON.stringify(good));assert.equal(rt.readDatabaseConfig().sqlite.path,target);
+  assert.equal((await rt.queryRaw('SELECT agentToken FROM hosts WHERE id=1'))[0].agentToken,'secret');
+  assert.equal((await rt.queryRaw('SELECT COUNT(*) n FROM forward_rules'))[0].n,1);
+  assert.equal((await rt.queryRaw('SELECT COUNT(*) n FROM tcping_latest'))[0].n,1);
+  assert.equal((await rt.queryRaw('SELECT COUNT(*) n FROM tcping_stats'))[0].n,0);
+  assert.equal((await metrics.getTcpingSeriesByRule(77)).length,1);
+  const old=new Database(process.env.SQLITE_PATH,{readonly:true});assert.equal(old.prepare('SELECT COUNT(*) n FROM tcping_stats').get().n,1);old.close();
+  hr.closeHistoryDatabase();await rt.closeDatabase();
+ `;
+ const env={...process.env,DATABASE_CONFIG_PATH:configFile,SQLITE_PATH:source,FORWARDX_HISTORY_DB_PATH:history,FORWARDX_EXPERIMENTAL_HISTORY_SPLIT:'1'};
+ for(const key of ['DATABASE_TYPE','DB_TYPE','MYSQL_URL','MYSQL_HOST','MYSQL_USER','MYSQL_DATABASE','POSTGRES_URL','POSTGRES_HOST','POSTGRES_USER','POSTGRES_DATABASE']) delete (env as Record<string,string|undefined>)[key];
+ try {const r=spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',script],{cwd:process.cwd(),env,encoding:'utf8',timeout:90000});assert.equal(r.status,0,r.stdout+'\n'+r.stderr);}finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

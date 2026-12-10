@@ -17,6 +17,9 @@ export const STORAGE_HISTORY_TABLES = [
   "tunnel_latency_stats",
   "forward_group_latency_stats",
   "full_chain_latency_stats",
+  "host_metrics",
+  "host_probe_service_stats",
+  "landing_service_latency_stats",
 ] as const;
 export type StorageTable = {
   name: string;
@@ -49,6 +52,7 @@ export type StorageJob = {
   kind: "scan" | "cleanup";
   state: "running" | "success" | "failed";
   message: string;
+  progress?: { percent: number; detail: string; estimated: boolean };
   startedAt: number;
   finishedAt: number | null;
   scan?: StorageScan;

@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { getDb, getDatabaseKind, getSqlite } from "./dbRuntime";
+import {historySplitEnabled,getHistoryConnection,historyHealth} from './historyRuntime';
 import {
   getLogFilePath,
   pruneJsonLogFile,
@@ -30,16 +31,19 @@ type Context = {
   identity: string;
   now: number;
   cutoff: number;
+  historyOnly: boolean;
 };
 const jobs = new Map<string, StorageJob>();
 const scans = new Map<string, { scan: StorageScan; context: Context }>();
 let active: StorageJob | null = null;
 const HISTORY_KEY = "storageMaintenanceHistory";
+const LAST_SCAN_KEY = "storageMaintenanceLastScan";
 const historyLimit = 20;
 async function context(): Promise<Context> {
   await getDb();
-  const kind = getDatabaseKind() || "unknown",
-    sqlite = getSqlite();
+  const historyOnly=historySplitEnabled();
+  const kind = historyOnly?'sqlite':getDatabaseKind() || "unknown",
+    sqlite = historyOnly?getHistoryConnection():getSqlite();
   const dbPath =
     kind === "sqlite" && sqlite?.name && sqlite.name !== ":memory:"
       ? await fs.realpath(sqlite.name)
@@ -53,6 +57,7 @@ async function context(): Promise<Context> {
     /* custom TMPDIR may be unavailable */
   }
   return {
+    historyOnly,
     projectRoot: await fs.realpath(process.cwd()),
     tmpRoot,
     logPath: path.resolve(getLogFilePath("panel.jsonl")),
@@ -79,6 +84,7 @@ function reserve(kind: StorageJob["kind"]) {
     kind,
     state: "running",
     message: "任务已创建",
+    progress: { percent: 0, detail: "正在准备", estimated: true },
     startedAt: Date.now(),
     finishedAt: null,
   };
@@ -97,6 +103,8 @@ function finish(job: StorageJob, error?: unknown) {
   job.message =
     error instanceof Error ? error.message : error ? String(error) : "操作完成";
   job.finishedAt = Date.now();
+  if (!error)
+    job.progress = { percent: 100, detail: "全部阶段已完成", estimated: false };
 }
 async function history() {
   try {
@@ -122,9 +130,27 @@ async function persist(job: StorageJob) {
 }
 export async function storageState() {
   const records = await history();
+  const latest = [...scans.values()].at(-1)?.scan;
+  let persisted: StorageScan | null = null;
+  if (!latest) {
+    try {
+      const saved = JSON.parse((await getSetting(LAST_SCAN_KEY)) || "null");
+      const current = await context();
+      if (
+        saved &&
+        saved.identity === current.identity &&
+        saved.projectRoot === current.projectRoot &&
+        saved.logPath === current.logPath
+      )
+        persisted = saved.scan;
+    } catch {
+      /* Missing or invalid historical scan is not a live preview. */
+    }
+  }
   return {
     active,
-    scan: [...scans.values()].at(-1)?.scan || null,
+    historyStore:historySplitEnabled()?historyHealth():null,
+    scan: latest || persisted,
     scanId: [...scans.keys()].at(-1) || null,
     history: records.map((record) =>
       record.state === "running" && active?.id !== record.id
@@ -150,13 +176,36 @@ export function startStorageScan() {
       const ctx = await context();
       const scan = await runStorageWorker<StorageScan>(
         { ...ctx, mode: "scan" },
-        (message) => {
+        (message, _rows, _free, percent, detail, estimated) => {
           job.message = message;
+          if (percent !== undefined)
+            job.progress = {
+              percent: Math.max(job.progress?.percent || 0, percent),
+              detail: detail || "",
+              estimated: !!estimated,
+            };
         },
         5 * 60000,
       );
       job.scan = scan;
+      scans.clear();
       scans.set(job.id, { scan, context: ctx });
+      try {
+        await setSetting(
+          LAST_SCAN_KEY,
+          JSON.stringify({
+            identity: ctx.identity,
+            projectRoot: ctx.projectRoot,
+            logPath: ctx.logPath,
+            scan,
+          }),
+        );
+      } catch (error) {
+        console.warn(
+          "[StorageMaintenance] Could not persist scan summary",
+          error,
+        );
+      }
       finish(job);
     } catch (error) {
       finish(job, error);
@@ -193,6 +242,11 @@ export async function startStorageCleanup(
       diskBefore = Number(stat.bavail) * Number(stat.bsize);
       if (diskBefore < 256 * 1024 * 1024)
         throw new Error("可用空间不足256MiB，请先通过系统维护释放空间");
+      job.progress = {
+        percent: 0,
+        detail: "正在准备，清理比例根据扫描记录数估算",
+        estimated: true,
+      };
       job.result = {
         rowsDeleted: 0,
         fileBytesRemoved: 0,
@@ -217,12 +271,29 @@ export async function startStorageCleanup(
             categories: selected,
             cutoff: saved.scan.cutoff,
             now: saved.scan.scannedAt,
+            expectedRows:
+              (selected.includes("history")
+                ? saved.scan.database.tables.reduce(
+                    (sum, table) => sum + table.expiredRows,
+                    0,
+                  )
+                : 0) +
+              (selected.includes("geoCache") ? saved.scan.geoCache.rows : 0),
           },
-          (message, rows, freeBytesBefore) => {
+          (message, rows, freeBytesBefore, percent, detail) => {
             job.message = message;
             job.result!.rowsDeleted = rows;
             if (freeBytesBefore !== undefined)
               job.result!.freeBytesBefore = freeBytesBefore;
+            if (percent !== undefined)
+              job.progress = {
+                percent: Math.max(
+                  job.progress?.percent || 0,
+                  Math.floor(percent * 0.8),
+                ),
+                detail: detail || "",
+                estimated: true,
+              };
           },
           21 * 60000,
         );
@@ -230,6 +301,11 @@ export async function startStorageCleanup(
       }
       if (selected.includes("logs")) {
         job.message = "清理超过24小时的面板日志";
+        job.progress = {
+          percent: 85,
+          detail: "正在清理日志，单文件进度不可用",
+          estimated: true,
+        };
         await flushJsonLogWrites(ctx.logPath);
         try {
           const before = await fs.lstat(ctx.logPath);
@@ -256,6 +332,11 @@ export async function startStorageCleanup(
       if (selected.includes("temporary")) {
         job.message =
           "重新核对并清理已登记、超过七天且安装进程已退出的升级临时文件";
+        job.progress = {
+          percent: 95,
+          detail: "正在核对闲置升级临时文件",
+          estimated: true,
+        };
         const result = await runStorageWorker<{ bytesRemoved: number }>(
           { ...ctx, mode: "temporary" },
           () => {},
@@ -295,7 +376,7 @@ export async function startStorageCleanup(
         } catch {}
       }
       // Never reuse a preview after a partial or successful cleanup.
-      scans.delete(scanId);
+      scans.clear();
       try {
         await persist(job);
       } catch (error) {
@@ -312,6 +393,53 @@ export async function startStorageCleanup(
   })();
   return { id: job.id };
 }
+export async function storageQuickStatus() {
+  const ctx = await context();
+  const disk = await fs.statfs(ctx.projectRoot);
+  let database: {
+    kind: string;
+    bytes: number;
+    walBytes: number;
+    freeBytes: number | null;
+  } = { kind: ctx.kind, bytes: 0, walBytes: 0, freeBytes: null };
+  if (ctx.kind === "sqlite" && ctx.dbPath) {
+    const sqlite = ctx.historyOnly?getHistoryConnection():getSqlite();
+    const file = await fs.stat(ctx.dbPath);
+    let walBytes = 0;
+    try {
+      walBytes = (await fs.stat(ctx.dbPath + "-wal")).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const pageSize = Number(sqlite?.pragma("page_size", { simple: true }));
+    const freePages = Number(
+      sqlite?.pragma("freelist_count", { simple: true }),
+    );
+    database = {
+      kind: ctx.kind,
+      bytes: file.size,
+      walBytes,
+      freeBytes:
+        Number.isFinite(pageSize) && Number.isFinite(freePages)
+          ? pageSize * freePages
+          : null,
+    };
+  }
+  const businessFile=getSqlite()?.name;
+  const businessBytes=ctx.historyOnly&&getDatabaseKind()==='sqlite'&&businessFile&&businessFile!==':memory:'?(await fs.stat(businessFile)).size:null;
+  return {
+    businessBytes,
+    historySplit:ctx.historyOnly,
+    businessKind:getDatabaseKind(),
+    at: Date.now(),
+    disk: {
+      total: Number(disk.blocks) * Number(disk.bsize),
+      available: Number(disk.bavail) * Number(disk.bsize),
+    },
+    database,
+  };
+}
+
 export async function storageReclaimCheck() {
   const ctx = await context();
   const stat = await fs.statfs(
@@ -323,6 +451,6 @@ export async function storageReclaimCheck() {
     databaseBytes: ctx.dbPath ? (await fs.stat(ctx.dbPath)).size : 0,
     supported: false as const,
     message:
-      "本页不在运行中的面板上执行 VACUUM。请先备份到足够空间的独立位置，并安排离线维护；数据库文件、WAL、SHM 不属于可删除缓存。",
+      ctx.historyOnly ? '独立历史库的清理任务会在安全预算内增量回收空间；本检查仅展示状态，不执行整库压缩，也不压缩原业务库。' : '本页不在运行中的面板上执行整库压缩。请先备份到足够空间的独立位置，并安排离线维护；数据库文件、数据库预写日志和共享内存文件不属于可删除缓存。',
   };
 }

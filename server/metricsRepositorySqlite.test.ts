@@ -11,6 +11,8 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
   const metrics = await import("./repositories/metricsRepository");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-metrics-"));
   const databasePath = path.join(directory, "metrics.db");
+  process.env.FORWARDX_HISTORY_DB_PATH=path.join(directory,'probe-history.db');
+  const history=await import('./historyRuntime');
   try {
     await runtime.connectDatabase({ type: "sqlite", sqlite: { path: databasePath } });
     await ensureDatabaseSchema();
@@ -20,7 +22,8 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
     assert.equal(queueYielded, true, "a busy SQLite queue must periodically yield to timers and HTTP work");
 
     const now = Math.floor(Date.now() / 1000);
-    await runtime.withSqliteExclusive((sqlite) => {
+    await runtime.withSqliteExclusive((business) => {
+      const sqlite=history.historySplitEnabled()?history.getHistoryConnection():business;
       const insert = sqlite.prepare(
         `INSERT INTO host_metrics (hostId, cpuUsage, networkIn, networkOut, recordedAt)
          VALUES (?, ?, ?, ?, ?)`,
@@ -34,7 +37,7 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
           insert.run(hostId, 1, hostId, hostId, now);
         }
         for (let index = 0; index < 2_100; index += 1) {
-          insert.run(99, 1, index, index, now - 100 * 60 * 60 - index);
+          insert.run(99, 1, index, index, now - 200 * 60 * 60 - index);
         }
       })();
     });
@@ -60,7 +63,7 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
       "SQLite metric batches must preserve the previous global host ordering",
     );
 
-    const plan = await runtime.queryRaw<{ detail?: string }>(
+    const plan = await history.queryHistoryRaw<{ detail?: string }>(
       `EXPLAIN QUERY PLAN
        SELECT id, hostId, recordedAt FROM host_metrics
         WHERE hostId = ?
@@ -172,7 +175,7 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
     assert.equal((await metrics.getTopologyBlockLogs({ userId: 2 })).length, 0);
 
     await metrics.cleanOldHostMetrics(72);
-    const [{ count }] = await runtime.queryRaw<{ count: number }>(
+    const [{ count }] = await history.queryHistoryRaw<{ count: number }>(
       `SELECT COUNT(*) AS count FROM host_metrics WHERE hostId = ?`,
       [99],
     );
@@ -224,9 +227,11 @@ test("SQLite host metric summaries seek only the latest two rows per host", asyn
       "tunnel_latency_stats",
     ]) {
       const rows = await runtime.queryRaw<{ count: number }>(`SELECT COUNT(*) AS count FROM "${table}"`);
-      assert.equal(Number(rows[0]?.count || 0), 0, table);
+      const oldHistory=history.historySplitEnabled()&&['tcping_stats','forward_group_latency_stats','tunnel_latency_stats'].includes(table);
+      assert.equal(Number(rows[0]?.count || 0), oldHistory?1:0, table+' legacy history must remain untouched');
     }
   } finally {
+    history.closeHistoryDatabase();
     await runtime.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }

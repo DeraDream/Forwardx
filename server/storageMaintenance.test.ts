@@ -114,11 +114,15 @@ test("storage worker counts and clears only old allowlisted history/cache; busin
       now,
       cutoff: Math.floor(now / 1000) - 7 * 86400,
     };
+    const scanProgress: number[] = [];
     const scan = await runStorageWorker<StorageScan>(
       { ...input, mode: "scan" },
-      () => {},
+      (_message, _rows, _free, percent) => {
+        if (percent !== undefined) scanProgress.push(percent);
+      },
       30000,
     );
+    assert.ok(scanProgress.includes(40) && scanProgress.includes(99));
     assert.equal(scan.database.tables.length, STORAGE_HISTORY_TABLES.length);
     assert.ok(scan.logs.expired > 0);
     assert.ok(scan.logs.unknown > 0);
@@ -128,12 +132,21 @@ test("storage worker counts and clears only old allowlisted history/cache; busin
       assert.equal(table.expiredRows, 2);
       assert.ok(table.bytes! > 0);
     }
+    const cleanupProgress: number[] = [];
     const cleaned = await runStorageWorker<{ rowsDeleted: number }>(
-      { ...input, mode: "cleanup", categories: ["history", "geoCache"] },
-      () => {},
+      {
+        ...input,
+        mode: "cleanup",
+        categories: ["history", "geoCache"],
+        expectedRows: STORAGE_HISTORY_TABLES.length * 2 + 1,
+      },
+      (_message, _rows, _free, percent) => {
+        if (percent !== undefined) cleanupProgress.push(percent);
+      },
       30000,
     );
     assert.equal(cleaned.rowsDeleted, STORAGE_HISTORY_TABLES.length * 2 + 1);
+    assert.ok(cleanupProgress.some((percent) => percent > 0));
     const free = await runStorageWorker<number>(
       { ...input, mode: "free" },
       () => {},

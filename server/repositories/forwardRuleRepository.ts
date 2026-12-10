@@ -1172,10 +1172,12 @@ export async function finalizeForwardRuleDelete(id: number) {
   } as any).where(eq(forwardGroupMembers.ruleId, id));
   // Return whether this operation really dropped the old port reservation.
   const q = quoteIdentifier;
-  return rawAffectedRows(await executeRaw(
+  const removed=rawAffectedRows(await executeRaw(
     `DELETE FROM ${q("forward_rules")} WHERE ${q("id")} = ? AND ${q("pendingDelete")} = ${boolLiteral(true)}`,
     [id],
   )) > 0;
+  if(removed) await executeRaw(`DELETE FROM ${q('tcping_latest')} WHERE ${q('ruleId')} = ?`,[id]);
+  return removed;
 }
 
 export async function purgeSettledPendingForwardRuleDeletes() {

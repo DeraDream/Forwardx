@@ -1,6 +1,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import { landingHosts, landingServices, landingGroupProbeLatest } from "../../drizzle/schema";
-import { executeRaw, getDatabaseKind, getDb, insertAndGetId, nowDate, queryRaw } from "../dbRuntime";
+import { getDatabaseKind, getDb, insertAndGetId, nowDate } from "../dbRuntime";
+import {executeRaw,queryRaw} from '../historyRepositoryRouting';
 import { epochSeconds, quoteIdentifier } from "../dbCompat";
 
 const bool = (value: unknown) => value === true || value === 1 || value === "1" || String(value).toLowerCase() === "true";

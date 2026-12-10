@@ -7,10 +7,12 @@ import {
   startStorageScan,
   startStorageCleanup,
   storageReclaimCheck,
+  storageQuickStatus,
 } from "../storageMaintenance";
 
 export const storageRouter = router({
   state: adminProcedure.query(() => storageState()),
+  quickStatus: adminProcedure.query(() => storageQuickStatus()),
   job: adminProcedure
     .input(z.object({ id: z.string().uuid() }).strict())
     .query(({ input }) => storageJob(input.id)),

@@ -33,6 +33,10 @@ export function StorageSettings() {
     refetchInterval: 3000,
     refetchOnWindowFocus: false,
   });
+  const quick = trpc.storage.quickStatus.useQuery(undefined, {
+    refetchInterval: 30000,
+    refetchOnWindowFocus: true,
+  });
   const [jobId, setJobId] = useState("");
   const job = trpc.storage.job.useQuery(
     { id: jobId },
@@ -98,13 +102,16 @@ export function StorageSettings() {
     : null;
   const error =
     state.error ||
+    quick.error ||
     scanAction.error ||
     cleanup.error ||
     job.error ||
     reclaim.error;
   const current = state.data?.active || job.data;
   const result = current?.kind === "cleanup" ? current.result : undefined;
-  const stale = scan ? Date.now() - scan.scannedAt > 10 * 60000 : true;
+  const stale =
+    !state.data?.scanId ||
+    (scan ? Date.now() - scan.scannedAt > 10 * 60000 : true);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -118,6 +125,11 @@ export function StorageSettings() {
           {busy ? "任务执行中…" : "扫描占用"}
         </Button>
       </div>
+      {state.data?.historyStore?.lastWriteError && (
+        <div role="alert" className="rounded-lg border border-destructive p-3 text-sm text-destructive">
+          独立历史库最近一次写入失败，部分探测历史可能缺失；业务配置和当前状态不依赖该历史文件。请检查磁盘空间、权限和面板日志。
+        </div>
+      )}
       {scan && (
         <p className="text-xs text-muted-foreground">
           最近扫描：{new Date(scan.scannedAt).toLocaleString()} ·
@@ -127,16 +139,19 @@ export function StorageSettings() {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">可见文件系统</CardTitle>
+            <CardTitle className="text-sm">服务器磁盘</CardTitle>
           </CardHeader>
           <CardContent>
             <strong>
-              {scan
-                ? `${bytes(scan.disk.total - scan.disk.available)} / ${bytes(scan.disk.total)}`
-                : "—"}
+              {quick.data
+                ? `${bytes(quick.data.disk.total - quick.data.disk.available)} / ${bytes(quick.data.disk.total)}`
+                : quick.isLoading
+                  ? "读取中…"
+                  : "读取失败"}
             </strong>
             <p className="text-xs text-muted-foreground">
-              容器环境只反映挂载文件系统，不代表全部宿主机占用。
+              {quick.data ? `剩余 ${bytes(quick.data.disk.available)}。` : ""}
+              容器环境显示挂载文件系统，不一定代表宿主机所有磁盘。
             </p>
           </CardContent>
         </Card>
@@ -147,6 +162,9 @@ export function StorageSettings() {
           <CardContent>
             <strong>{scan ? bytes(scan.projectBytes) : "—"}</strong>
             <p className="text-xs text-muted-foreground">
+              {scan
+                ? `上次扫描 ${new Date(scan.scannedAt).toLocaleString()}。`
+                : "未扫描。"}
               包含子目录，不能与 data 再相加。
               {scan?.footprintIncomplete && "目录统计不完整。"}
             </p>
@@ -163,26 +181,31 @@ export function StorageSettings() {
                 : "—"}
             </strong>
             <p className="text-xs text-muted-foreground">
+              {scan
+                ? `上次扫描 ${new Date(scan.scannedAt).toLocaleString()}。`
+                : "未扫描。"}
               是可删除内容/预计可复用页，不等于立即释放的磁盘空间。
             </p>
           </CardContent>
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">数据库文件 / 可复用空闲页</CardTitle>
+            <CardTitle className="text-sm">{quick.data?.historySplit ? '历史库文件 / 可复用空闲页' : '数据库文件 / 可复用空闲页'}</CardTitle>
           </CardHeader>
           <CardContent>
             <strong>
-              {scan
-                ? scan.database.kind === "sqlite"
-                  ? `${bytes(scan.database.bytes)} / ${bytes(scan.database.freeBytes)}`
+              {quick.data
+                ? quick.data.database.kind === "sqlite"
+                  ? `${bytes(quick.data.database.bytes)} / ${bytes(quick.data.database.freeBytes)}`
                   : "外部数据库：未分析"
-                : "—"}
+                : quick.isLoading
+                  ? "读取中…"
+                  : "读取失败"}
             </strong>
             <p className="text-xs text-muted-foreground">
-              {scan
-                ? `引擎：${scan.database.kind} · WAL ${bytes(scan.database.walBytes)}`
-                : "未扫描"}
+              {quick.data
+                ? `${quick.data.historySplit ? `业务库：${quick.data.businessKind}${quick.data.businessBytes!==null?' '+bytes(quick.data.businessBytes):''} · 独立历史库` : `引擎：${quick.data.database.kind}`} · 数据库预写日志 ${bytes(quick.data.database.walBytes)}`
+                : "正在读取基础信息"}
             </p>
           </CardContent>
         </Card>
@@ -195,6 +218,30 @@ export function StorageSettings() {
               ? "操作未完成"
               : "操作完成"}
           ：{current.message}
+          {current.progress && (
+            <div className="mt-2 space-y-1">
+              <div className="flex justify-between text-xs">
+                <span>
+                  {current.progress.detail}
+                  {current.progress.estimated && "（估算进度）"}
+                </span>
+                <span>{current.progress.percent}%</span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label={current.kind === "scan" ? "扫描进度" : "清理进度"}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={current.progress.percent}
+                className="h-2 overflow-hidden rounded bg-muted"
+              >
+                <div
+                  className="h-full bg-primary transition-all"
+                  style={{ width: `${current.progress.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
           {current.kind === "cleanup" && current.state === "running" && (
             <span>
               {" "}
@@ -328,7 +375,7 @@ export function StorageSettings() {
             。启动时自动修复完全重复的项目唯一索引，保留唯一性约束；不提供任意删索引入口。
           </p>
           <p className="text-muted-foreground">
-            清理数据库后通常先产生可复用空闲页，文件不会立即缩小。数据库、WAL、SHM、备份和程序文件不属于垃圾文件。
+            {quick.data?.historySplit ? '独立历史库清理后会在安全预算内增量回收空间；遇到活跃读取或预算限制可能无法一次回收完。原业务库不压缩。' : '删除记录通常先产生可复用空闲页，文件不会立即缩小。'}数据库、数据库预写日志、共享内存文件、备份和程序文件不属于垃圾文件。
           </p>
           <Button
             variant="outline"

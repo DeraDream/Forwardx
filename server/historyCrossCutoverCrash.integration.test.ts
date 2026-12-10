@@ -1,0 +1,32 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';
+const mysqlPort=Number(process.env.FORWARDX_HISTORY_TEST_MYSQL_PORT||0),pgPort=Number(process.env.FORWARDX_HISTORY_TEST_PG_PORT||0);
+for(const [source,target] of [['sqlite','mysql'],['sqlite','postgresql'],['mysql','sqlite'],['mysql','postgresql'],['postgresql','sqlite'],['postgresql','mysql']] as const){
+ for(const phase of ['before','after'] as const){
+  test(`${source} → ${target}: interrupted ${phase} config replacement`,{skip:!mysqlPort||!pgPort,timeout:120000},()=>{
+   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fx-cross-cutover-'));const config=path.join(dir,'database.json'),history=path.join(dir,'history.db');
+   const src=`ct_${source.slice(0,2)}_${target.slice(0,2)}_${phase}_s`,dst=`ct_${source.slice(0,2)}_${target.slice(0,2)}_${phase}_d`;
+   const dbconfig=(kind:string,name:string,file:string)=>kind==='sqlite'?{type:'sqlite',sqlite:{path:file}}:{type:kind,[kind]:{host:'127.0.0.1',port:kind==='mysql'?mysqlPort:pgPort,user:kind==='mysql'?'root':'postgres',password:'fx_history_local_test_417',database:name,ssl:false}};
+   const from=dbconfig(source,src,path.join(dir,'source.db')),to=dbconfig(target,dst,path.join(dir,'target.db'));
+   const env={...process.env,DATABASE_CONFIG_PATH:config,FORWARDX_HISTORY_DB_PATH:history,FORWARDX_EXPERIMENTAL_HISTORY_SPLIT:'1',MYSQL_TEST_PORT:String(mysqlPort),PG_TEST_PORT:String(pgPort),SOURCE_KIND:source,TARGET_KIND:target,SOURCE_DB:src,TARGET_DB:dst,TARGET_CONFIG:JSON.stringify(to),SOURCE_CONFIG:JSON.stringify(from),CRASH_PHASE:phase};
+   for(const key of ['DATABASE_TYPE','DB_TYPE','MYSQL_URL','MYSQL_HOST','MYSQL_USER','MYSQL_DATABASE','POSTGRES_URL','POSTGRES_HOST','POSTGRES_USER','POSTGRES_DATABASE']) delete (env as Record<string,string|undefined>)[key];
+   const run=(script:string)=>spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',script],{cwd:process.cwd(),env,encoding:'utf8',timeout:110000});
+   const create=String.raw`
+    import mysql from 'mysql2/promise';import pg from 'pg';const m=await mysql.createConnection({host:'127.0.0.1',port:Number(process.env.MYSQL_TEST_PORT),user:'root',password:'fx_history_local_test_417'});const p=new pg.Client({host:'127.0.0.1',port:Number(process.env.PG_TEST_PORT),user:'postgres',password:'fx_history_local_test_417',database:'postgres'});await p.connect();for(const [kind,name] of [[process.env.SOURCE_KIND,process.env.SOURCE_DB],[process.env.TARGET_KIND,process.env.TARGET_DB]]){if(kind==='mysql')await m.query('CREATE DATABASE '+name);if(kind==='postgresql')await p.query('CREATE DATABASE '+name);}await m.end();await p.end();
+   `;
+   const transfer=String.raw`
+    import fs from 'node:fs';const rt=await import('./server/dbRuntime.ts');const schema=await import('./server/dbSchema.ts');const sw=await import('./server/databaseSwitch.ts');const metrics=await import('./server/repositories/metricsRepository.ts');const q=rt.quoteDbIdentifier;
+    await rt.connectDatabase();await schema.ensureDatabaseSchema();const insert=(table,columns,values)=>rt.executeRaw('INSERT INTO '+q(table)+' ('+columns.map(q).join(',')+') VALUES ('+columns.map(()=>'?').join(',')+')',values);
+    await insert('users',['id','username','password'],[1,'user','key']);await insert('hosts',['id','name','ip','agentToken','userId'],[1,'host','127.0.0.1','secret',1]);await insert('forward_rules',['id','hostId','name','sourcePort','targetIp','targetPort','userId'],[77,1,'rule',1000,'a',2000,1]);await metrics.insertTcpingStat({ruleId:77,hostId:1,latencyMs:23,isTimeout:false,probeCount:1,probeSuccesses:1});
+    const rename=fs.renameSync;fs.renameSync=(oldPath,newPath)=>{if(String(newPath)===process.env.DATABASE_CONFIG_PATH&&String(oldPath).includes('.database-config-')){if(process.env.CRASH_PHASE==='before'){fs.writeSync(1,'INTERRUPTED\n');process.kill(process.pid,'SIGKILL');}const result=rename(oldPath,newPath);fs.writeSync(1,'INTERRUPTED\n');process.kill(process.pid,'SIGKILL');return result;}return rename(oldPath,newPath);};
+    const job=sw.startDatabaseSwitch(JSON.parse(process.env.TARGET_CONFIG));for(let i=0;i<10000;i++){const j=sw.getDatabaseSwitchJob(job.id);if(j.status==='failed')throw Error(JSON.stringify(j));if(j.status==='success')throw Error('not interrupted');await new Promise(r=>setTimeout(r,10));}throw Error('timeout');
+   `;
+   const verify=String.raw`
+    import assert from 'node:assert/strict';import mysql from 'mysql2/promise';import pg from 'pg';import Database from 'better-sqlite3';
+    async function inspect(cfg){if(cfg.type==='sqlite'){const d=new Database(cfg.sqlite.path,{readonly:true});try{return d.prepare('SELECT agentToken FROM hosts WHERE id=1').get().agentToken;}finally{d.close();}}if(cfg.type==='mysql'){const d=await mysql.createConnection(cfg.mysql);try{return (await d.query('SELECT agentToken FROM hosts WHERE id=1'))[0][0].agentToken;}finally{await d.end();}}const d=new pg.Client(cfg.postgresql);await d.connect();try{return (await d.query('SELECT "agentToken" FROM hosts WHERE id=1')).rows[0].agentToken;}finally{await d.end();}}
+    assert.equal(await inspect(JSON.parse(process.env.SOURCE_CONFIG)),'secret');assert.equal(await inspect(JSON.parse(process.env.TARGET_CONFIG)),'secret');
+    const rt=await import('./server/dbRuntime.ts');const h=await import('./server/historyRuntime.ts');const q=rt.quoteDbIdentifier;await rt.connectDatabase();assert.equal(rt.getDatabaseKind(),process.env.CRASH_PHASE==='before'?process.env.SOURCE_KIND:process.env.TARGET_KIND);assert.equal((await rt.queryRaw('SELECT '+q('agentToken')+' FROM '+q('hosts')+' WHERE '+q('id')+'=?',[1]))[0].agentToken,'secret');assert.equal((await h.queryHistoryRaw('SELECT COUNT(*) n FROM tcping_stats'))[0].n,1);h.closeHistoryDatabase();await rt.closeDatabase();console.log('VERIFY_OK');
+   `;
+   try{let r=run(create);assert.equal(r.status,0,r.stdout+'\n'+r.stderr);fs.writeFileSync(config,JSON.stringify(from));r=run(transfer);assert.equal(r.signal,'SIGKILL',r.stdout+'\n'+r.stderr);assert.match(r.stdout,/INTERRUPTED/);assert.equal(JSON.parse(fs.readFileSync(config,'utf8')).type,phase==='before'?source:target);r=run(verify);assert.equal(r.status,0,r.stdout+'\n'+r.stderr);assert.match(r.stdout,/VERIFY_OK/);}finally{fs.rmSync(dir,{recursive:true,force:true});}
+  });
+ }
+}

@@ -14,6 +14,7 @@ function runIsolatedScript(directory: string, databasePath: string, name: string
       ...process.env,
       DATABASE_TYPE: "sqlite",
       FORWARDX_TEST_DB: databasePath,
+      FORWARDX_HISTORY_DB_PATH:path.join(directory,'probe-history.db'),
       FORWARDX_LOG_DIR: path.join(directory, "logs"),
     },
     encoding: "utf8",
@@ -100,6 +101,12 @@ test("forward group switches after its configured heartbeat failure window", () 
 
       const q = (name) => '"' + name + '"';
       const insert = async (table, columns, values) => {
+        if(table==='tcping_stats') {
+          const {insertTcpingStat}=await import(moduleUrl('server/repositories/metricsRepository.ts'));
+          const row=Object.fromEntries(columns.map((column,index)=>[column,values[index]]));
+          if(typeof row.recordedAt==='number') row.recordedAt=new Date(row.recordedAt*1000);
+          await insertTcpingStat(row);return;
+        }
         const placeholders = values.map(() => "?").join(", ");
         await runtime.executeRaw(
           "INSERT INTO " + q(table) + " (" + columns.map(q).join(", ") + ") VALUES (" + placeholders + ")",
@@ -731,6 +738,12 @@ test("entry group health windows suppress transient DDNS flaps", () => {
         ddnsWebhookMethod: "POST",
       });
       const insert = async (table, columns, values) => {
+        if(table==='tcping_stats') {
+          const {insertTcpingStat}=await import(moduleUrl('server/repositories/metricsRepository.ts'));
+          const row=Object.fromEntries(columns.map((column,index)=>[column,values[index]]));
+          if(typeof row.recordedAt==='number') row.recordedAt=new Date(row.recordedAt*1000);
+          await insertTcpingStat(row);return;
+        }
         const q = (name) => '"' + name + '"';
         await runtime.executeRaw(
           "INSERT INTO " + q(table) + " (" + columns.map(q).join(", ") + ") VALUES (" + values.map(() => "?").join(", ") + ")",
@@ -862,10 +875,8 @@ test("failover groups return to the highest-priority recovered member after mult
       );
     };
     const health = async (ruleId, status, recordedAt) => {
-      await runtime.executeRaw(
-        'INSERT INTO "tcping_stats" ("ruleId", "hostId", "latencyMs", "isTimeout", "healthStatus", "healthPending", "recordedAt") VALUES (?, ?, ?, ?, ?, ?, ?)',
-        [ruleId, Math.floor(ruleId / 10) - 80, status === "healthy" ? 10 : null, status === "healthy" ? 0 : 1, status, 0, recordedAt],
-      );
+      const {insertTcpingStat}=await import(moduleUrl('server/repositories/metricsRepository.ts'));
+      await insertTcpingStat({ruleId,hostId:Math.floor(ruleId/10)-80,latencyMs:status==='healthy'?10:null,isTimeout:status!=='healthy',healthStatus:status,healthPending:false,recordedAt:new Date(recordedAt*1000)});
     };
 
     try {

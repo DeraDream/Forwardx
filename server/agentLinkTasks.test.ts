@@ -21,6 +21,8 @@ test("Agent Link tasks are deduplicated, authenticated and persisted", async () 
   const repository = await import("./repositories/agentLinkRepository");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-agent-link-task-"));
   const databasePath = path.join(directory, "tasks.db");
+  process.env.FORWARDX_HISTORY_DB_PATH=path.join(directory,'probe-history.db');
+  const history=await import('./historyRuntime');
   try {
     await runtime.connectDatabase({ type: "sqlite", sqlite: { path: databasePath } });
     await ensureDatabaseSchema();
@@ -171,6 +173,8 @@ test("Agent Link tasks are deduplicated, authenticated and persisted", async () 
     assert.equal(overflowHistory.length, 1);
     assert.equal(overflowHistory[0].isTimeout, true);
   } finally {
+    history.closeHistoryDatabase();
+    await runtime.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });

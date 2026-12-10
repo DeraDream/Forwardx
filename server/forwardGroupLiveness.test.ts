@@ -24,6 +24,12 @@ test("confirmed Agent offline overrides fresh forwarding health and triggers DDN
 
       const q = (name) => '"' + name + '"';
       const insert = async (table, columns, values) => {
+        if(table==='tcping_stats') {
+          const {insertTcpingStat}=await import(moduleUrl('server/repositories/metricsRepository.ts'));
+          const row=Object.fromEntries(columns.map((column,index)=>[column,values[index]]));
+          if(typeof row.recordedAt==='number') row.recordedAt=new Date(row.recordedAt*1000);
+          await insertTcpingStat(row);return;
+        }
         const placeholders = values.map(() => "?").join(", ");
         await runtime.executeRaw(
           "INSERT INTO " + q(table) + " (" + columns.map(q).join(", ") + ") VALUES (" + placeholders + ")",

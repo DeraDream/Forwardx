@@ -107,6 +107,7 @@ test("pending rule cleanup never remains an active host delete blocker", () => {
     const ruleRepository = await import(moduleUrl("server/repositories/forwardRuleRepository.ts"));
 
     await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
+    await runtime.executeRaw('CREATE TABLE "tcping_latest" ("ruleId" INTEGER PRIMARY KEY, "hostId" INTEGER)');
     await runtime.executeRaw('CREATE TABLE "users" ("id" INTEGER PRIMARY KEY, "username" TEXT NOT NULL, "name" TEXT)');
     await runtime.executeRaw('CREATE TABLE "forward_groups" ("id" INTEGER PRIMARY KEY, "groupMode" TEXT NOT NULL)');
     await runtime.executeRaw('CREATE TABLE "forward_group_members" ("id" INTEGER PRIMARY KEY, "groupId" INTEGER NOT NULL, "memberType" TEXT NOT NULL, "hostId" INTEGER, "priority" INTEGER NOT NULL, "ruleId" INTEGER, "updatedAt" INTEGER)');
@@ -147,7 +148,9 @@ test("pending rule cleanup never remains an active host delete blocker", () => {
     assert.equal(await ruleRepository.purgeSettledPendingForwardRuleDeletes(), 0);
     assert.deepEqual(await runtime.queryRaw('SELECT "id" FROM "forward_rules" WHERE "id" = 10'), [{ id: 10 }]);
     // Only a later Agent reconciliation/receipt may finalize this tombstone.
+    await runtime.executeRaw('INSERT INTO tcping_latest(ruleId,hostId) VALUES(10,2)');
     await ruleRepository.finalizeForwardRuleDelete(10);
+    assert.deepEqual(await runtime.queryRaw('SELECT * FROM tcping_latest'),[]);
     await runtime.closeDatabase();
   `;
 

@@ -1,4 +1,5 @@
 import { getDatabaseKind, executeRaw, queryRaw, withDatabaseTransaction } from "../dbRuntime";
+import {executeHistoryRaw,queryHistoryRaw,historyQuote,historySplitEnabled} from '../historyRuntime';
 import { quoteIdentifier } from "../dbCompat";
 import {
   normalizeAgentLinkProbeSample,
@@ -74,12 +75,12 @@ function mapAgentLinkRow(row: any): AgentLinkProbeSample & { id?: number; update
 }
 
 async function insertHistory(sample: AgentLinkProbeSample) {
-  const q = quoteIdentifier;
+  const q = historyQuote;
   const columns = sampleColumns.map(q).join(", ");
-  const conflict = getDatabaseKind() === "mysql"
-    ? `ON DUPLICATE KEY UPDATE ${q("edgeKey")} = ${q("edgeKey")}`
+  const conflict = !historySplitEnabled() && getDatabaseKind()==='mysql'
+    ? `ON DUPLICATE KEY UPDATE ${q('edgeKey')} = ${q('edgeKey')}`
     : `ON CONFLICT (${q("edgeKey")}, ${q("probeRoundId")}) DO NOTHING`;
-  await executeRaw(
+  await executeHistoryRaw(
     `INSERT INTO ${q("agent_link_latency_stats")} (${columns}) VALUES (${placeholders(sampleColumns.length)}) ${conflict}`,
     sampleValues(sample),
   );
@@ -115,10 +116,15 @@ async function upsertLatest(sample: AgentLinkProbeSample) {
 export async function recordAgentLinkProbeSample(input: AgentLinkProbeSample) {
   const sample = normalizeAgentLinkProbeSample(input);
   if (!sample) throw new Error("Invalid Agent Link probe sample");
-  await withDatabaseTransaction(async () => {
+  if(historySplitEnabled()) {
+    await withDatabaseTransaction(async () => { await upsertLatest(sample); });
     await insertHistory(sample);
-    await upsertLatest(sample);
-  });
+  } else {
+    await withDatabaseTransaction(async () => {
+      await insertHistory(sample);
+      await upsertLatest(sample);
+    });
+  }
   return sample;
 }
 
@@ -143,7 +149,7 @@ export async function getAgentLinkHistory(edgeKey: string, options: { since?: Da
   const sinceSql = since ? `AND ${q("recordedAt")} >= ?` : "";
   if (since) params.push(since);
   params.push(limit);
-  const rows = await queryRaw<any>(
+  const rows = await queryHistoryRaw<any>(
     `SELECT * FROM ${q("agent_link_latency_stats")}
       WHERE ${q("edgeKey")} = ? ${sinceSql}
       ORDER BY ${q("recordedAt")} DESC, ${q("id")} DESC
@@ -159,7 +165,7 @@ export async function getAgentLinkRoundSamples(probeRoundId: string, edgeKeys?: 
   if (!roundId) return [];
   const keys = Array.from(new Set((edgeKeys || []).map((key) => String(key || "").trim()).filter(Boolean))).slice(0, MAX_EDGE_QUERY_COUNT);
   const keySql = keys.length > 0 ? `AND ${q("edgeKey")} IN (${placeholders(keys.length)})` : "";
-  const rows = await queryRaw<any>(
+  const rows = await queryHistoryRaw<any>(
     `SELECT * FROM ${q("agent_link_latency_stats")}
       WHERE ${q("probeRoundId")} = ? ${keySql}
       ORDER BY ${q("edgeKey")} ASC`,

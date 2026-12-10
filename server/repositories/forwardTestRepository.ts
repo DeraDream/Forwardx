@@ -135,6 +135,11 @@ export async function completeForwardTestIfActive(
 export async function getLatestTunnelLatency(tunnelId: number) {
   const db = await getDb();
   if (!db) return undefined;
+  const {historySplitEnabled,queryHistoryRaw}=await import('../historyRuntime');
+  if(historySplitEnabled()) {
+    const [row]=await queryHistoryRaw<any>(`SELECT * FROM tunnel_latency_stats WHERE tunnelId = ? AND (seriesKey IS NULL OR seriesKey = '' OR seriesKey = 'total') ORDER BY id DESC LIMIT 1`,[tunnelId]);
+    return row?{...row,isTimeout:!!row.isTimeout,recordedAt:new Date(Number(row.recordedAt)*1000)}:undefined;
+  }
   const rows = await db
     .select()
     .from(tunnelLatencyStats)

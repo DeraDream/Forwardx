@@ -1,8 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 test("automatic probe retention defaults to seven days and never deletes current state or configuration", async () => {
   process.env.DATABASE_TYPE = "sqlite";
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'fx-probe-retention-'));
+  process.env.FORWARDX_HISTORY_DB_PATH=path.join(directory,'history.db');
+  const history=await import('./historyRuntime');
   const runtime = await import("./dbRuntime");
   const { ensureDatabaseSchema } = await import("./dbSchema");
   const link = await import("./repositories/agentLinkRepository");
@@ -14,8 +20,10 @@ test("automatic probe retention defaults to seven days and never deletes current
   });
   await ensureDatabaseSchema();
   const sqlite = runtime.getSqlite()!;
+  const historical=history.historySplitEnabled()?history.getHistoryConnection():sqlite;
   const now = Math.floor(Date.now() / 1000);
   const insert = (table: string, values: Record<string, unknown>) => {
+    const sqlite=table==='agent_link_latest'?runtime.getSqlite()!:historical;
     const required = sqlite.prepare(`PRAGMA table_info("${table}")`).all() as {
       name: string;
       type: string;
@@ -56,7 +64,7 @@ test("automatic probe retention defaults to seven days and never deletes current
     "rule_endpoint_latency_stats",
   ])
     assert.deepEqual(
-      sqlite.prepare(`SELECT recordedAt FROM "${table}"`).all(),
+      historical.prepare(`SELECT recordedAt FROM "${table}"`).all(),
       [{ recordedAt: now - 6 * 86400 }],
     );
   assert.equal(
@@ -67,5 +75,7 @@ test("automatic probe retention defaults to seven days and never deletes current
     pruneProbeHistory("hosts" as any, new Date()),
     /Not a probe history table/,
   );
+  history.closeHistoryDatabase();
   await runtime.closeDatabase();
+  fs.rmSync(directory,{recursive:true,force:true});
 });

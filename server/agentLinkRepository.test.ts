@@ -12,6 +12,8 @@ test("Agent Link repository stores idempotent history and rejects stale latest u
   const repository = await import("./repositories/agentLinkRepository");
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "forwardx-agent-link-"));
   const databasePath = path.join(directory, "agent-link.db");
+  process.env.FORWARDX_HISTORY_DB_PATH=path.join(directory,'probe-history.db');
+  const history=await import('./historyRuntime');
   try {
     await runtime.connectDatabase({ type: "sqlite", sqlite: { path: databasePath } });
     await ensureDatabaseSchema();
@@ -64,6 +66,8 @@ test("Agent Link repository stores idempotent history and rejects stale latest u
     const columns = await runtime.queryRaw<{ name: string }>(`PRAGMA index_info("${uniqueIndexes[0].name.replace(/"/g, '""')}")`);
     assert.deepEqual(columns.map(row => row.name), ['edgeKey', 'probeRoundId']);
   } finally {
+    history.closeHistoryDatabase();
+    await runtime.closeDatabase();
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });

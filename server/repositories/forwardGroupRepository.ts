@@ -18,7 +18,9 @@ import { pushAgentRefresh } from "../agentEvents";
 import { getLandingServiceById } from "./landingRepository";
 import { appendPanelLog } from "../_core/panelLogger";
 import { getDdnsSettings, updateDdnsRecordValues } from "../ddns";
-import { afterDatabaseCommit, afterDatabaseTransactionSettled, executeRaw, getDb, insertAndGetId, isDatabaseTransactionActive, nowDate, queryRaw, withDatabaseTransaction } from "../dbRuntime";
+import { afterDatabaseCommit, afterDatabaseTransactionSettled, getDb, insertAndGetId, isDatabaseTransactionActive, nowDate, withDatabaseTransaction } from "../dbRuntime";
+import {executeRaw,queryRaw} from '../historyRepositoryRouting';
+import {historySplitEnabled} from '../historyRuntime';
 import { boolValue, countAll, inList, quoteIdentifier } from "../dbCompat";
 import { pageResult, pageWindowForTotal, type PageRequest } from "../../shared/pagination";
 import {
@@ -3925,7 +3927,7 @@ export async function scheduleForwardGroupsForHostHealthChange(hostId: number) {
 }
 
 async function latestTcping(ruleId: number) {
-  const table = quoteIdentifier("tcping_stats");
+  const table = quoteIdentifier(historySplitEnabled()?'tcping_latest':'tcping_stats');
   const result = await queryRaw<any>(
     `SELECT * FROM ${table} WHERE ${quoteIdentifier("ruleId")} = ? ORDER BY ${quoteIdentifier("recordedAt")} DESC LIMIT 1`,
     [ruleId],

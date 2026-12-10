@@ -5,7 +5,10 @@ import {
   type InsertHostProbeService,
   type InsertHostProbeServiceStat,
 } from "../../drizzle/schema";
-import { executeRaw, getDb, insertAndGetId, nowDate, queryRaw } from "../dbRuntime";
+import { getDb, insertAndGetId, nowDate } from "../dbRuntime";
+import {executeRaw,queryRaw} from '../historyRepositoryRouting';
+import {historySplitEnabled,insertHistoryRows} from '../historyRuntime';
+import {pruneProbeHistory} from '../probeHistoryRetention';
 import { boolLiteral, bucketExpression, inList, quoteIdentifier } from "../dbCompat";
 import { clampPositiveInt, epochSeconds } from "./repositoryUtils";
 import { normalizeAgentProbeCounts } from "../../shared/agentDtos";
@@ -131,7 +134,8 @@ export async function updateHostProbeService(id: number, input: Omit<HostProbeSe
 export async function deleteHostProbeService(id: number) {
   const db = await getDb();
   if (!db) return;
-  await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.serviceId, id));
+  if(historySplitEnabled()) await executeRaw('DELETE FROM host_probe_service_stats WHERE serviceId = ?',[id]);
+  else await db.delete(hostProbeServiceStats).where(eq(hostProbeServiceStats.serviceId, id));
   await db.delete(hostProbeServices).where(eq(hostProbeServices.id, id));
 }
 
@@ -195,7 +199,7 @@ export async function getHostProbeTasksForHost(hostId: number) {
 export async function insertHostProbeServiceStats(stats: InsertHostProbeServiceStat[]) {
   const db = await getDb();
   if (!db || stats.length === 0) return;
-  await db.insert(hostProbeServiceStats).values(stats.map((stat) => {
+  const normalized=stats.map((stat) => {
     // Preserve an explicit zero-success report at the write boundary.  Read
     // paths retain the legacy compatibility behavior for pre-counter rows.
     const probeCounts = normalizeAgentProbeCounts(stat, { legacyZeroAsSuccess: false });
@@ -204,7 +208,9 @@ export async function insertHostProbeServiceStats(stats: InsertHostProbeServiceS
       ...probeCounts,
       isTimeout: probeCounts.probeSuccesses <= 0,
     };
-  }) as InsertHostProbeServiceStat[]);
+  }) as InsertHostProbeServiceStat[];
+  if(historySplitEnabled()) await insertHistoryRows('host_probe_service_stats',normalized);
+  else await db.insert(hostProbeServiceStats).values(normalized);
 }
 
 export async function getLatestHostProbeServiceStats(serviceIds: number[], hostId?: number) {
@@ -366,6 +372,7 @@ export async function getHostProbeServiceSeries(opts: { serviceIds?: number[]; h
   });
 }
 export async function cleanOldHostProbeServiceStats(retainHours = 72) {
+  if(historySplitEnabled()) return pruneProbeHistory('host_probe_service_stats',new Date(Date.now()-Math.max(168,retainHours)*3600000));
   const cutoff = Math.floor((Date.now() - retainHours * 3600 * 1000) / 1000);
   await executeRaw(
     `DELETE FROM ${quoteIdentifier("host_probe_service_stats")} WHERE ${quoteIdentifier("recordedAt")} < ?`,

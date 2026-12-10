@@ -1,4 +1,5 @@
-import { executeRaw, getDatabaseKind, insertAndGetId, queryRaw } from "../dbRuntime";
+import { getDatabaseKind } from "../dbRuntime";
+import {executeRaw,insertAndGetId,queryRaw} from '../historyRepositoryRouting';
 import { epochSeconds, quoteIdentifier } from "../dbCompat";
 
 const q = quoteIdentifier;
