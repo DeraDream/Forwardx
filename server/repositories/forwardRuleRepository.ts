@@ -1187,8 +1187,10 @@ export async function purgeSettledPendingForwardRuleDeletes() {
     .where(and(
       eq(forwardRules.pendingDelete, true),
       eq(forwardRules.isRunning, false),
-      // An offline/reset managed listener can look stopped without an ACK.
-      // Its reservation is reconciled by the owning Agent, not startup GC.
+      // Only templates are guaranteed to have no remote listener. Ordinary
+      // rules can be marked stopped by delete/reset/offline paths without an
+      // Agent ACK; keep their tombstones for heartbeat reconciliation.
+      eq(forwardRules.isForwardGroupTemplate, true),
       sql`COALESCE(${forwardRules.forwardGroupRuleId}, 0) = 0`,
     ));
   let count = 0;

@@ -144,8 +144,10 @@ test("pending rule cleanup never remains an active host delete blocker", () => {
       { pendingDelete: 1, isRunning: 0 },
     ]);
 
-    assert.equal(await ruleRepository.purgeSettledPendingForwardRuleDeletes(), 1);
-    assert.deepEqual(await runtime.queryRaw('SELECT "id" FROM "forward_rules" WHERE "id" = 10'), []);
+    assert.equal(await ruleRepository.purgeSettledPendingForwardRuleDeletes(), 0);
+    assert.deepEqual(await runtime.queryRaw('SELECT "id" FROM "forward_rules" WHERE "id" = 10'), [{ id: 10 }]);
+    // Only a later Agent reconciliation/receipt may finalize this tombstone.
+    await ruleRepository.finalizeForwardRuleDelete(10);
     await runtime.closeDatabase();
   `;
 

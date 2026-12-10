@@ -1353,7 +1353,11 @@ export const hostsRouter = router({
         forcedHostDeleteJobs.set(job.id, job);
         // Remove desired-state references first. Every remaining affected Agent
         // is then refreshed so stale listeners and chain rules are reconciled.
-        for (const rule of [...impact.rules, ...impact.landingReferences]) await db.deleteForwardRule(rule.id);
+        for (const rule of [...impact.rules, ...impact.landingReferences]) {
+          // A panel-side stop is not a remote cleanup receipt. Keep a fenced
+          // tombstone until the owning Agent confirms the removal.
+          await db.markForwardRulePendingDelete(rule.id, { fenceStaleRemoval: true });
+        }
         for (const group of (await db.getForwardGroups(undefined, { includeRuntime: true }) as any[])) {
           const members = (group.members || []).filter((member: any) => !(member.memberType === "host" && Number(member.hostId) === input.id));
           if (members.length === (group.members || []).length) continue;
