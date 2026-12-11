@@ -106,9 +106,9 @@ export function landingHy2RuntimeAction(service: { id: number; port: number; hos
 }
 
 export function parseHy2AccountingStatus(message: string) {
-  return message.match(/(?:^|\n)HY2_ACCOUNTING=(ok|unavailable)(?:\r?\n|$)/)?.[1] ?? null;
+  return message.match(/(?:^|\r?\n|\s\|\s)HY2_ACCOUNTING=(ok|unavailable)(?=\r?\n|\s\|\s|$)/)?.[1] ?? null;
 }
 
 export function parseHy2RuntimeFingerprint(message: string) {
-  return message.match(/(?:^|\n)HY2_FINGERPRINT=([a-f\d]{64})(?:\r?\n|$)/i)?.[1]?.toLowerCase() ?? null;
+  return message.match(/(?:^|\r?\n|\s\|\s)HY2_FINGERPRINT=([a-f\d]{64})(?=\r?\n|\s\|\s|$)/i)?.[1]?.toLowerCase() ?? null;
 }

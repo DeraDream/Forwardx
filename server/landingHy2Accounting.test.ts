@@ -4,7 +4,18 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { hy2AccountingCommand } from "./landingHy2Runtime";
+import { hy2AccountingCommand, parseHy2AccountingStatus, parseHy2RuntimeFingerprint } from "./landingHy2Runtime";
+
+test("HY2 status parsing accepts the Agent's compacted output without accepting partial tokens", () => {
+  const pin = 'ab'.repeat(32);
+  for (const separator of ['\n', '\r\n', ' | ']) {
+    const message = `HY2_ACCOUNTING=unavailable${separator}HY2_FINGERPRINT=${pin}`;
+    assert.equal(parseHy2AccountingStatus(message), 'unavailable');
+    assert.equal(parseHy2RuntimeFingerprint(message), pin);
+  }
+  assert.equal(parseHy2RuntimeFingerprint(`HY2_FINGERPRINT=${pin}a`), null);
+  assert.equal(parseHy2AccountingStatus('HY2_ACCOUNTING=ok-extra'), null);
+});
 
 test("HY2 accounting reports partial setup and refuses unverified removal", () => {
   const dir = mkdtempSync(join(tmpdir(), "hy2-fw-"));
