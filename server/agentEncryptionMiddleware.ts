@@ -75,8 +75,12 @@ function logAgentAuthRejection(req: Request, stage: string, error?: unknown) {
   setBoundedMapValue(agentAuthFailureLogAt, key, now, AGENT_AUTH_FAILURE_CACHE_MAX);
   appendPanelLog(
     "warn",
-    `[AgentAuth] rejected method=${method} path=${path} stage=${stage} reason=${category}`
-      + ` signed=${hasSignedAgentAuthAttempt(req)} verified=${hasVerifiedAgentAuthProof(req)}`,
+    `[节点认证] 请求已拒绝｜${method} ${path}｜${{
+      "invalid-auth-proof": "认证凭据无效", "timestamp-out-of-window": "请求时间超出允许范围",
+      "mac-verification-failed": "消息认证码校验失败", "replay-detected": "检测到重放请求",
+      "invalid-envelope": "加密封装无效", "no-token-candidates": "无可用令牌",
+      "invalid-payload": "请求内容无效", unauthorized: "未授权",
+    }[category]}｜携带签名：${hasSignedAgentAuthAttempt(req) ? "是" : "否"}，验证通过：${hasVerifiedAgentAuthProof(req) ? "是" : "否"}（stage=${stage} reason=${category}）`,
   );
 }
 

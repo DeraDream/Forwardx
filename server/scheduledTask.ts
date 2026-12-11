@@ -37,7 +37,7 @@ export function createNonOverlappingScheduledTask(
       const elapsedMs = Math.max(0, now() - startedAt);
       running = false;
       if (slowTaskMs > 0 && elapsedMs >= slowTaskMs) {
-        logger.warn(`[Scheduler] ${name} completed slowly duration=${elapsedMs}ms`);
+        logger.warn(`[调度器] ${name}耗时较长：${elapsedMs} 毫秒`);
       }
     }
     return true;

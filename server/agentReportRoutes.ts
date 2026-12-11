@@ -238,13 +238,12 @@ function logTrafficReportSummary(input: {
   if (input.hostId <= 0 || !shouldLogReport(`traffic-summary:${input.hostId}`, trafficReportSummaryLogIntervalMs)) return;
   const name = String(input.hostName || "-").replace(/[\r\n\t]+/g, " ").slice(0, 96);
   const hostBytes = input.hostBytesIn !== undefined || input.hostBytesOut !== undefined
-    ? ` hostBytes=${Math.max(0, Number(input.hostBytesIn) || 0)}/${Math.max(0, Number(input.hostBytesOut) || 0)}`
+    ? `｜主机累计：入站 ${Math.max(0, Number(input.hostBytesIn) || 0)} B、出站 ${Math.max(0, Number(input.hostBytesOut) || 0)} B`
     : "";
   console.info(
-    `[Agent Traffic] summary host=${input.hostId} name=${name} reported=${input.reported} accepted=${input.accepted}`
-      + ` routedAway=${input.routedAway} ignored=${input.ignored}`
-      + ` bytes=${Math.max(0, Number(input.bytesIn) || 0)}/${Math.max(0, Number(input.bytesOut) || 0)}`
-      + `${hostBytes} duplicate=${input.duplicate === true} duration=${Math.max(0, Number(input.durationMs) || 0)}ms`,
+    `[节点流量] 节点 #${input.hostId} ${name}｜上报 ${input.reported} 条统计，计入 ${input.accepted} 条，转计 ${input.routedAway} 条，忽略 ${input.ignored} 条`
+      + `｜本次计入：入站 ${Math.max(0, Number(input.bytesIn) || 0)} B、出站 ${Math.max(0, Number(input.bytesOut) || 0)} B`
+      + `${hostBytes}｜重复上报：${input.duplicate ? "是" : "否"}｜耗时 ${Math.max(0, Number(input.durationMs) || 0)} 毫秒`,
   );
 }
 
@@ -622,7 +621,7 @@ agentRouter.post("/api/agent/agent-link-probe-result", async (req: Request, res:
     const accepted = await completeAgentLinkProbeTask(Number(host.id), result);
     res.json({ success: accepted });
   } catch (error) {
-    console.error("[AgentLink] Agent report failed:", error);
+    console.error("[节点探测] 处理 Agent 探测结果失败：", error);
     res.status(500).json({ error: "Internal server error" });
   }
 });
@@ -874,7 +873,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
         durationMs,
       });
       if (durationMs >= 2_000 && shouldLogReport(`traffic-slow:${logHostId}`, 60_000)) {
-        console.warn(`[Agent Traffic] slow host=${logHostId} name=${logHostName || "-"} stats=0 duration=${durationMs}ms`);
+        console.warn(`[节点流量] 节点 #${logHostId} ${logHostName || "-"}｜处理较慢：0 条统计，耗时 ${durationMs} 毫秒`);
       }
       // No rule delta means the panel cannot infer whether this host is on a
       // strict quota/billing path. Preserve the Agent's last confirmed policy.
@@ -1125,7 +1124,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
       durationMs,
     });
     if (durationMs >= 2_000 && shouldLogReport(`traffic-slow:${logHostId}`, 60_000)) {
-      console.warn(`[Agent Traffic] slow host=${logHostId} name=${logHostName || "-"} stats=${reportedStatCount} duration=${durationMs}ms`);
+      console.warn(`[节点流量] 节点 #${logHostId} ${logHostName || "-"}｜处理较慢：${reportedStatCount} 条统计，耗时 ${durationMs} 毫秒`);
     }
 
     res.json({
@@ -1136,7 +1135,7 @@ agentRouter.post("/api/agent/traffic", async (req: Request, res: Response) => {
       trafficReportIntervalMs: isHostTopologyTrafficWatching(Number(host.id)) ? 500 : 1_000,
     });
   } catch (error) {
-    console.error(`[Agent Traffic] Error host=${logHostId || "-"} name=${logHostName || "-"}:`, error);
+    console.error(`[节点流量] 节点 #${logHostId || "-"} ${logHostName || "-"}｜处理流量上报失败：`, error);
     res.status(500).json({ error: "Internal server error" });
   }
 });

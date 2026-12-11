@@ -102,6 +102,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useMemo, useRef, useState, useEffect } from "react";
 import { toast } from "sonner";
 import { useLocation } from "wouter";
+import { panelLogLabels, panelLogLevelLabel } from "@shared/panelLogLabels";
 import { BRAND_LOGO_MAX_BYTES } from "@shared/avatar";
 import {
   BUILTIN_WALLPAPERS,
@@ -885,13 +886,9 @@ function PanelLogsSection() {
     panelLogSummaryRef.current = normalizePanelLogSummary(panelLogs.summary as Partial<PanelLogSummary>);
   }
   const summary = panelLogSummaryRef.current;
-  const levelTabs = [
-    { value: "all", label: "全部", count: summary.all || 0 },
-    { value: "info", label: "Info", count: summary.info || 0 },
-    { value: "warn", label: "Warn", count: summary.warn || 0 },
-    { value: "error", label: "Error", count: summary.error || 0 },
-    { value: "log", label: "Log", count: summary.log || 0 },
-  ] as const;
+  const levelTabs = (Object.keys(panelLogLabels) as PanelLogLevel[]).map(value => ({
+    value, label: panelLogLabels[value], count: summary[value] || 0,
+  }));
   const logViewportClass = "h-80 overflow-y-auto overflow-x-hidden rounded-lg border border-border/40 bg-muted/20 p-3 font-mono text-xs leading-relaxed";
   const logEmptyClass = "flex h-full items-center justify-center text-muted-foreground";
   return (
@@ -965,8 +962,11 @@ function PanelLogsSection() {
                 {panelLogEntries.map((entry: any) => (
                   <div key={entry.id} className="grid gap-2 sm:grid-cols-[150px_56px_1fr]">
                     <span className="text-muted-foreground">{new Date(entry.createdAt).toLocaleString()}</span>
-                    <span className={logLevelClass(entry.level)}>{String(entry.level).toUpperCase()}</span>
-                    <span className="whitespace-pre-wrap break-words text-foreground/90">{entry.message}</span>
+                    <span className={logLevelClass(entry.level)}>{panelLogLevelLabel(entry.level)}</span>
+                    <div className="whitespace-pre-wrap break-words text-foreground/90">{entry.level === "error" && String(entry.message).includes("\n") ? <>
+                      {String(entry.message).split("\n", 1)[0]}
+                      <details><summary className="cursor-pointer text-muted-foreground">查看错误详情</summary>{String(entry.message).slice(String(entry.message).indexOf("\n") + 1)}</details>
+                    </> : entry.message}</div>
                   </div>
                 ))}
               </div>

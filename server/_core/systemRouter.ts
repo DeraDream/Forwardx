@@ -2918,12 +2918,12 @@ export const systemRouter = router({
     .input(z.object({ force: z.boolean().optional() }).optional())
     .query(async ({ input }) => {
     const force = !!input?.force;
-    console.info(`[Update] Checking latest version${force ? " (force)" : ""}`);
+    console.info(`[版本检查] 正在检查最新版本${force ? "（强制刷新）" : ""}`);
     const info = await checkPanelUpdateTask(force);
     if (info.error) {
-      console.warn(`[Update] Check failed: ${info.error}`);
+      console.warn(`[版本检查] 检查失败：${info.error === "fetch failed" ? "网络请求失败" : info.error}`);
     } else {
-      console.info(`[Update] Current v${APP_VERSION}, latest ${info.latestVersion || "unknown"}${info.source ? ` source=${info.source}` : ""}`);
+      console.info(`[版本检查] 当前版本 v${APP_VERSION}｜最新版本 ${info.latestVersion || "未知"}${info.source ? `｜来源：${{ release: "正式发布", tag: "版本标签", main: "主分支" }[info.source]}` : ""}`);
     }
     return info;
   }),

@@ -637,7 +637,7 @@ export async function connectDatabase(config = readDatabaseConfig()) {
   _sqlite.pragma("foreign_keys = ON");
   _db = createSqliteDrizzleDatabase(_sqlite);
   _kind = "sqlite";
-  console.log(`[Database] SQLite opened at ${normalized.path}`);
+  console.log(`[数据库] 已打开 SQLite 数据库：${normalized.path}`);
   return _db;
 }
 

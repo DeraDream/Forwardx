@@ -255,7 +255,7 @@ const forwardGroupEvaluationQueue = new ForwardGroupEvaluationQueue(
     retryBaseMs: FORWARD_GROUP_EVALUATION_RETRY_BASE_MS,
     retryMaxMs: FORWARD_GROUP_EVALUATION_RETRY_MAX_MS,
     onError: (error, retryDelayMs) => {
-      console.warn(`[ForwardGroup] queued health evaluation failed; retrying in ${retryDelayMs}ms: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[转发组] 健康评估未完成，${retryDelayMs / 1000} 秒后重试： ${error instanceof Error ? error.message : String(error)}`);
     },
   },
 );
@@ -1778,7 +1778,7 @@ async function insertForwardGroupEvent(groupId: number, memberId: number | null,
     message = truncated;
   }
   const level = type.includes("error") ? "error" : type.includes("skip") ? "warn" : "info";
-  appendPanelLog(level, `[DDNS] group=${groupId} member=${memberId ?? "-"} type=${type} ${message}`);
+  appendPanelLog(level, `[DDNS] 转发组 #${groupId}｜成员 ${memberId ?? "—"}｜事件 ${type}｜${message}`);
   await insertAndGetId("forward_group_events", {
     groupId,
     memberId,
@@ -4232,7 +4232,7 @@ async function preserveForwardGroupDdns(
       lastMessage: `${reason}；保留服务商解析失败：${message}`,
       updatedAt: nowDate(),
     }).where(eq(forwardGroups.id, groupId));
-    await insertForwardGroupEvent(groupId, null, "ddns-error", `保留 DDNS 解析失败：${message}；domain=${domain} type=${recordType} value=${retainedValue}`);
+    await insertForwardGroupEvent(groupId, null, "ddns-error", `保留 DDNS 解析记录失败：${message === "fetch failed" ? "网络请求失败" : message}｜域名 ${domain}｜记录类型 ${recordType}｜记录值 ${retainedValue}`);
     throw error;
   }
 }
@@ -4552,7 +4552,7 @@ async function syncEntryGroupDdns(group: any, ddnsSettings: any, options: Forwar
       lastMessage: message,
       updatedAt: nowDate(),
     }).where(eq(forwardGroups.id, group.id));
-    await insertForwardGroupEvent(group.id, null, "ddns-error", `入口组 DDNS 更新失败；${message}；domain=${String(group.domain || "-")} values=${joined}`);
+    await insertForwardGroupEvent(group.id, null, "ddns-error", `入口组 DDNS 更新失败：${message === "fetch failed" ? "网络请求失败" : message}｜域名 ${String(group.domain || "-")}｜记录值 ${joined}`);
     throw error;
   }
 }

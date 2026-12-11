@@ -120,7 +120,7 @@ async function finalizeTask(state: TaskState, sample: AgentLinkProbeSample, term
     }
     await recordAgentLinkProbeSample(sample);
     if (!await finishAgentLinkProbeTask(state.task.taskId, state.sourceHostId, terminalStatus)) {
-      throw new Error("durable Agent Link task finalization was not accepted");
+      throw new Error("探测任务的最终状态未被接受");
     }
   } catch (error) {
     // Let the caller retry: timeoutTask schedules another sweep and an Agent
@@ -170,7 +170,7 @@ async function timeoutTask(taskId: string, failure: { errorCode: string; errorMe
   try {
     await finalizeTask(state, sample, "timeout");
   } catch (error) {
-    console.error(`[AgentLink] timeout persistence failed task=${taskId}:`, error);
+    console.error(`[节点探测] 保存任务超时状态失败｜任务 ${taskId}：`, error);
     state.timer = setTimeout(() => void timeoutTask(taskId), 5_000);
     state.timer.unref?.();
   }
@@ -207,7 +207,7 @@ export async function enqueueAgentLinkProbeTask(input: AgentLinkIdentity & {
     throw new Error("Source Agent does not support Agent Link probes or its capability is stale");
   }
   if (Number((targetHost as any).agentProbeVersion || 0) !== AGENT_PROBE_PROTOCOL_VERSION || !statusFresh(targetHost)) {
-    throw new Error("Target Agent probe capability is unavailable or stale");
+    throw new Error("目标节点的探测能力信息不可用或已过期");
   }
   const expectedPort = agentProbePortForHost(targetHost);
   if (identity.targetPort !== expectedPort) throw new Error(`Target Agent probe port is ${expectedPort}, not ${identity.targetPort}`);

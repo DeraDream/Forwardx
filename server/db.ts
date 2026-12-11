@@ -400,7 +400,7 @@ export async function initDatabase() {
       await runInitializationStep('backfill-tcping-current', async () => {
         const {backfillCurrentTcping}=await import('./tcpingCurrent');
         const count=await backfillCurrentTcping();
-        if(count) console.log(`[Database] Preserved current rule probe state count=${count}`);
+        if(count) console.log(`[数据库] 已保留 ${count} 条规则的探测状态`);
       });
     }
     await runInitializationStep("remove-one-click-diagnostics", clearRetiredOneClickDiagnosticsOnce);
@@ -516,7 +516,7 @@ export async function initDatabase() {
     }
     const hasAdmin = await runInitializationStep("check-admin", () => hasAdminUser());
     if (hasAdmin) markLocalSetupComplete();
-    console.log(`[Database] Initialization complete (${kind}, ${hasAdmin ? "admin exists" : "no admin yet"}) durationMs=${Date.now() - initializationStartedAt}`);
+    console.log(`[数据库] 初始化完成（${kind}，${hasAdmin ? "已有管理员账号" : "尚无管理员账号"}），耗时 ${Date.now() - initializationStartedAt} 毫秒`);
     return { configured: true, ready: true, hasAdmin, kind } as const;
   } catch (error) {
     const message = summarizeDatabaseStartupError(error);

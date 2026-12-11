@@ -1,5 +1,7 @@
 import { appendJsonLog, clearJsonLogFile, getLogFilePath, pruneJsonLogFile, readRecentJsonLogPageAsync, readRecentJsonLogsAsync } from "../logFileStore";
 
+import { panelLogLevelLabel } from "../../shared/panelLogLabels";
+
 export type PanelLogLevel = "log" | "info" | "warn" | "error";
 export type PanelLogFilterLevel = PanelLogLevel | "all";
 
@@ -41,7 +43,10 @@ export function appendPanelLog(level: PanelLogLevel, ...args: unknown[]) {
   appendJsonLog(PANEL_LOG_FILE, {
     id: `${Date.now()}-${nextLogId++}`,
     level,
-    message,
+    // Express may log this as a stack string, not an Error object. Preserve the
+    // diagnostic verbatim after the summary; do not change HTTP error handling.
+    message: /^BadRequestError: request aborted(?:\r?\n|$)/.test(message)
+      ? `请求体尚未接收完整，连接已断开。\n${message}` : message,
     createdAt: new Date().toISOString(),
   });
 }
@@ -95,17 +100,17 @@ export async function formatPanelLogsForExport(level: PanelLogFilterLevel = "all
   }, { all: 0, log: 0, info: 0, warn: 0, error: 0 });
   const generatedAt = new Date().toISOString();
   const header = [
-    "ForwardX Panel Logs",
-    `Generated At: ${generatedAt}`,
-    `Level: ${level}`,
-    `Exported Count: ${selectedLogs.length}`,
-    `Summary: all=${summary.all || 0}, log=${summary.log || 0}, info=${summary.info || 0}, warn=${summary.warn || 0}, error=${summary.error || 0}`,
+    "ForwardX 面板日志",
+    `生成时间：${generatedAt}`,
+    `日志级别：${panelLogLevelLabel(level)}`,
+    `导出条数：${selectedLogs.length}`,
+    `汇总：全部 ${summary.all}，常规 ${summary.log}，信息 ${summary.info}，警告 ${summary.warn}，错误 ${summary.error}`,
     ...Object.entries(metadata).map(([key, value]) => `${key}: ${String(value ?? "")}`),
     "",
-    "---- Logs ----",
+    "---- 日志 ----",
   ];
   const body = selectedLogs.map((entry) => {
-    return `[${entry.createdAt}] [${entry.level.toUpperCase()}] ${entry.message}`;
+    return `[${entry.createdAt}] [${panelLogLevelLabel(entry.level)}] ${entry.message}`;
   });
   return {
     content: [...header, ...body, ""].join("\n"),

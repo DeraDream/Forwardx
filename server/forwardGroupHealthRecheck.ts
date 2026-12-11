@@ -99,9 +99,9 @@ export class ForwardGroupEvaluationBatchError extends Error {
       .filter((failure) => Number.isInteger(failure.groupId) && failure.groupId > 0);
     const detail = normalized.map((failure) => {
       const message = failure.error instanceof Error ? failure.error.message : String(failure.error);
-      return `${failure.groupId}: ${message}`;
+      return `#${failure.groupId}：${message === "fetch failed" ? "网络请求失败" : message}`;
     }).join("; ");
-    super(`Forward group evaluation failed for ${detail || "unknown group"}`);
+    super(`转发组健康评估失败：${detail || "未知转发组"}`);
     this.name = "ForwardGroupEvaluationBatchError";
     this.retryGroupIds = Array.from(new Set(normalized.map((failure) => failure.groupId)));
     this.errors = normalized.map((failure) => failure.error);

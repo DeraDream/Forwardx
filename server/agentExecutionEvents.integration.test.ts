@@ -119,6 +119,19 @@ test("Agent execution history records only accepted results and scopes rule, cha
         await assert.rejects(() => byLanding(62),noAccess);
         await assert.rejects(() => other.list({kind:'landing',id:60}),noAccess);
 
+        await post(11,ruleResult(31,{actionOp:undefined,actionSucceeded:undefined,isRunning:false}));
+        const removed = ruleResult(31,{actionOp:'remove',issuedAt:now+4,isRunning:false});
+        await post(11,removed);
+        await post(11,removed);
+        const {getPanelLogs} = await import('./server/_core/panelLogger.ts');
+        const logEntries = await getPanelLogs();
+        const receipts = logEntries.filter(e => e.message.includes('actionOp='));
+        assert.equal(receipts.filter(e => e.level==='warn' && e.message.includes('规则 #10 ') && e.message.includes('应用配置失败')).length,1);
+        assert.ok(receipts.some(e => e.level==='info' && e.message.includes('规则 #10 ') && e.message.includes('跳过旧清理指令')));
+        assert.ok(receipts.some(e => e.level==='info' && e.message.includes('落地服务 #60') && e.message.includes('停止服务成功')));
+        assert.equal(receipts.filter(e => e.level==='info' && e.message.includes('规则 #31 ') && e.message.includes('Agent 已确认移除成功')).length,1);
+        assert.doesNotMatch(JSON.stringify(receipts),/private-fixture|HY2_FINGERPRINT/);
+
         // Rows survive a panel reload and a bounded viewer omits expired history.
         await runtime.closeDatabase();
         await runtime.connectDatabase(config);

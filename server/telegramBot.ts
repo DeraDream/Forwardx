@@ -5871,7 +5871,7 @@ export async function startTelegramBot() {
       try {
         await pollOnce();
       } catch (error) {
-        console.warn(`[Telegram] Polling failed: ${error instanceof Error ? error.message : String(error)}`);
+        console.warn(`[Telegram] 轮询失败：${error instanceof Error ? (error.message === "fetch failed" ? "网络请求失败" : error.message) : String(error)}`);
         await new Promise((resolve) => setTimeout(resolve, 5000));
       }
     }
