@@ -3,7 +3,11 @@ import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { getDb, getDatabaseKind, getSqlite } from "./dbRuntime";
-import {historySplitEnabled,getHistoryConnection,historyHealth} from './historyRuntime';
+import {
+  historySplitEnabled,
+  getHistoryConnection,
+  historyHealth,
+} from "./historyRuntime";
 import {
   getLogFilePath,
   pruneJsonLogFile,
@@ -14,12 +18,16 @@ import { isPanelVersionTaskRunning } from "./_core/systemRouter";
 import { hasActivePanelMigration } from "./migration";
 import { getDatabaseSwitchStatus } from "./databaseSwitch";
 import { runStorageWorker } from "./storageWorker";
-import { setStorageMaintenanceActive } from "./storageMaintenanceGuard";
+import {
+  isStorageMaintenanceActive,
+  setStorageMaintenanceActive,
+} from "./storageMaintenanceGuard";
 import {
   STORAGE_HISTORY_DAYS,
   type StorageCategory,
   type StorageJob,
   type StorageScan,
+  type StorageReclaimResult,
 } from "../shared/storage";
 
 type Context = {
@@ -39,11 +47,72 @@ let active: StorageJob | null = null;
 const HISTORY_KEY = "storageMaintenanceHistory";
 const LAST_SCAN_KEY = "storageMaintenanceLastScan";
 const historyLimit = 20;
+let automaticReclaim: {
+  at: number;
+  state: "running" | "complete" | "deferred" | "failed";
+  message: string;
+  result?: StorageReclaimResult;
+} | null = null;
+/** Runs after the hourly retention sweep, off the HTTP thread. Never opens the
+ * business DB for compaction; skips conflicting maintenance and retries next sweep. */
+export async function reclaimHistoryInBackground() {
+  if (!historySplitEnabled()) return null;
+  if (
+    isStorageMaintenanceActive() ||
+    isPanelVersionTaskRunning() ||
+    hasActivePanelMigration()
+  )
+    return null;
+  const switchJob = getDatabaseSwitchStatus().activeJob;
+  if (
+    switchJob &&
+    (switchJob.status === "pending" || switchJob.status === "running")
+  )
+    return null;
+  try {
+    setStorageMaintenanceActive(true);
+  } catch {
+    return null;
+  }
+  automaticReclaim = {
+    at: Date.now(),
+    state: "running",
+    message: "后台正在有界回收独立历史库空间",
+  };
+  try {
+    const ctx = await context();
+    const result = await runStorageWorker<StorageReclaimResult>(
+      { ...ctx, mode: "reclaim" },
+      () => {},
+      30000,
+    );
+    automaticReclaim = {
+      at: Date.now(),
+      state: result.deferredReason ? "deferred" : "complete",
+      message: result.deferredReason || "本轮历史库空间回收完成",
+      result,
+    };
+    return result;
+  } catch (error) {
+    automaticReclaim = {
+      at: Date.now(),
+      state: "failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+    console.warn(
+      "[HistoryMaintenance] Automatic reclaim deferred:",
+      automaticReclaim.message,
+    );
+    return null;
+  } finally {
+    setStorageMaintenanceActive(false);
+  }
+}
 async function context(): Promise<Context> {
   await getDb();
-  const historyOnly=historySplitEnabled();
-  const kind = historyOnly?'sqlite':getDatabaseKind() || "unknown",
-    sqlite = historyOnly?getHistoryConnection():getSqlite();
+  const historyOnly = historySplitEnabled();
+  const kind = historyOnly ? "sqlite" : getDatabaseKind() || "unknown",
+    sqlite = historyOnly ? getHistoryConnection() : getSqlite();
   const dbPath =
     kind === "sqlite" && sqlite?.name && sqlite.name !== ":memory:"
       ? await fs.realpath(sqlite.name)
@@ -69,7 +138,8 @@ async function context(): Promise<Context> {
   };
 }
 function reserve(kind: StorageJob["kind"]) {
-  if (active) throw new Error("已有存储操作正在执行，请等待完成");
+  if (active || isStorageMaintenanceActive())
+    throw new Error("已有存储操作正在执行，请等待完成");
   if (isPanelVersionTaskRunning())
     throw new Error("面板正在升级或回退，请完成后再操作");
   const databaseJob = getDatabaseSwitchStatus().activeJob;
@@ -149,7 +219,10 @@ export async function storageState() {
   }
   return {
     active,
-    historyStore:historySplitEnabled()?historyHealth():null,
+    historyStore: historySplitEnabled() ? historyHealth() : null,
+    historySplit: historySplitEnabled(),
+    maintenanceBusy: isStorageMaintenanceActive(),
+    automaticReclaim,
     scan: latest || persisted,
     scanId: [...scans.keys()].at(-1) || null,
     history: records.map((record) =>
@@ -403,7 +476,7 @@ export async function storageQuickStatus() {
     freeBytes: number | null;
   } = { kind: ctx.kind, bytes: 0, walBytes: 0, freeBytes: null };
   if (ctx.kind === "sqlite" && ctx.dbPath) {
-    const sqlite = ctx.historyOnly?getHistoryConnection():getSqlite();
+    const sqlite = ctx.historyOnly ? getHistoryConnection() : getSqlite();
     const file = await fs.stat(ctx.dbPath);
     let walBytes = 0;
     try {
@@ -425,12 +498,28 @@ export async function storageQuickStatus() {
           : null,
     };
   }
-  const businessFile=getSqlite()?.name;
-  const businessBytes=ctx.historyOnly&&getDatabaseKind()==='sqlite'&&businessFile&&businessFile!==':memory:'?(await fs.stat(businessFile)).size:null;
+  const businessFile = getSqlite()?.name;
+  const businessBytes =
+    ctx.historyOnly &&
+    getDatabaseKind() === "sqlite" &&
+    businessFile &&
+    businessFile !== ":memory:"
+      ? (await fs.stat(businessFile)).size
+      : null;
+  let businessJournalBytes: number | null = null;
+  if (businessBytes !== null) {
+    try {
+      businessJournalBytes = (await fs.stat(businessFile + "-wal")).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      businessJournalBytes = 0;
+    }
+  }
   return {
     businessBytes,
-    historySplit:ctx.historyOnly,
-    businessKind:getDatabaseKind(),
+    businessJournalBytes,
+    historySplit: ctx.historyOnly,
+    businessKind: getDatabaseKind(),
     at: Date.now(),
     disk: {
       total: Number(disk.blocks) * Number(disk.bsize),
@@ -450,7 +539,8 @@ export async function storageReclaimCheck() {
     available: Number(stat.bavail) * Number(stat.bsize),
     databaseBytes: ctx.dbPath ? (await fs.stat(ctx.dbPath)).size : 0,
     supported: false as const,
-    message:
-      ctx.historyOnly ? '独立历史库的清理任务会在安全预算内增量回收空间；本检查仅展示状态，不执行整库压缩，也不压缩原业务库。' : '本页不在运行中的面板上执行整库压缩。请先备份到足够空间的独立位置，并安排离线维护；数据库文件、数据库预写日志和共享内存文件不属于可删除缓存。',
+    message: ctx.historyOnly
+      ? "独立历史库的清理任务会在安全预算内增量回收空间；本检查仅展示状态，不执行整库压缩，也不压缩原业务库。"
+      : "本页不在运行中的面板上执行整库压缩。请先备份到足够空间的独立位置，并安排离线维护；数据库文件、数据库预写日志和共享内存文件不属于可删除缓存。",
   };
 }

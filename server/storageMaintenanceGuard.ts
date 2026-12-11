@@ -4,6 +4,7 @@ export function isStorageMaintenanceActive() {
   return running;
 }
 export function setStorageMaintenanceActive(value: boolean) {
+  if (value && running) throw new Error("已有存储操作正在执行，请等待完成");
   if (value && backupOperations)
     throw new Error("面板备份或恢复正在执行，请完成后再操作存储");
   running = value;

@@ -1478,7 +1478,7 @@ function BackupRestoreSection({ panelUrl }: { panelUrl: string }) {
     });
     window.setTimeout(() => {
       setExportProgress((current) => current?.status === "running"
-        ? { percent: 42, step: "正在裁剪低价值数据", detail: "正在跳过日志、历史探测和临时统计数据，减小备份体积。", status: "running" }
+        ? { percent: 42, step: "正在裁剪低价值数据", detail: "正在裁剪旧业务库日志和临时统计；独立历史库会单独打包保留。", status: "running" }
         : current);
     }, 700);
     window.setTimeout(() => {
@@ -2097,7 +2097,7 @@ function BackupRestoreSection({ panelUrl }: { panelUrl: string }) {
               加密数据导出
             </CardTitle>
             <CardDescription>
-              导出面板数据及订阅中心的节点、订阅和模板；备份文件使用你设置的密码加密。
+              导出业务数据、独立历史库及订阅中心的节点、订阅和模板；备份文件使用你设置的密码加密。
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -2139,7 +2139,7 @@ function BackupRestoreSection({ panelUrl }: { panelUrl: string }) {
               离线导入恢复
             </CardTitle>
             <CardDescription>
-              通过加密备份文件恢复面板和订阅数据。Agent 仍需能够访问其配置的面板地址。
+              通过加密备份文件恢复业务、独立历史库和订阅数据；旧备份没有历史库时保持兼容。Agent 仍需能够访问其配置的面板地址。
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -2174,7 +2174,7 @@ function BackupRestoreSection({ panelUrl }: { panelUrl: string }) {
               确认导入备份
             </DialogTitle>
             <DialogDescription>
-              导入面板数据时将恢复主机、规则、隧道和转发组；若备份包含订阅数据，会整体替换当前订阅中心的数据和模板，无法合并。
+              导入时恢复主机、规则、隧道和转发组；独立历史按资源对应关系合并，不覆盖现有历史文件。若包含订阅数据，会整体替换当前订阅中心的数据和模板，无法合并。
             </DialogDescription>
           </DialogHeader>
           <Alert>

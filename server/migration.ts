@@ -9,6 +9,8 @@ import { pipeline } from "stream/promises";
 import { createGzip } from "zlib";
 import Database from "better-sqlite3";
 import { MIGRATION_TABLES, ensureDatabaseSchema, getDatabaseTableDefs } from "./dbSchema";
+import {historySplitEnabled,getHistoryConnection} from './historyRuntime';
+import {exportHistoryBackup,openHistoryBackup,type HistoryBackup} from './historyBackup';
 import {STORAGE_HISTORY_TABLES} from '../shared/storage';
 import {
   connectDatabase,
@@ -68,6 +70,8 @@ export interface MigrationSnapshot {
   takeoverToken?: string;
   /** Base64-encoded SublinkX archive inside the encrypted panel backup. */
   sublinkBackup?: string;
+  /** Consistent, compressed independent history DB. Absent in legacy backups. */
+  historyBackup?: HistoryBackup;
   tables: Record<string, Record<string, any>[]>;
 }
 
@@ -267,7 +271,7 @@ export async function exportMigrationSnapshot(
   const tables: MigrationSnapshot["tables"] = {};
   const includedTables = MIGRATION_TABLES.filter((table) => (
     (dataScope !== "essential" || !ESSENTIAL_MIGRATION_OMITTED_TABLES.has(table))
-    && (!options.omitProbeHistory || !(STORAGE_HISTORY_TABLES as readonly string[]).includes(table))
+    && (!(options.omitProbeHistory || historySplitEnabled()) || !(STORAGE_HISTORY_TABLES as readonly string[]).includes(table))
   ));
   for (let index = 0; index < includedTables.length; index += 1) {
     const table = includedTables[index];
@@ -283,7 +287,8 @@ export async function exportMigrationSnapshot(
       rowCount: rows.length,
     });
   }
-  return { version: 1, exportedAt: Date.now(), appVersion: APP_VERSION, sourcePanelUrl, dataScope, tables };
+  const historyBackup=historySplitEnabled()&&!options.omitProbeHistory&&dataScope==='full'?await exportHistoryBackup():undefined;
+  return { version: 1, exportedAt: Date.now(), appVersion: APP_VERSION, sourcePanelUrl, dataScope, tables, ...(historyBackup?{historyBackup}:{}) };
 }
 
 function sqliteIdentifier(value: string) {
@@ -661,6 +666,7 @@ export function encryptMigrationSnapshot(snapshot: MigrationSnapshot, password: 
   const key = deriveBackupKey(trimmedPassword, salt);
   const cipher = nodeCrypto.createCipheriv(BACKUP_CIPHER, key, iv);
   const payload = Buffer.from(JSON.stringify(snapshot), "utf8");
+  if(payload.length>95*1024*1024) throw new Error('完整备份超过128MiB导入文件上限，未省略历史数据，请先清理过期历史');
   const encrypted = Buffer.concat([cipher.update(payload), cipher.final()]);
   const tag = cipher.getAuthTag();
   return {
@@ -1986,6 +1992,9 @@ export async function importMigrationSnapshot(
     throw new Error("迁移数据格式无效");
   }
 
+  if(snapshot.historyBackup&&!historySplitEnabled()) throw new Error('备份包含独立历史库，请启用分库后恢复');
+  const historyArchive=snapshot.historyBackup?await openHistoryBackup(snapshot.historyBackup):undefined;
+  try {
   const existingData = await getPanelDataSummary({ useCache: false });
   const mode = existingData.hasExistingData ? "incremental" : "restore";
   const dataScope = normalizePanelMigrationScope(snapshot.dataScope);
@@ -2200,6 +2209,47 @@ export async function importMigrationSnapshot(
 
   onProgress?.(92, "正在修复关联关系");
   await runPostImportStep("关联关系修复", () => fixDeferredForwardGroupReferences(snapshot, maps));
+  if(historyArchive) await runPostImportStep('独立历史库恢复',()=>withPanelBackupGuard(async()=>{
+    const target=getHistoryConnection();
+    const definitions=new Map(getDatabaseTableDefs().map(table=>[table.name,table]));
+    let orphaned=0, restored=0;
+    for(const table of STORAGE_HISTORY_TABLES) {
+      onProgress?.(93,`正在恢复独立历史库 ${table}（已恢复 ${restored} 条）`);
+      const columns=definitions.get(table)!.columns.filter(column=>column.name!=='id').map(column=>column.name);
+      const columnSet=new Set(columns);
+      let batch:Record<string,any>[]=[];
+      let batchBytes=0;
+      const flush=()=>{
+        if(!batch.length) return;
+        const disk=fs.statfsSync(path.dirname(target.name));
+        if(Number(disk.bavail)*Number(disk.bsize)<264*1024*1024+batchBytes*4) throw new Error('历史库所在磁盘空间不足，已停止后续历史批次；业务数据已导入，请检查恢复警告');
+        const pending=batch;batch=[];batchBytes=0;
+        restored+=target.transaction(()=>{
+          let changes=0;
+          for(const row of pending) {
+            const keys=Object.keys(row).filter(key=>columnSet.has(key)&&row[key]!==undefined);
+            const params=keys.map(key=>row[key] instanceof Date?Math.floor(row[key].getTime()/1000):typeof row[key]==='boolean'?Number(row[key]):row[key]);
+            changes+=target.prepare(`INSERT INTO ${sqliteIdentifier(table)} (${keys.map(sqliteIdentifier).join(',')}) VALUES (${keys.map(()=>'?').join(',')}) ON CONFLICT DO NOTHING`).run(...params).changes;
+          }
+          return changes;
+        })();
+      };
+      for(const source of historyArchive.db.prepare(`SELECT * FROM ${sqliteIdentifier(table)} ORDER BY id`).iterate() as Iterable<Record<string,any>>) {
+        let prepared:PreparedImportRow|null;
+        try {prepared=await prepareImportRow(table,source,maps);} catch(error) {
+          if(error instanceof Error&&error.message.startsWith('依赖数据缺失：')) {orphaned++;continue;}
+          throw error;
+        }
+        if(!prepared) {orphaned++;continue;}
+        const payload=normalizeImportPayload(table,prepared.row);
+        batchBytes+=Buffer.byteLength(JSON.stringify(payload));batch.push(payload);
+        if(batch.length>=500||batchBytes>=8*1024*1024){flush();await new Promise<void>(resolve=>setImmediate(resolve));}
+      }
+      flush();
+    }
+    inserted['independent_history']=restored;
+    if(orphaned) warnings.push(`独立历史库中 ${orphaned} 条记录的资源未导入或已删除，未关联到其他资源。`);
+  }));
   await runPostImportStep("运行状态重置", () => resetImportedRuntimeState(maps));
   await runPostImportStep("数据库序列同步", syncPostgresqlSequences);
 
@@ -2279,6 +2329,7 @@ export async function importMigrationSnapshot(
     dataScope,
     transferMode: "structured",
   };
+  } finally {historyArchive?.close();}
 }
 
 export async function announcePanelMigration(
@@ -2732,6 +2783,7 @@ export function startPanelMigration(input: {
         snapshot = transfer.snapshot;
         if (dataScope === "essential") {
           snapshot = pruneMigrationSnapshotForPanelBackup({ ...snapshot, dataScope: "essential" });
+          delete snapshot.historyBackup;
         } else {
           const returnedScope = snapshot.dataScope ? normalizePanelMigrationScope(snapshot.dataScope) : "full";
           if (returnedScope !== "full") throw new Error("旧面板未返回全量迁移数据，请重新选择全量迁移");
@@ -2954,7 +3006,8 @@ migrationRouter.post("/api/migration/export", async (req: Request, res: Response
     if (takeover.dataScope === "full"
       && takeover.directSqliteRequested
       && takeover.targetDatabaseType === "sqlite"
-      && getDatabaseKind() === "sqlite") {
+      && getDatabaseKind() === "sqlite"
+      && !historySplitEnabled()) {
       const transfer = await createDirectSqliteBackup({
         version: 1,
         format: SQLITE_MIGRATION_FORMAT,

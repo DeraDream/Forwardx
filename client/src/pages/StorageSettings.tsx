@@ -72,7 +72,14 @@ export function StorageSettings() {
   const [confirm, setConfirm] = useState(false),
     [acknowledged, setAcknowledged] = useState(false);
   const scan = state.data?.scan;
+  const split = quick.data?.historySplit ?? state.data?.historySplit ?? false;
+  const categories: StorageCategory[] = split
+    ? ["logs", "temporary", "history"]
+    : ["logs", "temporary", "history", "geoCache"];
+  const label = (key: StorageCategory) =>
+    key === "history" && split ? "历史库中过期的探测数据" : labels[key];
   const busy =
+    !!state.data?.maintenanceBusy ||
     !!state.data?.active ||
     scanAction.isPending ||
     cleanup.isPending ||
@@ -88,7 +95,7 @@ export function StorageSettings() {
     logs: !!scan?.logs.expired,
     temporary: !!scan?.temporary.count,
     history: !!historyRows,
-    geoCache: !!scan?.geoCache.rows,
+    geoCache: !split && !!scan?.geoCache.rows,
   };
   const choices = selected.filter((key) => eligible[key]);
   const estimates: Record<StorageCategory, number | null> = {
@@ -126,7 +133,10 @@ export function StorageSettings() {
         </Button>
       </div>
       {state.data?.historyStore?.lastWriteError && (
-        <div role="alert" className="rounded-lg border border-destructive p-3 text-sm text-destructive">
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive p-3 text-sm text-destructive"
+        >
           独立历史库最近一次写入失败，部分探测历史可能缺失；业务配置和当前状态不依赖该历史文件。请检查磁盘空间、权限和面板日志。
         </div>
       )}
@@ -136,7 +146,7 @@ export function StorageSettings() {
           预览有效期10分钟。{stale && "已过期，请重新扫描。"}
         </p>
       )}
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <Card>
           <CardHeader>
             <CardTitle className="text-sm">服务器磁盘</CardTitle>
@@ -190,13 +200,15 @@ export function StorageSettings() {
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle className="text-sm">{quick.data?.historySplit ? '历史库文件 / 可复用空闲页' : '数据库文件 / 可复用空闲页'}</CardTitle>
+            <CardTitle className="text-sm">
+              {split ? "历史库" : "数据库"}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             <strong>
               {quick.data
                 ? quick.data.database.kind === "sqlite"
-                  ? `${bytes(quick.data.database.bytes)} / ${bytes(quick.data.database.freeBytes)}`
+                  ? bytes(quick.data.database.bytes)
                   : "外部数据库：未分析"
                 : quick.isLoading
                   ? "读取中…"
@@ -204,12 +216,47 @@ export function StorageSettings() {
             </strong>
             <p className="text-xs text-muted-foreground">
               {quick.data
-                ? `${quick.data.historySplit ? `业务库：${quick.data.businessKind}${quick.data.businessBytes!==null?' '+bytes(quick.data.businessBytes):''} · 独立历史库` : `引擎：${quick.data.database.kind}`} · 数据库预写日志 ${bytes(quick.data.database.walBytes)}`
+                ? `引擎：${quick.data.database.kind} · 数据库预写日志 ${bytes(quick.data.database.walBytes)} · 可复用空闲页 ${bytes(quick.data.database.freeBytes)}`
                 : "正在读取基础信息"}
             </p>
           </CardContent>
         </Card>
+        {split && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-sm">业务库</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <strong>
+                {quick.data
+                  ? quick.data.businessKind === "sqlite"
+                    ? bytes(quick.data.businessBytes)
+                    : "外部数据库"
+                  : "读取中…"}
+              </strong>
+              <p className="text-xs text-muted-foreground">
+                引擎：{quick.data?.businessKind ?? "读取中"}
+                {quick.data?.businessJournalBytes != null
+                  ? ` · 数据库预写日志 ${bytes(quick.data.businessJournalBytes)}`
+                  : ""}
+                。保存配置、密钥、计费和当前状态，不参与普通清理和自动压缩。
+              </p>
+            </CardContent>
+          </Card>
+        )}
       </div>
+      {split && (
+        <div className="rounded-lg border p-3 text-xs text-muted-foreground">
+          历史数据保留七天；后台每小时分批删除过期数据，然后有界回收历史库空间。数据库正忙或达到预算时，下个周期继续，不能保证刚满七天立即删除或一次释放全部空间。原业务库旧历史不在清理范围。
+          {state.data?.automaticReclaim && (
+            <p className="mt-1">
+              最近自动回收：
+              {new Date(state.data.automaticReclaim.at).toLocaleString()} ·{" "}
+              {state.data.automaticReclaim.message}
+            </p>
+          )}
+        </div>
+      )}
       {current && (
         <div role="status" className="rounded-lg border p-3 text-sm">
           {current.state === "running"
@@ -273,51 +320,49 @@ export function StorageSettings() {
           </Button>
         </CardHeader>
         <CardContent className="space-y-3">
-          {(["logs", "temporary", "history", "geoCache"] as const).map(
-            (key) => (
-              <label
-                key={key}
-                className="flex items-start gap-3 rounded-lg border p-3"
-              >
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  disabled={busy || !eligible[key] || stale}
-                  checked={choices.includes(key)}
-                  onChange={(e) =>
-                    setSelected((old) =>
-                      e.target.checked
-                        ? [...new Set([...old, key])]
-                        : old.filter((item) => item !== key),
-                    )
-                  }
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap justify-between gap-2 font-medium">
-                    <span>{labels[key]}</span>
-                    <span>
-                      {scan
-                        ? key === "history"
-                          ? `约 ${bytes(historyBytes)} · ${historyRows.toLocaleString()} 条`
-                          : key === "geoCache"
-                            ? `${scan.geoCache.rows.toLocaleString()} 条 · 约 ${bytes(scan.geoCache.estimatedBytes)}`
-                            : bytes(estimates[key])
-                        : "—"}
-                    </span>
-                  </span>
-                  <span className="block text-xs text-muted-foreground">
-                    {key === "logs"
-                      ? "仅当前实例日志目录，保留最近24小时；无法识别的内容不清理。其他旧目录及升级诊断日志不在本项处理。"
-                      : key === "temporary"
-                        ? "仅识别新版安装器登记、超过七天且安装进程已退出的私有临时目录。不按压缩包后缀盲删；旧版未登记残留不自动处理。"
-                        : key === "history"
-                          ? `仅清理 ${scan ? new Date(scan.cutoff * 1000).toLocaleString() : "七天前"} 之前的探测历史。当前健康状态、故障事件和流量计费不清理。`
-                          : "只清理已过期、可重新查询的 IP 地理缓存，不清 DNS、DDNS 或转发运行状态。"}
+          {categories.map((key) => (
+            <label
+              key={key}
+              className="flex items-start gap-3 rounded-lg border p-3"
+            >
+              <input
+                type="checkbox"
+                className="mt-1"
+                disabled={busy || !eligible[key] || stale}
+                checked={choices.includes(key)}
+                onChange={(e) =>
+                  setSelected((old) =>
+                    e.target.checked
+                      ? [...new Set([...old, key])]
+                      : old.filter((item) => item !== key),
+                  )
+                }
+              />
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap justify-between gap-2 font-medium">
+                  <span>{label(key)}</span>
+                  <span>
+                    {scan
+                      ? key === "history"
+                        ? `约 ${bytes(historyBytes)} · ${historyRows.toLocaleString()} 条`
+                        : key === "geoCache"
+                          ? `${scan.geoCache.rows.toLocaleString()} 条 · 约 ${bytes(scan.geoCache.estimatedBytes)}`
+                          : bytes(estimates[key])
+                      : "—"}
                   </span>
                 </span>
-              </label>
-            ),
-          )}
+                <span className="block text-xs text-muted-foreground">
+                  {key === "logs"
+                    ? "仅当前实例日志目录，保留最近24小时；无法识别的内容不清理。其他旧目录及升级诊断日志不在本项处理。"
+                    : key === "temporary"
+                      ? "仅识别新版安装器登记、超过七天且安装进程已退出的私有临时目录。不按压缩包后缀盲删；旧版未登记残留不自动处理。"
+                      : key === "history"
+                        ? `仅清理${split ? "独立历史库中 " : ""}${scan ? new Date(scan.cutoff * 1000).toLocaleString() : "七天前"} 之前的探测历史。当前健康状态、故障事件和流量计费不清理。`
+                        : "只清理已过期、可重新查询的 IP 地理缓存，不清 DNS、DDNS 或转发运行状态。"}
+                </span>
+              </span>
+            </label>
+          ))}
           <details className="text-xs">
             <summary className="cursor-pointer">查看历史明细与估算依据</summary>
             <div className="mt-2 overflow-x-auto">
@@ -375,7 +420,10 @@ export function StorageSettings() {
             。启动时自动修复完全重复的项目唯一索引，保留唯一性约束；不提供任意删索引入口。
           </p>
           <p className="text-muted-foreground">
-            {quick.data?.historySplit ? '独立历史库清理后会在安全预算内增量回收空间；遇到活跃读取或预算限制可能无法一次回收完。原业务库不压缩。' : '删除记录通常先产生可复用空闲页，文件不会立即缩小。'}数据库、数据库预写日志、共享内存文件、备份和程序文件不属于垃圾文件。
+            {quick.data?.historySplit
+              ? "独立历史库清理后会在安全预算内增量回收空间；遇到活跃读取或预算限制可能无法一次回收完。原业务库不压缩。"
+              : "删除记录通常先产生可复用空闲页，文件不会立即缩小。"}
+            数据库、数据库预写日志、共享内存文件、备份和程序文件不属于垃圾文件。
           </p>
           <Button
             variant="outline"
@@ -399,16 +447,26 @@ export function StorageSettings() {
           </CardHeader>
           <CardContent className="space-y-1 text-sm">
             <p>
-              历史/缓存删除 {result.rowsDeleted.toLocaleString()} 条；日志减少{" "}
-              {bytes(result.logBytesRemoved)}；临时文件删除{" "}
+              删除历史/缓存记录 {result.rowsDeleted.toLocaleString()}{" "}
+              条；日志文件减少 {bytes(result.logBytesRemoved)}；临时文件删除{" "}
               {bytes(result.fileBytesRemoved)}。
             </p>
             <p>
-              数据库空闲页：{bytes(result.freeBytesBefore)} →{" "}
-              {bytes(result.freeBytesAfter)}；磁盘可用：
+              可复用空闲页（不是已释放磁盘空间）：
+              {bytes(result.freeBytesBefore)} → {bytes(result.freeBytesAfter)}
+              ；磁盘可用：
               {bytes(result.diskAvailableBefore)} →{" "}
               {bytes(result.diskAvailableAfter)}。
             </p>
+            {result.historyReclaim && (
+              <p>
+                历史库主文件：{bytes(result.historyReclaim.fileBytesBefore)} →{" "}
+                {bytes(result.historyReclaim.fileBytesAfter)}；数据库预写日志：
+                {bytes(result.historyReclaim.journalBytesBefore)} →{" "}
+                {bytes(result.historyReclaim.journalBytesAfter)}。
+                {result.historyReclaim.deferredReason}
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">
               并发写入可能影响磁盘变化；失败时已完成批次仍然有效，请重新扫描。
             </p>
@@ -470,7 +528,7 @@ export function StorageSettings() {
           <ul className="space-y-2 text-sm">
             {choices.map((key) => (
               <li key={key}>
-                {labels[key]}：{bytes(estimates[key])}
+                {label(key)}：{bytes(estimates[key])}
               </li>
             ))}
           </ul>

@@ -39,6 +39,30 @@ async function logInfo(){const out={total:0,expired:0,unknown:0};try{
  const lines=readline.createInterface({input:fs.createReadStream(d.logPath),crlfDelay:Infinity});
  for await(const line of lines){const bytes=Buffer.byteLength(line)+1;try{const value=JSON.parse(line);const t=Date.parse(value.createdAt);if(!Number.isFinite(t))out.unknown+=bytes;else if(t<d.now-86400000)out.expired+=bytes;}catch{out.unknown+=bytes;}}
  }catch(e){if(e.code!=='ENOENT')throw e;}return out;}
+async function reclaimHistory(db,budgetMs){
+ const fileBytesBefore=size(d.dbPath),journalBytesBefore=size(d.dbPath+'-wal');
+ let pagesReclaimed=0,deferredReason=null,checkpointBusy=false;
+ const supported=Number(db.pragma('auto_vacuum',{simple:true}))===2;
+ if(!supported)deferredReason='此历史库未启用增量回收；不会自动执行整库压缩';
+ const deadline=Date.now()+budgetMs;
+ const headroom=264*1024*1024,walBudget=32*1024*1024;
+ if(disk(path.dirname(d.dbPath)).available<headroom)deferredReason='磁盘可用空间不足，等待后续清理周期';
+ if(!deferredReason){
+ while(Number(db.pragma('freelist_count',{simple:true}))>0){
+ if(Date.now()>=deadline||pagesReclaimed>=32768){deferredReason='达到本轮时间或页数预算，后续周期继续';break;}
+ if(disk(path.dirname(d.dbPath)).available<headroom){deferredReason='磁盘可用空间不足，后续周期继续';break;}
+ if(size(d.dbPath+'-wal')>journalBytesBefore+walBudget-8*1024*1024){deferredReason='达到数据库预写日志增长预算，后续周期继续';break;}
+ const before=Number(db.pragma('page_count',{simple:true}));
+ try{db.exec('PRAGMA incremental_vacuum('+Math.min(256,32768-pagesReclaimed)+')');}catch(e){if(e.code==='SQLITE_BUSY'||e.code==='SQLITE_LOCKED'){deferredReason='数据库正忙，后续周期重试';break;}throw e;}
+ const after=Number(db.pragma('page_count',{simple:true}));pagesReclaimed+=Math.max(0,before-after);
+ if(after>=before){deferredReason='本轮未能继续回收，后续周期重试';break;}
+ await new Promise(r=>setTimeout(r,5));
+ }}
+ // Use SQLite's own checkpoint; never unlink database sidecar files.
+ // Avoid journal writes if disk headroom is already insufficient.
+ if(disk(path.dirname(d.dbPath)).available>=headroom){try{const row=db.pragma('wal_checkpoint(TRUNCATE)')[0];checkpointBusy=!!row.busy;if(checkpointBusy)deferredReason=deferredReason||'仍有活跃读取，数据库预写日志稍后重试';}catch(e){if(e.code==='SQLITE_BUSY'||e.code==='SQLITE_LOCKED'){checkpointBusy=true;deferredReason=deferredReason||'数据库正忙，稍后重试';}else throw e;}}
+ return {supported,pagesReclaimed,fileBytesBefore,fileBytesAfter:size(d.dbPath),journalBytesBefore,journalBytesAfter:size(d.dbPath+'-wal'),remainingFreeBytes:Number(db.pragma('freelist_count',{simple:true}))*Number(db.pragma('page_size',{simple:true})),checkpointBusy,deferredReason};
+}
 (async()=>{let db;
  try{
  if(d.mode==='scan'){
@@ -49,7 +73,7 @@ async function logInfo(){const out={total:0,expired:0,unknown:0};try{
  out.database.freeBytes=db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true});
  for(const [index,table] of TABLES.entries()){progress('统计七天前的历史：'+table,10+Math.floor(index*30/TABLES.length),'已完成 '+index+' / '+TABLES.length+' 张表',true);const rows=db.prepare('SELECT COUNT(*) n FROM '+q(table)).get().n;const expiredRows=db.prepare('SELECT COUNT(*) n FROM '+q(table)+' WHERE recordedAt < ?').get(d.cutoff).n;out.database.tables.push({name:table,rows,expiredRows,bytes:null,estimatedBytes:null});}
  if(!d.historyOnly)out.geoCache.rows=db.prepare('SELECT COUNT(*) n FROM ip_geo_cache WHERE expiresAt < ?').get(Math.floor(d.now/1000)).n;
- else out.warnings.push('当前仅分析独立历史库；原业务库中的旧探测历史与地理缓存不在本次清理范围。');
+ else out.geoCache.estimatedBytes=0;
  progress('分析数据库表与索引页（大库可能需要数分钟）',40,'按已扫描数据库页估算',true);
  try{
  const sizes=new Map();const pageTotal=db.pragma('page_count',{simple:true});let visited=0;for(const page of db.prepare('SELECT name,pgsize FROM dbstat').iterate()){sizes.set(page.name,(sizes.get(page.name)||0)+page.pgsize);visited++;if(visited%10000===0)progress('分析数据库表与索引页',40+Math.min(54,Math.floor(54*visited/Math.max(1,pageTotal))),'已扫描 '+visited+' / 约 '+pageTotal+' 页',true);}let duplicates=0;
@@ -69,6 +93,13 @@ async function logInfo(){const out={total:0,expired:0,unknown:0};try{
  }catch(e){for(const table of out.database.tables){table.bytes=null;table.estimatedBytes=null;}out.database.duplicateBytes=null;out.geoCache.estimatedBytes=null;out.warnings.push('数据库页分析不可用；可清理记录数有效，但空间估算未知：'+e.message)}
  }else out.warnings.push('当前数据库暂不支持本页历史分析和清理；仍可检查本地日志与受管升级残留。');
  progress('扫描完成',99,'正在汇总',true);parentPort.postMessage({result:out});
+ }else if(d.mode==='reclaim'){
+ if(!d.historyOnly||d.kind!=='sqlite'||!d.dbPath)throw new Error('只允许回收独立历史库');
+ if(fs.lstatSync(d.dbPath).isSymbolicLink())throw new Error('历史库路径异常，拒绝回收');
+ db=new Database(d.dbPath,{fileMustExist:true,timeout:100});
+ const names=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+ if(names.some(row=>!TABLES.includes(row.name)))throw new Error('包含非历史表，拒绝回收');
+ parentPort.postMessage({result:await reclaimHistory(db,3000)});
  }else if(d.mode==='free'){
  db=new Database(d.dbPath,{readonly:true,fileMustExist:true,timeout:1000});db.pragma('query_only=ON');
  parentPort.postMessage({result:db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true})});
@@ -94,16 +125,8 @@ async function logInfo(){const out={total:0,expired:0,unknown:0};try{
  rowsDeleted+=changed;progress('正在分批清理 '+table+'，累计 '+rowsDeleted+' 条',expected?Math.min(94,Math.floor(95*rowsDeleted/expected)):0,'已删除 '+rowsDeleted+' / 扫描预计 '+expected+' 条',true);if(!changed)break;
  await new Promise(r=>setTimeout(r,10));
  }}
- if(d.historyOnly&&Number(db.pragma('auto_vacuum',{simple:true}))===2){
- const deadline=Date.now()+10000;
- while(Date.now()<deadline&&Number(db.pragma('freelist_count',{simple:true}))>0){
- if(disk(path.dirname(d.dbPath)).available<requiredHeadroom)break;
- if(size(d.dbPath+'-wal')>walStart+256*1024*1024-cleanupBytesPerBatch)break;
- db.exec('PRAGMA incremental_vacuum(256)');await new Promise(r=>setTimeout(r,5));}
- // SQLite reports busy readers instead of forcing them off or deleting files.
- db.pragma('wal_checkpoint(TRUNCATE)');
- }
- const after=db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true});parentPort.postMessage({result:{rowsDeleted,freeBytesBefore:before,freeBytesAfter:after}});
+ const historyReclaim=d.historyOnly?await reclaimHistory(db,3000):undefined;
+ const after=db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true});parentPort.postMessage({result:{rowsDeleted,freeBytesBefore:before,freeBytesAfter:after,historyReclaim}});
  }else throw new Error('Unknown maintenance operation');
  }catch(e){parentPort.postMessage({error:e.message,rowsDeleted});}finally{if(db)db.close();}
 })();`;

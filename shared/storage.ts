@@ -47,6 +47,17 @@ export type StorageScan = {
   geoCache: { rows: number; estimatedBytes: number | null };
   warnings: string[];
 };
+export type StorageReclaimResult = {
+  supported: boolean;
+  pagesReclaimed: number;
+  fileBytesBefore: number;
+  fileBytesAfter: number;
+  journalBytesBefore: number;
+  journalBytesAfter: number;
+  remainingFreeBytes: number;
+  checkpointBusy: boolean;
+  deferredReason: string | null;
+};
 export type StorageJob = {
   id: string;
   kind: "scan" | "cleanup";
@@ -58,6 +69,7 @@ export type StorageJob = {
   scan?: StorageScan;
   result?: {
     rowsDeleted: number;
+    historyReclaim?: StorageReclaimResult;
     fileBytesRemoved: number;
     logBytesRemoved: number;
     freeBytesBefore: number | null;

@@ -383,7 +383,7 @@ async function recoverPendingSelfTestSweep() {
 async function runTcpingCleanup() {
   try {
     clearExpiredPanelUpgradeLog();
-    await Promise.all([
+    const cleanupResults=await Promise.allSettled([
       db.cleanOldHostMetrics(72),
       db.cleanOldTrafficStats(72),
       db.cleanOldTrafficStatBuckets(72),
@@ -403,6 +403,8 @@ async function runTcpingCleanup() {
       db.cleanOldTopologySegmentIncidents(30 * 24),
       cleanOldAddressGeoCache(),
     ]);
+    for(const result of cleanupResults) if(result.status==='rejected') console.warn('[Scheduler] History sweep task failed:',result.reason);
+    await (await import('./storageMaintenance')).reclaimHistoryInBackground();
   } catch (error) {
     console.error("[Scheduler] TCPing cleanup error:", error);
   }
