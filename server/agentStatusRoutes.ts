@@ -16,7 +16,7 @@ import { withKeyedTaskLock } from "./keyedTaskLock";
 import { agentStatusOrderGuard, agentStatusOrderingKey, normalizeAgentStatusIssuedAt } from "./agentStatusOrdering";
 import { pruneMapEntries, setBoundedMapValue } from "./boundedCache";
 import { completeLandingPortCheck } from "./landingPortChecks";
-import { parseHy2RuntimeFingerprint } from "./landingHy2Runtime";
+import { parseHy2AccountingStatus, parseHy2RuntimeFingerprint } from "./landingHy2Runtime";
 import { parseAgentExecutionResult } from "./repositories/agentExecutionEventRepository";
 import { readPendingSwitch } from "./landingSwitchPending";
 import { applyFullChainLandingStatus, applyFullChainRuleStatus, applyFullChainRuntimeStatus } from "./fullChainRuntime";
@@ -54,15 +54,13 @@ function shouldLogStatus(key: string, value: string, important = false, minInter
 
 // Keep action receipts separate from periodic state reports: a prior “not running”
 // must not hide the subsequent remove acknowledgement for the same listener.
-function logActionReceipt(key: string, subject: string, payload: Record<string, unknown>, removeLabel = "移除") {
+function logActionReceipt(key: string, subject: string, payload: Record<string, unknown>, removeLabel = "remove") {
   const result = parseAgentExecutionResult(payload);
   if (!result) return false;
   const { operation, outcome, detail } = result;
-  const op = operation === "remove" ? removeLabel : "应用配置";
-  const text = outcome === "skipped" ? "已跳过旧清理指令" : outcome === "failed" ? `${op}失败` : `Agent 已确认${op}成功`;
   const issuedAt = Number(payload.issuedAt) || 0;
   if (shouldLogStatus(`${key}:action:${operation}:${issuedAt}`, `${outcome}:${detail || ""}`)) {
-    appendPanelLog(outcome === "failed" ? "warn" : "info", `${subject}｜${text}${detail ? `：${detail}` : ""}（actionOp=${operation} outcome=${outcome} issuedAt=${issuedAt}）`);
+    appendPanelLog(outcome === "failed" ? "warn" : "info", `${subject} running=${!!payload.isRunning} actionOp=${operation} outcome=${outcome} issuedAt=${issuedAt}${removeLabel === "stop" ? " effect=stop" : ""}${detail ? ` detail=${detail}` : ""}`);
   }
   return true;
 }
@@ -235,11 +233,18 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       if (shouldStop) return { status: 200, body: { success: true, ignored: true } };
       if (hy2Report) {
         const fingerprint = isRunning ? parseHy2RuntimeFingerprint(rawMessage) : null;
-        const healthy = !!isRunning && !!(fingerprint || service.hy2Fingerprint);
+        const oldFingerprint = String(service.hy2Fingerprint || "").toLowerCase();
+        const mismatch = !!fingerprint && !!oldFingerprint && fingerprint !== oldFingerprint;
+        const priorMismatch = String(service.statusMessage || "").startsWith("TLS 证书指纹已变化");
+        const healthy = !!isRunning && !!(fingerprint || oldFingerprint) && !mismatch && !(priorMismatch && !fingerprint);
+        const accounting = parseHy2AccountingStatus(rawMessage);
+        const accountingWarning = accounting === "unavailable" || (!accounting && String(service.statusMessage || "").includes("流量计数不可用"));
         await db.updateLandingService(landingServiceId, {
           status: healthy ? "running" : "error",
-          statusMessage: healthy ? "Agent 已启动 Hysteria2 服务" : isRunning ? "Agent 未回报 TLS 证书指纹" : message || "Agent 未能启动 Hysteria2 服务",
-          ...(fingerprint ? { hy2Fingerprint: fingerprint } : {}),
+          statusMessage: mismatch || (priorMismatch && !fingerprint) ? "TLS 证书指纹已变化，已保留原指纹；请检查落地机证书" : healthy
+            ? `Agent 已启动 Hysteria2 服务；请确认防火墙及云安全组放行 UDP ${service.port}${accountingWarning ? "；流量计数不可用或不完整，请检查 iptables/ip6tables" : ""}`
+            : isRunning ? "Agent 未回报 TLS 证书指纹" : message || "Agent 未能启动 Hysteria2 服务",
+          ...(fingerprint && !mismatch ? { hy2Fingerprint: fingerprint } : {}),
         });
         return { status: 200, body: { success: true }, execution };
       }
@@ -250,7 +255,7 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
       });
       await applyFullChainLandingStatus(landingServiceId, !!isRunning, message);
       if (!(execution && parseAgentExecutionResult(payload)) && shouldLogStatus(`landing:${landingServiceId}:${host.id}`, `running=${!!isRunning}`, !isRunning || !!message)) {
-        appendPanelLog(isRunning ? "info" : "warn", `[Landing] 落地服务 #${landingServiceId}｜节点 #${host.id}｜${isRunning ? "运行中" : "当前未运行"}`);
+        appendPanelLog(isRunning ? "info" : "warn", `[Landing] service=${landingServiceId} host=${host.id} running=${!!isRunning}`);
       }
       return { status: 200, body: { success: true }, execution };
       });
@@ -500,10 +505,10 @@ async function applyAgentRuleStatus(host: any, payload: any): Promise<AgentStatu
     }
   }
   const key = `rule:${ruleId}:host:${host.id}`;
-  const subject = `[Rule] 节点 #${host.id} ${safeStatusLogText(host.name)}｜规则 #${ruleId} ${safeStatusLogText(rule.name)}｜${safeStatusLogText(rule.protocol, 32)}/${Number(rule.sourcePort) || "-"}｜${safeStatusLogText(rule.forwardType, 32)} → ${safeStatusLogText(rule.targetIp)}:${Number(rule.targetPort) || "-"}`;
+  const subject = `[Rule] status rule=${ruleId} name=${safeStatusLogText(rule.name)} tunnel=${Number(rule.tunnelId || tunnelId || 0) || "-"} ${hostLogText} port=${Number(rule.sourcePort) || "-"} type=${safeStatusLogText(rule.forwardType, 32)} proto=${safeStatusLogText(rule.protocol, 32)} target=${safeStatusLogText(rule.targetIp)}:${Number(rule.targetPort) || "-"}`;
   if (!logActionReceipt(key, subject, payload) && shouldLogStatus(key, `running=${!!isRunning}`, !isRunning || !!message)) {
     const unexpectedStop = !isRunning && rule.isEnabled && !rule.pendingDelete;
-    appendPanelLog(unexpectedStop ? "warn" : "info", `${subject}｜${isRunning ? "运行中" : "当前未运行"}${logMessage !== "-" ? `｜说明：${logMessage}` : ""}`);
+    appendPanelLog(unexpectedStop ? "warn" : "info", `${subject} running=${!!isRunning}${logMessage !== "-" ? ` message=${logMessage}` : ""}`);
   }
   return { status: 200, body: { success: true }, execution, releasedReservation };
 }
@@ -513,7 +518,7 @@ async function acceptAgentRuleStatus(host: any, payload: Record<string, any>, re
   const execution = result.execution;
   if (execution && result.status === 200 && !result.body.ignored) {
     if (execution.resourceType === "landing") {
-      logActionReceipt(`landing:${execution.sourceId}:${host.id}`, `[Landing] 节点 #${host.id} ${safeStatusLogText(host.name)}｜落地服务 #${execution.sourceId}｜端口 ${Number(payload.sourcePort) || "-"}`, payload, result.body.removing ? "移除" : "停止服务");
+      logActionReceipt(`landing:${execution.sourceId}:${host.id}`, `[Landing] service=${execution.sourceId} host=${host.id} name=${safeStatusLogText(host.name)} port=${Number(payload.sourcePort) || "-"}`, payload, result.body.removing ? "remove" : "stop");
     }
     if (execution.resourceType === "rule" && execution.sourceId !== execution.resourceId && !payload.tunnelId) {
       const hostId = Number(host.id);

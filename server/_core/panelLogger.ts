@@ -1,5 +1,6 @@
 import { appendJsonLog, clearJsonLogFile, getLogFilePath, pruneJsonLogFile, readRecentJsonLogPageAsync, readRecentJsonLogsAsync } from "../logFileStore";
 
+import { localizedPanelMessage } from "../../shared/panelLogDisplay";
 import { panelLogLevelLabel } from "../../shared/panelLogLabels";
 
 export type PanelLogLevel = "log" | "info" | "warn" | "error";
@@ -43,10 +44,7 @@ export function appendPanelLog(level: PanelLogLevel, ...args: unknown[]) {
   appendJsonLog(PANEL_LOG_FILE, {
     id: `${Date.now()}-${nextLogId++}`,
     level,
-    // Express may log this as a stack string, not an Error object. Preserve the
-    // diagnostic verbatim after the summary; do not change HTTP error handling.
-    message: /^BadRequestError: request aborted(?:\r?\n|$)/.test(message)
-      ? `请求体尚未接收完整，连接已断开。\n${message}` : message,
+    message,
     createdAt: new Date().toISOString(),
   });
 }
@@ -90,7 +88,7 @@ export async function clearPanelLogs() {
   await clearJsonLogFile(PANEL_LOG_FILE);
 }
 
-export async function formatPanelLogsForExport(level: PanelLogFilterLevel = "all", metadata: Record<string, unknown> = {}) {
+export async function formatPanelLogsForExport(level: PanelLogFilterLevel = "all", metadata: Record<string, unknown> = {}, localized = false) {
   const currentLogs = await getPanelLogs();
   const selectedLogs = level === "all" ? currentLogs : currentLogs.filter((entry) => entry.level === level);
   const summary = currentLogs.reduce<Record<string, number>>((acc, entry) => {
@@ -100,17 +98,16 @@ export async function formatPanelLogsForExport(level: PanelLogFilterLevel = "all
   }, { all: 0, log: 0, info: 0, warn: 0, error: 0 });
   const generatedAt = new Date().toISOString();
   const header = [
-    "ForwardX 面板日志",
-    `生成时间：${generatedAt}`,
-    `日志级别：${panelLogLevelLabel(level)}`,
-    `导出条数：${selectedLogs.length}`,
-    `汇总：全部 ${summary.all}，常规 ${summary.log}，信息 ${summary.info}，警告 ${summary.warn}，错误 ${summary.error}`,
+    ...(localized ? ["ForwardX 面板日志", `生成时间：${generatedAt}`, `日志级别：${panelLogLevelLabel(level)}`, `导出条数：${selectedLogs.length}`, `汇总：全部 ${summary.all}，常规 ${summary.log}，信息 ${summary.info}，警告 ${summary.warn}，错误 ${summary.error}`] : [
+      "ForwardX Panel Logs", `Generated At: ${generatedAt}`, `Level: ${level}`, `Exported Count: ${selectedLogs.length}`,
+      `Summary: all=${summary.all}, log=${summary.log}, info=${summary.info}, warn=${summary.warn}, error=${summary.error}`,
+    ]),
     ...Object.entries(metadata).map(([key, value]) => `${key}: ${String(value ?? "")}`),
     "",
-    "---- 日志 ----",
+    localized ? "---- 日志 ----" : "---- Logs ----",
   ];
   const body = selectedLogs.map((entry) => {
-    return `[${entry.createdAt}] [${panelLogLevelLabel(entry.level)}] ${entry.message}`;
+    return `[${entry.createdAt}] [${localized ? panelLogLevelLabel(entry.level) : entry.level.toUpperCase()}] ${localized ? localizedPanelMessage(entry.message) : entry.message}`;
   });
   return {
     content: [...header, ...body, ""].join("\n"),

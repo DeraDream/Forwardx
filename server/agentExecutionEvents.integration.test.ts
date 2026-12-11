@@ -126,10 +126,10 @@ test("Agent execution history records only accepted results and scopes rule, cha
         const {getPanelLogs} = await import('./server/_core/panelLogger.ts');
         const logEntries = await getPanelLogs();
         const receipts = logEntries.filter(e => e.message.includes('actionOp='));
-        assert.equal(receipts.filter(e => e.level==='warn' && e.message.includes('规则 #10 ') && e.message.includes('应用配置失败')).length,1);
-        assert.ok(receipts.some(e => e.level==='info' && e.message.includes('规则 #10 ') && e.message.includes('跳过旧清理指令')));
-        assert.ok(receipts.some(e => e.level==='info' && e.message.includes('落地服务 #60') && e.message.includes('停止服务成功')));
-        assert.equal(receipts.filter(e => e.level==='info' && e.message.includes('规则 #31 ') && e.message.includes('Agent 已确认移除成功')).length,1);
+        assert.equal(receipts.filter(e => e.level==='warn' && e.message.includes('rule=10 ') && e.message.includes('actionOp=apply outcome=failed')).length,1);
+        assert.ok(receipts.some(e => e.level==='info' && e.message.includes('rule=10 ') && e.message.includes('actionOp=remove outcome=skipped')));
+        assert.ok(receipts.some(e => e.level==='info' && e.message.includes('service=60 ') && e.message.includes('actionOp=remove outcome=succeeded') && e.message.includes('effect=stop')));
+        assert.equal(receipts.filter(e => e.level==='info' && e.message.includes('rule=31 ') && e.message.includes('actionOp=remove outcome=succeeded')).length,1);
         assert.doesNotMatch(JSON.stringify(receipts),/private-fixture|HY2_FINGERPRINT/);
 
         // Rows survive a panel reload and a bounded viewer omits expired history.

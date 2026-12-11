@@ -214,7 +214,7 @@ async function performPanelClockRefresh(options: RefreshPanelClockOptions) {
   const monotonicNow = options.monotonicNow || performance.now.bind(performance);
   const sources = options.sources ? normalizeTimeSources(options.sources) : configuredSources();
   if (sources.length === 0) {
-    if (shouldLogFailure(wallNow())) logger.warn("[协议校时] 未配置有效的 HTTPS 时间源，继续使用现有协议时钟");
+    if (shouldLogFailure(wallNow())) logger.warn("[PanelClock] no valid HTTPS time sources configured; using the existing protocol clock");
     return null;
   }
 
@@ -230,7 +230,7 @@ async function performPanelClockRefresh(options: RefreshPanelClockOptions) {
   const consensus = selectPanelClockConsensus(samples, CONSENSUS_TOLERANCE_MS, allowSingleSource);
   if (!consensus) {
     if (shouldLogFailure(wallNow())) {
-      logger.warn(`[协议校时] 校准失败，可用时间源 ${samples.length}/${sources.length}，继续使用现有协议时钟`);
+      logger.warn(`[PanelClock] calibration failed (${samples.length}/${sources.length} usable sources); using the existing protocol clock`);
     }
     return null;
   }
@@ -252,8 +252,8 @@ async function performPanelClockRefresh(options: RefreshPanelClockOptions) {
   lastFailureLogAt = 0;
   const sourceSummary = `${consensus.samples.length}/${sources.length}`;
   logger.info(
-    `[协议校时] Agent 协议时钟已校准｜偏移 ${formatOffset(appliedOffsetMs)}｜参与校准的时间源 ${sourceSummary}`
-      + (consensus.degraded ? "（已回退到单一时间源）" : ""),
+    `[PanelClock] Agent protocol clock calibrated offset=${formatOffset(appliedOffsetMs)} sources=${sourceSummary}`
+      + (consensus.degraded ? " (single-source fallback)" : ""),
   );
   return { ...consensus, offsetMs: appliedOffsetMs };
 }
@@ -272,7 +272,7 @@ export async function initializePanelClock(options: InitializePanelClockOptions 
   const logger = options.logger || console;
   const enabled = options.enabled ?? envFlagEnabled(process.env.FORWARDX_PANEL_TIME_SYNC, true);
   if (!enabled) {
-    logger.info("[协议校时] 外部校时已关闭，Agent 协议使用系统时间");
+    logger.info("[PanelClock] external calibration disabled; Agent protocol uses system time");
     return getPanelClockStatus();
   }
 

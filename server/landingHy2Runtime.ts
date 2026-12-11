@@ -6,21 +6,29 @@ const amd64Hash = "fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c686036
 const arm64Hash = "e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab";
 const binary = `/opt/forwardx/hysteria/${version}/hysteria`;
 
-function hy2AccountingCommand(id: number, port: number, applying: boolean) {
+export function hy2AccountingCommand(id: number, port: number, applying: boolean) {
   // Count this local UDP service, not transit traffic. A target-less mangle
   // rule only increments counters; it does not accept, drop or mark packets.
   const rule = `"$chain" -p udp "$flag" ${port} -m comment --comment "fwx-landing-${id}:$direction hy2"`;
   const check = `"$fw" -w 3 -t mangle -C ${rule} 2>/dev/null`;
-  return `for fw in iptables ip6tables; do
+  return `accounting_ok=1; accounting_backends=0
+  for fw in iptables ip6tables; do
     command -v "$fw" >/dev/null 2>&1 || continue
-    "$fw" -w 3 -t mangle -S INPUT >/dev/null 2>&1 || continue
+    # An installed but unavailable backend cannot prove that cleanup succeeded.
+    if ! "$fw" -w 3 -t mangle -S INPUT >/dev/null 2>&1 || ! "$fw" -w 3 -t mangle -S OUTPUT >/dev/null 2>&1; then accounting_ok=0; continue; fi
+    accounting_backends=$((accounting_backends + 1))
     for direction in in out; do
       case "$direction" in in) chain=INPUT; flag=--dport ;; out) chain=OUTPUT; flag=--sport ;; esac
       ${applying
-        ? `${check} || "$fw" -w 3 -t mangle -I ${rule} >/dev/null 2>&1 || :`
-        : `while ${check}; do "$fw" -w 3 -t mangle -D ${rule}; done`}
+        ? `${check} || "$fw" -w 3 -t mangle -I ${rule} >/dev/null 2>&1 || accounting_ok=0`
+        : `while ${check}; do "$fw" -w 3 -t mangle -D ${rule} >/dev/null 2>&1 || { accounting_ok=0; break; }; done
+      # Listing distinguishes a missing rule from an unreadable firewall.
+      if ! rules=$("$fw" -w 3 -t mangle -S "$chain" 2>/dev/null); then accounting_ok=0
+      elif printf '%s\\n' "$rules" | grep -Fq -- "fwx-landing-${id}:$direction hy2"; then accounting_ok=0; fi`}
     done
-  done`;
+  done
+  [ "$accounting_backends" -gt 0 ] || accounting_ok=0
+  ${applying ? 'if [ "$accounting_ok" = 1 ]; then echo HY2_ACCOUNTING=ok; else echo HY2_ACCOUNTING=unavailable; fi' : 'if [ "$accounting_ok" != 1 ]; then echo "[hy2] cannot verify firewall accounting cleanup" >&2; exit 1; fi'}`;
 }
 
 export function landingHy2RuntimeAction(service: { id: number; port: number; hostId: number; name: string; password: string; hy2ObfsPassword?: string | null; hy2Fingerprint?: string | null; isEnabled?: boolean; status?: string }) {
@@ -95,6 +103,10 @@ export function landingHy2RuntimeAction(service: { id: number; port: number; hos
       sleep 0.3; i=$((i+1))
     done; echo '[hy2] service did not bind its UDP port; check systemd journal' >&2; exit 1`,
   ].join("\n")] };
+}
+
+export function parseHy2AccountingStatus(message: string) {
+  return message.match(/(?:^|\n)HY2_ACCOUNTING=(ok|unavailable)(?:\r?\n|$)/)?.[1] ?? null;
 }
 
 export function parseHy2RuntimeFingerprint(message: string) {

@@ -68,8 +68,7 @@ function shouldLogAgentEventIssue(key: string, intervalMs = AGENT_EVENT_LOG_INTE
 
 function logAgentEventIssue(hostId: number, event: string, reason: string) {
   if (!shouldLogAgentEventIssue(`${hostId}:${event}:${reason}`)) return;
-  const detail = reason === "no-active-stream" ? "当前没有活动的事件连接" : reason === "drain-timeout" ? "等待发送缓冲区释放超时" : reason === "backlog-exceeded" ? "待发送事件超过上限" : reason;
-  console.warn(`[节点事件] 节点 #${hostId}｜${event === "agent-desired-state" ? "配置通知" : event}推送异常：${detail}（reason=${reason}）`);
+  console.warn(`[AgentEvent] host=${hostId} event=${event} delivery issue reason=${reason}`);
 }
 
 function pruneAgentEventCaches(now = Date.now()) {

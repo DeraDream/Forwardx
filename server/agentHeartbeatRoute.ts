@@ -938,7 +938,7 @@ async function resetAgentRuntimeStateForRecovery(
     await refreshAgentsAffectedByHostAddress(id, reason);
     appendPanelLog(
       "info",
-      `[AgentRecovery] 节点 #${id}｜${options.preserveReportedRuntime ? "正在根据节点快照核对配置" : "运行配置等待重新应用"}（reason=${reason}）`,
+      `[AgentRecovery] host=${id} reason=${reason} runtime state ${options.preserveReportedRuntime ? "reconciling from local snapshot" : "marked for reapply"}`,
     );
   });
 }
@@ -963,7 +963,7 @@ function getOrphanPortStreaks(hostId: number): Map<string, number> {
 function logAgentHeartbeatSummary(input: {
   hostId: number;
   hostName?: string;
-  expectedRules?: number;
+  expectedRules: number;
   reportedRules: number;
   reportedServices: number;
   actions: number;
@@ -1007,21 +1007,19 @@ function logAgentHeartbeatSummary(input: {
             : "reconciling";
   appendPanelLog(
     "info",
-    `[AgentHeartbeat] 节点 #${hostId} ${name}｜${{
-      "reconciliation-coalesced": "已收到心跳，本次未完整核对配置",
-      "local-state-requested": "等待节点上报本地状态",
-      "recovery-pending": "恢复尚未完成",
-      stable: "配置一致",
-      "actions-pending": "有待执行操作",
-      reconciling: "正在核对配置",
-    }[status]}（status=${status}）`
-      + (input.expectedRules === undefined ? "" : `｜规则：预期 ${safeCount(input.expectedRules)} 条，上报 ${safeCount(input.reportedRules)} 条；上报服务 ${safeCount(input.reportedServices)} 项`
-        + `｜操作 ${safeCount(input.actions)} 项，待应用 ${safeCount(input.pendingApply)}，待移除 ${safeCount(input.pendingRemove)}，配置差异 ${safeCount(input.runtimeDrift)}`)
-      + (input.metricsWatching ? "｜正在查看指标" : "")
-      + (input.interactiveTasks ? `｜交互任务 ${safeCount(input.interactiveTasks)} 项` : "")
-      + (input.recoveryPending && status !== "recovery-pending" ? "｜恢复尚未完成" : "")
-      + (input.requestLocalState && status !== "local-state-requested" ? "｜已请求本地状态" : "")
-      + (Number.isFinite(Number(input.nextInterval)) ? `｜下次心跳 ${safeCount(input.nextInterval)} 秒后` : ""),
+    `[AgentHeartbeat] summary host=${hostId} name=${name} status=${status}`
+      + ` expectedRules=${safeCount(input.expectedRules)}`
+      + ` reportedRules=${safeCount(input.reportedRules)}`
+      + ` reportedServices=${safeCount(input.reportedServices)}`
+      + ` actions=${safeCount(input.actions)}`
+      + ` pendingApply=${safeCount(input.pendingApply)}`
+      + ` pendingRemove=${safeCount(input.pendingRemove)}`
+      + ` drift=${safeCount(input.runtimeDrift)}`
+      + ` metricsWatching=${input.metricsWatching === true}`
+      + ` interactiveTasks=${safeCount(input.interactiveTasks)}`
+      + (Number.isFinite(Number(input.nextInterval)) ? ` nextInterval=${safeCount(input.nextInterval)}` : "")
+      + ` recoveryPending=${input.recoveryPending}`
+      + ` requestLocalState=${input.requestLocalState}`,
   );
 }
 
@@ -1554,7 +1552,7 @@ agentRouter.post("/api/agent/presence", async (req: Request, res: Response) => {
       void resetAgentRuntimeStateForRecovery(host.id, "agent-reconnected-presence")
         .then(() => notifyHostOnlineIfNeeded({ ...host, isOnline: true, lastHeartbeat: new Date() }))
         .catch((error) => {
-          console.warn(`[AgentRecovery] 节点在线状态恢复失败 host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
+          console.warn(`[AgentRecovery] Presence recovery failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
         });
     }
     const panelMigration = await getPanelMigrationAgentDirective(Number(host.id));
@@ -1640,6 +1638,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         logAgentHeartbeatSummary({
           hostId: logHostId,
           hostName: logHostName,
+          expectedRules: 0,
           reportedRules: 0,
           reportedServices: 0,
           actions: 0,
@@ -1946,6 +1945,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       logAgentHeartbeatSummary({
         hostId: logHostId,
         hostName: logHostName,
+        expectedRules: 0,
         reportedRules: Array.isArray(localRuntimeState.state?.rules) ? localRuntimeState.state.rules.length : 0,
         reportedServices: Array.isArray(localRuntimeState.state?.services) ? localRuntimeState.state.services.length : 0,
         actions: 0,
@@ -2020,6 +2020,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       logAgentHeartbeatSummary({
         hostId: logHostId,
         hostName: logHostName,
+        expectedRules: 0,
         reportedRules: Array.isArray(localRuntimeState.state?.rules) ? localRuntimeState.state.rules.length : 0,
         reportedServices: Array.isArray(localRuntimeState.state?.services) ? localRuntimeState.state.services.length : 0,
         actions: 0,
@@ -5360,7 +5361,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         if (shouldLogAgentRuntimeDrift(Number(host.id), Number(rule.id))) {
           appendPanelLog(
             "warn",
-            `[AgentRecovery] 本地监听缺失，规则等待重新应用 host=${host.id} name=${String(host.name || "-")} rule=${rule.id} port=${expectedRulePort} protocol=${String(rule.protocol || "-")} forwardType=${expectedRuleForwardType}`,
+            `[AgentRecovery] local listener missing; rule marked for reapply host=${host.id} name=${String(host.name || "-")} rule=${rule.id} port=${expectedRulePort} protocol=${String(rule.protocol || "-")} forwardType=${expectedRuleForwardType}`,
           );
         }
       }
@@ -6920,7 +6921,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
         ...(completed ? { agentRecoveryCompletedAt: new Date() } : {}),
       } as any);
       if (completed && !previousHost.agentRecoveryCompletedAt) {
-        appendPanelLog("info", `[AgentRecovery] 节点 #${host.id}｜恢复完成，${expected}/${expected} 项已就绪 bootId=${agentBootId || "-"} pid=${agentProcessId || "-"}`);
+        appendPanelLog("info", `[AgentRecovery] host=${host.id} complete ready=${expected}/${expected} bootId=${agentBootId || "-"} pid=${agentProcessId || "-"}`);
       }
     }
     const hasTunnelApplyActions = activeWorkActions.some((action: any) => (

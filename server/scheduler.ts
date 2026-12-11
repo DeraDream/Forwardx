@@ -561,7 +561,7 @@ async function runForwardGroupFailover() {
   try {
     await db.runForwardGroupFailoverSweep();
   } catch (error) {
-    console.error("[调度器] 转发组故障切换评估失败：", error);
+    console.error("[Scheduler] Forward group failover error:", error);
   }
 }
 
@@ -675,7 +675,7 @@ export function startScheduler() {
   const historyCleanup = createNonOverlappingScheduledTask("history cleanup", async () => {
     await runTcpingCleanup();
   }, { slowTaskMs: 15_000 });
-  const forwardingMaintenance = createNonOverlappingScheduledTask("转发组与 DDNS 维护", async () => {
+  const forwardingMaintenance = createNonOverlappingScheduledTask("forward-group and DDNS maintenance", async () => {
     await runForwardGroupFailover();
     await runHostDdnsReconcile();
   });
@@ -746,5 +746,5 @@ export function startScheduler() {
   repeatAfter(updateCheck, UPDATE_AUTO_CHECK_INTERVAL_MS, 45_000);
   repeatAfter(historyCleanup, 60 * 60 * 1000, 2 * 60_000);
 
-  console.log("[调度器] 定时任务已错峰启动，同一任务不会重叠执行");
+  console.log("[Scheduler] Scheduled tasks started with overlap guards and staggered startup");
 }

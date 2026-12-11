@@ -102,6 +102,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useMemo, useRef, useState, useEffect } from "react";
 import { toast } from "sonner";
 import { useLocation } from "wouter";
+import { localizedPanelMessage } from "@shared/panelLogDisplay";
 import { panelLogLabels, panelLogLevelLabel } from "@shared/panelLogLabels";
 import { BRAND_LOGO_MAX_BYTES } from "@shared/avatar";
 import {
@@ -805,6 +806,7 @@ function SettingsContent() {
 
 function PanelLogsSection() {
   const [panelLogLevel, setPanelLogLevel] = useState<PanelLogLevel>("all");
+  const [localized, setLocalized] = useState(false);
   const [exportLevel, setExportLevel] = useState<PanelLogLevel>("all");
   const [panelLogOffset, setPanelLogOffset] = useState(0);
   const panelLogSummaryRef = useRef<PanelLogSummary>(EMPTY_PANEL_LOG_SUMMARY);
@@ -868,7 +870,8 @@ function PanelLogsSection() {
     if (level === "info") return "text-primary";
     return "text-muted-foreground";
   };
-  const panelLogEntries = panelLogs?.logs || [];
+  const panelLogEntries = useMemo(() => (panelLogs?.logs || []).map(entry => localized
+    ? { ...entry, message: localizedPanelMessage(entry.message) } : entry), [panelLogs?.logs, localized]);
   const resetPanelLogs = (level: PanelLogLevel) => {
     setPanelLogLevel(level);
     setPanelLogOffset(0);
@@ -887,7 +890,7 @@ function PanelLogsSection() {
   }
   const summary = panelLogSummaryRef.current;
   const levelTabs = (Object.keys(panelLogLabels) as PanelLogLevel[]).map(value => ({
-    value, label: panelLogLabels[value], count: summary[value] || 0,
+    value, label: localized || value === "all" ? panelLogLabels[value] : value.toUpperCase(), count: summary[value] || 0,
   }));
   const logViewportClass = "h-80 overflow-y-auto overflow-x-hidden rounded-lg border border-border/40 bg-muted/20 p-3 font-mono text-xs leading-relaxed";
   const logEmptyClass = "flex h-full items-center justify-center text-muted-foreground";
@@ -904,7 +907,10 @@ function PanelLogsSection() {
               <CardDescription>最近 24 小时运行日志。</CardDescription>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="outline" aria-pressed={localized} onClick={() => setLocalized(on => !on)}>
+                  {localized ? "恢复默认" : "日志中文化"}
+                </Button>
                 <Select value={exportLevel} onValueChange={(value) => setExportLevel(value as typeof exportLevel)}>
                   <SelectTrigger className="h-9 w-28">
                     <SelectValue />
@@ -918,7 +924,7 @@ function PanelLogsSection() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => exportLogsMutation.mutate({ level: exportLevel })}
+                  onClick={() => exportLogsMutation.mutate({ level: exportLevel, localized })}
                   disabled={exportLogsMutation.isPending}
                 >
                   <Download className="mr-1.5 h-3.5 w-3.5" />
@@ -962,8 +968,8 @@ function PanelLogsSection() {
                 {panelLogEntries.map((entry: any) => (
                   <div key={entry.id} className="grid gap-2 sm:grid-cols-[150px_56px_1fr]">
                     <span className="text-muted-foreground">{new Date(entry.createdAt).toLocaleString()}</span>
-                    <span className={logLevelClass(entry.level)}>{panelLogLevelLabel(entry.level)}</span>
-                    <div className="whitespace-pre-wrap break-words text-foreground/90">{entry.level === "error" && String(entry.message).includes("\n") ? <>
+                    <span className={logLevelClass(entry.level)}>{localized ? panelLogLevelLabel(entry.level) : String(entry.level).toUpperCase()}</span>
+                    <div className="whitespace-pre-wrap break-words text-foreground/90">{localized && entry.level === "error" && String(entry.message).includes("\n") ? <>
                       {String(entry.message).split("\n", 1)[0]}
                       <details><summary className="cursor-pointer text-muted-foreground">查看错误详情</summary>{String(entry.message).slice(String(entry.message).indexOf("\n") + 1)}</details>
                     </> : entry.message}</div>

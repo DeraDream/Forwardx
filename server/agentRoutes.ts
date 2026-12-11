@@ -117,7 +117,7 @@ async function resetAgentRuntimeStateAfterReconnect(hostId: number, reason: stri
     clearTunnelRuntimeStatusForHost(hostId);
     invalidateAgentDesiredStateCache(hostId);
     await refreshAgentsAffectedByHostAddress(hostId, reason);
-    appendPanelLog("info", `[AgentRecovery] 节点 #${hostId}｜运行配置等待重新应用（reason=${reason}）`);
+    appendPanelLog("info", `[AgentRecovery] host=${hostId} reason=${reason} runtime state marked for reapply`);
   });
 }
 

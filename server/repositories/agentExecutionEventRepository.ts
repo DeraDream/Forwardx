@@ -35,7 +35,7 @@ const agentFailureDetails: Array<[RegExp, string]> = [
   [/still active after cleanup|service still running|service still active/i, "清理后服务仍在运行"],
   [/shared runtime handoff failed stopping/i, "旧服务停止失败，无法切换监听"],
   [/mimic runtime \w+ failed/i, "mimic 运行时执行失败"],
-  [/firewall cleanup incomplete|cannot verify firewall cleanup/i, "防火墙清理未通过校验"],
+  [/firewall cleanup incomplete|cannot verify firewall (?:accounting )?cleanup/i, "防火墙清理未通过校验"],
   [/managed config validation failed/i, "运行配置校验失败"],
   [/permission denied|operation not permitted/i, "Agent 执行权限不足"],
   [/curl:|wget:/i, "Agent 下载依赖失败"],

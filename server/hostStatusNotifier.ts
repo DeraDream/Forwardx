@@ -19,7 +19,7 @@ const FAST_LIVENESS_RETRY_DELAYS_MS = [0, 1_000, 3_000, 7_000, 15_000] as const;
 let hostStatusNotifierPrimed = false;
 const fastOfflineNotificationDebouncer = new HostOfflineNotificationDebouncer({
   onError: (error, hostId) => {
-    console.warn(`[HostStatus] 延迟离线通知失败 host=${hostId}: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[HostStatus] Delayed offline notify failed host=${hostId}: ${error instanceof Error ? error.message : String(error)}`);
   },
 });
 
@@ -107,11 +107,11 @@ async function sendHostStatusTelegram(host: any, status: HostStatus) {
       sent += 1;
     } catch (error) {
       failed += 1;
-      console.warn(`[Telegram] 节点 #${host?.id} 状态通知发送失败｜用户 #${user.id}：${error instanceof Error ? (error.message === "fetch failed" ? "网络请求失败" : error.message) : String(error)}`);
+      console.warn(`[Telegram] Host status notify failed user=${user.id} host=${host?.id}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   if (sent > 0 || failed > 0) {
-    console.info(`[Telegram] 节点 #${host?.id} ${status === "online" ? "上线" : "离线"}通知｜发送成功 ${sent} 条，失败 ${failed} 条`);
+    console.info(`[Telegram] Host status notify status=${status} host=${host?.id} sent=${sent} failed=${failed}`);
   }
 }
 
@@ -152,13 +152,13 @@ export async function primeHostStatusNotifier() {
         clearTunnelRuntimeStatusForHost(hostId);
       }
       if (transitionedIds.length > 0) {
-        console.info(`[HostStatus] 已校正 ${transitionedIds.length} 个节点的过期在线状态，未发送通知`);
+        console.info(`[HostStatus] Primed ${transitionedIds.length} stale online host(s) silently`);
       }
     }
     hostStatusNotifierPrimed = true;
   } catch (error) {
     hostStatusNotifierPrimed = false;
-    console.warn(`[HostStatus] 初始化节点状态失败: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[HostStatus] Prime failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -166,7 +166,7 @@ export async function notifyHostOnlineIfNeeded(host: any) {
   fastOfflineNotificationDebouncer.cancel(Number(host?.id || 0));
   await notifyHostStatusChange(host, "online");
   void db.scheduleForwardGroupsForHostHealthChange(Number(host?.id || 0)).catch((error) => {
-    console.warn(`[HostStatus] 节点上线后评估转发组失败 host=${host?.id}: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[HostStatus] Online forward-group evaluation failed host=${host?.id}: ${error instanceof Error ? error.message : String(error)}`);
   });
 }
 
@@ -225,7 +225,7 @@ export async function handlePresenceCapableHostOffline(event: AgentFastLivenessT
       await notifyHostStatusChange(host, "offline");
     }),
   );
-  console.info(`[HostStatus] 节点 #${hostId}｜连续 ${Math.floor(Math.max(0, event.offlineAt! - (event.lastSeenAt || event.offlineAt!)) / 1000)} 秒未收到节点活动，面板判定离线`);
+  console.info(`[HostStatus] Fast offline confirmed host=${hostId} silenceMs=${Math.max(0, event.offlineAt! - (event.lastSeenAt || event.offlineAt!))}`);
 }
 
 subscribeAgentFastLiveness((event) => {
@@ -250,7 +250,7 @@ subscribeAgentFastLiveness((event) => {
         } catch (error) {
           const finalAttempt = attempt === FAST_LIVENESS_RETRY_DELAYS_MS.length - 1;
           console.warn(
-            `[HostStatus] 更新节点上线状态失败 host=${hostId} attempt=${attempt + 1}/${FAST_LIVENESS_RETRY_DELAYS_MS.length}${finalAttempt ? " giving-up=true" : ""}: ${error instanceof Error ? error.message : String(error)}`,
+            `[HostStatus] Fast online transition failed host=${hostId} attempt=${attempt + 1}/${FAST_LIVENESS_RETRY_DELAYS_MS.length}${finalAttempt ? " giving-up=true" : ""}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }
@@ -268,12 +268,12 @@ subscribeAgentFastLiveness((event) => {
       } catch (error) {
         const finalAttempt = attempt === FAST_LIVENESS_RETRY_DELAYS_MS.length - 1;
         console.warn(
-          `[HostStatus] 更新节点离线状态失败 host=${hostId} attempt=${attempt + 1}/${FAST_LIVENESS_RETRY_DELAYS_MS.length}${finalAttempt ? " giving-up=true" : ""}: ${error instanceof Error ? error.message : String(error)}`,
+          `[HostStatus] Fast offline transition failed host=${hostId} attempt=${attempt + 1}/${FAST_LIVENESS_RETRY_DELAYS_MS.length}${finalAttempt ? " giving-up=true" : ""}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
   }).catch((error) => {
-    console.warn(`[HostStatus] 处理节点在线状态队列失败 host=${hostId}: ${error instanceof Error ? error.message : String(error)}`);
+    console.warn(`[HostStatus] Fast liveness transition queue failed host=${hostId}: ${error instanceof Error ? error.message : String(error)}`);
   });
 });
 
@@ -289,7 +289,7 @@ export async function sweepOfflineHostsAndNotify() {
       try {
         await db.touchHostHeartbeat(Number(host.id));
       } catch (error) {
-        console.warn(`[HostStatus] 根据 Agent 活动刷新心跳失败 host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
+        console.warn(`[HostStatus] Recent Agent activity heartbeat refresh failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }));
   }
@@ -301,7 +301,7 @@ export async function sweepOfflineHostsAndNotify() {
   for (const host of transitionedHosts) {
     clearTunnelRuntimeStatusForHost(Number(host.id));
     void db.scheduleForwardGroupsForHostHealthChange(Number(host.id)).catch((error) => {
-      console.warn(`[HostStatus] 节点离线后评估转发组失败 host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[HostStatus] Offline forward-group evaluation failed host=${host.id}: ${error instanceof Error ? error.message : String(error)}`);
     });
     await notifyHostStatusChange(host, "offline");
   }

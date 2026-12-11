@@ -2918,12 +2918,12 @@ export const systemRouter = router({
     .input(z.object({ force: z.boolean().optional() }).optional())
     .query(async ({ input }) => {
     const force = !!input?.force;
-    console.info(`[版本检查] 正在检查最新版本${force ? "（强制刷新）" : ""}`);
+    console.info(`[Update] Checking latest version${force ? " (force)" : ""}`);
     const info = await checkPanelUpdateTask(force);
     if (info.error) {
-      console.warn(`[版本检查] 检查失败：${info.error === "fetch failed" ? "网络请求失败" : info.error}`);
+      console.warn(`[Update] Check failed: ${info.error}`);
     } else {
-      console.info(`[版本检查] 当前版本 v${APP_VERSION}｜最新版本 ${info.latestVersion || "未知"}${info.source ? `｜来源：${{ release: "正式发布", tag: "版本标签", main: "主分支" }[info.source]}` : ""}`);
+      console.info(`[Update] Current v${APP_VERSION}, latest ${info.latestVersion || "unknown"}${info.source ? ` source=${info.source}` : ""}`);
     }
     return info;
   }),
@@ -2985,7 +2985,7 @@ export const systemRouter = router({
     }),
 
   exportPanelLogs: adminProcedure
-    .input(z.object({ level: panelLogLevelSchema.default("all") }).optional())
+    .input(z.object({ level: panelLogLevelSchema.default("all"), localized: z.boolean().default(false) }).optional())
     .mutation(async ({ input }) => {
       const level = input?.level || "all";
       const exported = await formatPanelLogsForExport(level, {
@@ -2993,7 +2993,7 @@ export const systemRouter = router({
         "Android App Version": ANDROID_APP_VERSION,
         "Agent Version": AGENT_VERSION,
         "Repository": REPO_URL,
-      });
+      }, input?.localized);
       const timestamp = exported.generatedAt.replace(/[:.]/g, "-");
       console.info(`[PanelLogs] Exported panel logs level=${level} count=${exported.count}`);
       return {

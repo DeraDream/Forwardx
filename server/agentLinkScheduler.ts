@@ -186,7 +186,7 @@ export async function runAgentLinkProbeRound(mode: AgentLinkDemandMode = "backgr
       errors += 1;
       const message = error instanceof Error ? error.message : String(error);
       if (!/active probe task|capability is stale|listener is not ready/i.test(message)) {
-        console.warn(`[节点探测] 任务未入队｜链路 ${buildAgentLinkEdgeKey(edge.identity)}｜轮次 ${probeRoundId}｜原因：${message}`);
+        console.warn(`[AgentLink] queue failed edge=${buildAgentLinkEdgeKey(edge.identity)} round=${probeRoundId}: ${message}`);
       }
     }
   });
