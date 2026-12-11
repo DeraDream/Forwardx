@@ -16,7 +16,14 @@ export const storageRouter = router({
   job: adminProcedure
     .input(z.object({ id: z.string().uuid() }).strict())
     .query(({ input }) => storageJob(input.id)),
-  scan: adminProcedure.mutation(() => startStorageScan()),
+  scan: adminProcedure
+    .input(
+      z
+        .object({ retentionDays: z.union([z.literal(7), z.literal(0)]) })
+        .strict()
+        .optional(),
+    )
+    .mutation(({ input }) => startStorageScan(input?.retentionDays)),
   cleanup: adminProcedure
     .input(
       z

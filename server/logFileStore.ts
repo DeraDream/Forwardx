@@ -257,7 +257,7 @@ export async function readRecentJsonLogsAsync(filePath: string) {
   });
 }
 
-export function pruneJsonLogFile(filePath: string, options: { now?: number; preserveInvalid?: boolean } = {}) {
+export function pruneJsonLogFile(filePath: string, options: { now?: number; cutoffMs?: number; preserveInvalid?: boolean } = {}) {
   queuePendingAppend(filePath);
   return queueFileOperation(filePath, async () => {
     if (!fs.existsSync(filePath)) return [];
@@ -274,7 +274,7 @@ export function pruneJsonLogFile(filePath: string, options: { now?: number; pres
           if (options.preserveInvalid && !output.write(`${line}\n`)) await once(output, "drain");
           continue;
         }
-        if (!recentEntry(entry, now)) continue;
+        if (new Date(entry.createdAt).getTime() < (options.cutoffMs ?? now - DAY_MS)) continue;
         if (!output.write(`${JSON.stringify(entry)}\n`)) await once(output, "drain");
       }
       output.end();

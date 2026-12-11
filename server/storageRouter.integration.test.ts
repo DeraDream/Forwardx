@@ -23,7 +23,7 @@ test("storage routes require admin, reject arbitrary cleanup targets, serialize 
   await assert.rejects(admin.cleanup({scanId:'12345678-1234-1234-1234-123456789abc',categories:['forward_rules'],confirmed:true}));
   await assert.rejects(admin.cleanup({scanId:'12345678-1234-1234-1234-123456789abc',categories:['logs'],confirmed:true,path:'/etc/passwd'}));
   const log=path.join(process.env.FORWARDX_LOG_DIR,'panel.jsonl');
-  fs.writeFileSync(log,JSON.stringify({createdAt:new Date(Date.now()-2*86400000).toISOString(),message:'old'})+'\n'+JSON.stringify({createdAt:new Date().toISOString(),message:'new'})+'\n');
+  fs.writeFileSync(log,JSON.stringify({createdAt:new Date(Date.now()-8*86400000).toISOString(),message:'old'})+'\n'+JSON.stringify({createdAt:new Date(Date.now()-2*86400000).toISOString(),message:'new'})+'\n');
   const scan=await admin.scan();await assert.rejects(admin.scan(),/已有存储操作/);
   const wait=async id=>{for(let i=0;i<300;i++){const j=await admin.job({id});if(j.state!=='running')return j;await new Promise(r=>setTimeout(r,30));}throw Error('job timeout');};
   const scanned=await wait(scan.id);assert.equal(scanned.state,'success',scanned.message);assert.ok(scanned.scan.logs.expired>0);
@@ -36,6 +36,13 @@ test("storage routes require admin, reject arbitrary cleanup targets, serialize 
   for(let i=0;i<100 && (await admin.state()).active;i++)await new Promise(r=>setTimeout(r,20));
   const final=await admin.state();assert.equal(final.scanId,null);assert.equal(final.history[0].state,'success');assert.ok(final.scan,'last result remains visible but cannot be used for cleanup');
   await assert.rejects(admin.cleanup({scanId:scan.id,categories:['logs'],confirmed:true}),/扫描结果已过期/);
+  assert.equal(final.history[0].retentionDays,7);
+  await assert.rejects(admin.scan({retentionDays:-1}));
+  const all=await admin.scan({retentionDays:0});assert.equal((await wait(all.id)).state,'success');
+  const clear=await admin.cleanup({scanId:all.id,categories:['logs'],confirmed:true});
+  assert.equal((await wait(clear.id)).state,'success');assert.equal(fs.readFileSync(log,'utf8'),'');
+  for(let i=0;i<100 && (await admin.state()).active;i++)await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual((await admin.state()).history.slice(0,2).map(j=>j.retentionDays),[0,7]);
   await runtime.closeDatabase();console.log('ok');
  `;
   try {

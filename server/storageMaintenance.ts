@@ -39,6 +39,7 @@ type Context = {
   identity: string;
   now: number;
   cutoff: number;
+  retentionDays: 7 | 0;
   historyOnly: boolean;
 };
 const jobs = new Map<string, StorageJob>();
@@ -108,7 +109,9 @@ export async function reclaimHistoryInBackground() {
     setStorageMaintenanceActive(false);
   }
 }
-async function context(): Promise<Context> {
+async function context(
+  retentionDays: 7 | 0 = STORAGE_HISTORY_DAYS,
+): Promise<Context> {
   await getDb();
   const historyOnly = historySplitEnabled();
   const kind = historyOnly ? "sqlite" : getDatabaseKind() || "unknown",
@@ -134,7 +137,11 @@ async function context(): Promise<Context> {
     dbPath,
     identity: dbPath && stat ? `${dbPath}:${stat.dev}:${stat.ino}` : kind,
     now,
-    cutoff: Math.floor((now - STORAGE_HISTORY_DAYS * 86400000) / 1000),
+    retentionDays,
+    cutoff:
+      retentionDays === 0
+        ? Math.floor(now / 1000) + 1
+        : Math.floor((now - retentionDays * 86400000) / 1000),
   };
 }
 function reserve(kind: StorageJob["kind"]) {
@@ -242,11 +249,12 @@ export function storageJob(id: string) {
   if (!job) throw new Error("任务不存在或已过期，请重新扫描");
   return job;
 }
-export function startStorageScan() {
+export function startStorageScan(retentionDays: 7 | 0 = STORAGE_HISTORY_DAYS) {
   const job = reserve("scan");
+  job.retentionDays = retentionDays;
   void (async () => {
     try {
-      const ctx = await context();
+      const ctx = await context(retentionDays);
       const scan = await runStorageWorker<StorageScan>(
         { ...ctx, mode: "scan" },
         (message, _rows, _free, percent, detail, estimated) => {
@@ -301,6 +309,7 @@ export async function startStorageCleanup(
   const selected = [...new Set(categories)];
   if (!selected.length) throw new Error("请选择清理项目");
   const job = reserve("cleanup");
+  job.retentionDays = saved.context.retentionDays;
   void (async () => {
     let diskBefore = 0;
     try {
@@ -339,7 +348,7 @@ export async function startStorageCleanup(
           freeBytesAfter: number;
         }>(
           {
-            ...ctx,
+            ...saved.context,
             mode: "cleanup",
             categories: selected,
             cutoff: saved.scan.cutoff,
@@ -373,7 +382,7 @@ export async function startStorageCleanup(
         Object.assign(job.result, result);
       }
       if (selected.includes("logs")) {
-        job.message = "清理超过24小时的面板日志";
+        job.message = "按扫描范围清理面板日志";
         job.progress = {
           percent: 85,
           detail: "正在清理日志，单文件进度不可用",
@@ -391,7 +400,8 @@ export async function startStorageCleanup(
           if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)
             throw new Error("日志文件类型异常，拒绝清理");
           await pruneJsonLogFile(ctx.logPath, {
-            now: saved.scan.scannedAt,
+            cutoffMs:
+              saved.scan.scannedAt - saved.context.retentionDays * 86400000,
             preserveInvalid: true,
           });
           job.result.logBytesRemoved = Math.max(
@@ -411,7 +421,7 @@ export async function startStorageCleanup(
           estimated: true,
         };
         const result = await runStorageWorker<{ bytesRemoved: number }>(
-          { ...ctx, mode: "temporary" },
+          { ...saved.context, mode: "temporary" },
           () => {},
           30000,
         );
@@ -450,6 +460,33 @@ export async function startStorageCleanup(
       }
       // Never reuse a preview after a partial or successful cleanup.
       scans.clear();
+      if (job.result) {
+        try {
+          const footprint = await runStorageWorker<{
+            bytes: number;
+            incomplete: boolean;
+          }>({ ...saved.context, mode: "footprint" }, () => {}, 30000);
+          const { identity, projectRoot, logPath } = saved.context;
+          await setSetting(
+            LAST_SCAN_KEY,
+            JSON.stringify({
+              identity,
+              projectRoot,
+              logPath,
+              scan: {
+                ...saved.scan,
+                projectBytes: footprint.bytes,
+                footprintIncomplete: footprint.incomplete,
+              },
+            }),
+          );
+        } catch (error) {
+          console.warn(
+            "[StorageMaintenance] Could not refresh directory size",
+            error,
+          );
+        }
+      }
       try {
         await persist(job);
       } catch (error) {

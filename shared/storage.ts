@@ -64,6 +64,7 @@ export type StorageJob = {
   state: "running" | "success" | "failed";
   message: string;
   progress?: { percent: number; detail: string; estimated: boolean };
+  retentionDays?: 7 | 0;
   startedAt: number;
   finishedAt: number | null;
   scan?: StorageScan;

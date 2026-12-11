@@ -81,7 +81,6 @@ import {
   Rocket,
   AlertTriangle,
   FileText,
-  HardDrive,
   Eye,
   Cloud,
   UserPlus,
@@ -511,7 +510,7 @@ function getMigrationCodeCountdown(code: { expiresAt: number } | null, now: numb
   return Math.max(0, Math.ceil((code.expiresAt - now) / 1000));
 }
 
-const settingsTabs = ["system", "telegram", "email", "personalization", "backup", "logs", "storage"] as const;
+const settingsTabs = ["system", "telegram", "email", "personalization", "backup", "logs"] as const;
 type SettingsTab = typeof settingsTabs[number];
 const settingsTabItems = [
   { value: "system", label: "系统配置", icon: Settings2 },
@@ -520,7 +519,6 @@ const settingsTabItems = [
   { value: "personalization", label: "个性化配置", icon: Palette },
   { value: "backup", label: "备份恢复", icon: Database },
   { value: "logs", label: "面板日志", icon: FileText },
-  { value: "storage", label: "存储与清理", icon: HardDrive },
 ] as const;
 type DatabaseType = "sqlite" | "mysql" | "postgresql";
 type BackupSummaryCache = {
@@ -667,7 +665,7 @@ function isSettingsTab(tab: string | null): tab is SettingsTab {
 function getSettingsTab(location: string): SettingsTab {
   const query = location.includes('?') ? location.split('?')[1] : (typeof window !== 'undefined' ? window.location.search : '');
   const tab = new URLSearchParams(query).get("tab");
-  return isSettingsTab(tab) ? tab : "system";
+  return tab === 'storage' ? 'logs' : isSettingsTab(tab) ? tab : 'system';
 }
 
 function SettingsContent() {
@@ -793,13 +791,10 @@ function SettingsContent() {
           <BackupRestoreSection panelUrl={panelUrl} />
         </TabsContent>
 
-        <TabsContent value="storage" className="space-y-4">
-          {activeTab === 'storage' && <StorageSettings />}
-        </TabsContent>
-
         {/* Panel Logs Tab */}
         <TabsContent value="logs" className="space-y-4">
           <PanelLogsSection />
+          {activeTab === 'logs' && <StorageSettings />}
         </TabsContent>
       </Tabs>
 

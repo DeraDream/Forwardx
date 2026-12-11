@@ -37,7 +37,7 @@ function artifacts(){const result=[];let dirs=[];if(!d.tmpRoot)return result;try
 async function logInfo(){const out={total:0,expired:0,unknown:0};try{
  const s=fs.lstatSync(d.logPath);if(!s.isFile()||s.isSymbolicLink())return out;out.total=s.size;
  const lines=readline.createInterface({input:fs.createReadStream(d.logPath),crlfDelay:Infinity});
- for await(const line of lines){const bytes=Buffer.byteLength(line)+1;try{const value=JSON.parse(line);const t=Date.parse(value.createdAt);if(!Number.isFinite(t))out.unknown+=bytes;else if(t<d.now-86400000)out.expired+=bytes;}catch{out.unknown+=bytes;}}
+ for await(const line of lines){const bytes=Buffer.byteLength(line)+1;try{const value=JSON.parse(line);const t=Date.parse(value.createdAt);if(!Number.isFinite(t))out.unknown+=bytes;else if(t<d.now-(d.retentionDays??7)*86400000)out.expired+=bytes;}catch{out.unknown+=bytes;}}
  }catch(e){if(e.code!=='ENOENT')throw e;}return out;}
 async function reclaimHistory(db,budgetMs){
  const fileBytesBefore=size(d.dbPath),journalBytesBefore=size(d.dbPath+'-wal');
@@ -71,21 +71,17 @@ async function reclaimHistory(db,budgetMs){
  if(d.kind==='sqlite'&&d.dbPath){
  db=new Database(d.dbPath,{readonly:true,fileMustExist:true,timeout:1000});db.pragma('query_only=ON');
  out.database.freeBytes=db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true});
- for(const [index,table] of TABLES.entries()){progress('统计七天前的历史：'+table,10+Math.floor(index*30/TABLES.length),'已完成 '+index+' / '+TABLES.length+' 张表',true);const rows=db.prepare('SELECT COUNT(*) n FROM '+q(table)).get().n;const expiredRows=db.prepare('SELECT COUNT(*) n FROM '+q(table)+' WHERE recordedAt < ?').get(d.cutoff).n;out.database.tables.push({name:table,rows,expiredRows,bytes:null,estimatedBytes:null});}
- if(!d.historyOnly)out.geoCache.rows=db.prepare('SELECT COUNT(*) n FROM ip_geo_cache WHERE expiresAt < ?').get(Math.floor(d.now/1000)).n;
+ for(const [index,table] of TABLES.entries()){progress('统计待清理历史：'+table,10+Math.floor(index*30/TABLES.length),'已完成 '+index+' / '+TABLES.length+' 张表',true);const rows=db.prepare('SELECT COUNT(*) n FROM '+q(table)).get().n;const expiredRows=db.prepare('SELECT COUNT(*) n FROM '+q(table)+' WHERE recordedAt < ?').get(d.cutoff).n;out.database.tables.push({name:table,rows,expiredRows,bytes:null,estimatedBytes:null});}
+ if(!d.historyOnly)out.geoCache.rows=db.prepare('SELECT COUNT(*) n FROM ip_geo_cache WHERE expiresAt < ?').get(d.cutoff).n;
  else out.geoCache.estimatedBytes=0;
  progress('分析数据库表与索引页（大库可能需要数分钟）',40,'按已扫描数据库页估算',true);
  try{
- const sizes=new Map();const pageTotal=db.pragma('page_count',{simple:true});let visited=0;for(const page of db.prepare('SELECT name,pgsize FROM dbstat').iterate()){sizes.set(page.name,(sizes.get(page.name)||0)+page.pgsize);visited++;if(visited%10000===0)progress('分析数据库表与索引页',40+Math.min(54,Math.floor(54*visited/Math.max(1,pageTotal))),'已扫描 '+visited+' / 约 '+pageTotal+' 页',true);}let duplicates=0;
+ const sizes=new Map();const pageTotal=db.pragma('page_count',{simple:true});let visited=0;for(const page of db.prepare('SELECT name,pgsize FROM dbstat').iterate()){sizes.set(page.name,(sizes.get(page.name)||0)+page.pgsize);visited++;if(visited%10000===0)progress('分析数据库表与索引页',40+Math.min(54,Math.floor(54*visited/Math.max(1,pageTotal))),'已扫描 '+visited+' / 约 '+pageTotal+' 页',true);}
  for(const table of out.database.tables){
-  const indices=db.prepare('PRAGMA index_list('+q(table.name)+')').all();let duplicate=0;
-  const keys=name=>db.prepare('PRAGMA index_xinfo('+q(name)+')').all().filter(r=>r.key===1).map(r=>[r.cid,r.name,r.desc,r.coll]);
-  const auto=indices.filter(i=>i.unique&&i.origin==='u'&&!i.partial).map(i=>keys(i.name));
-  for(const idx of indices)if(idx.unique&&!idx.partial&&idx.origin==='c'&&auto.some(k=>idx.name===('uniq_'+table.name+'_'+k.map(c=>c[1]).join('_')).slice(0,60)&&JSON.stringify(k)===JSON.stringify(keys(idx.name))))duplicate+=sizes.get(idx.name)||0;
-  duplicates+=duplicate;table.bytes=(sizes.get(table.name)||0)+indices.reduce((s,i)=>s+(sizes.get(i.name)||0),0);
-  table.estimatedBytes=table.rows?Math.round((table.bytes-duplicate)*table.expiredRows/table.rows):0;
+  const indices=db.prepare('PRAGMA index_list('+q(table.name)+')').all();
+  table.bytes=(sizes.get(table.name)||0)+indices.reduce((s,i)=>s+(sizes.get(i.name)||0),0);
+  table.estimatedBytes=table.rows?Math.round(table.bytes*table.expiredRows/table.rows):0;
  }
- out.database.duplicateBytes=duplicates;
  if(!d.historyOnly){const geoTotal=db.prepare('SELECT COUNT(*) n FROM ip_geo_cache').get().n;
  const geoIndices=db.prepare('PRAGMA index_list(ip_geo_cache)').all();
  const geoBytes=(sizes.get('ip_geo_cache')||0)+geoIndices.reduce((n,i)=>n+(sizes.get(i.name)||0),0);
@@ -100,6 +96,8 @@ async function reclaimHistory(db,budgetMs){
  const names=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
  if(names.some(row=>!TABLES.includes(row.name)))throw new Error('包含非历史表，拒绝回收');
  parentPort.postMessage({result:await reclaimHistory(db,3000)});
+ }else if(d.mode==='footprint'){
+ parentPort.postMessage({result:footprint(d.projectRoot)});
  }else if(d.mode==='free'){
  db=new Database(d.dbPath,{readonly:true,fileMustExist:true,timeout:1000});db.pragma('query_only=ON');
  parentPort.postMessage({result:db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true})});
@@ -112,7 +110,7 @@ async function reclaimHistory(db,budgetMs){
  if(d.historyOnly&&d.categories.includes('geoCache'))throw new Error('独立历史库不清理原业务库中的地理缓存');
  db=new Database(d.dbPath,{fileMustExist:true,timeout:500});
  const before=db.pragma('freelist_count',{simple:true})*db.pragma('page_size',{simple:true}),walStart=size(d.dbPath+'-wal'),started=Date.now();
- let finishedRows=0;const expected=Math.max(0,Number(d.expectedRows)||0);const specs=[];if(d.categories.includes('history'))for(const table of TABLES)specs.push([table,'recordedAt',d.cutoff]);if(d.categories.includes('geoCache'))specs.push(['ip_geo_cache','expiresAt',Math.floor(d.now/1000)]);
+ let finishedRows=0;const expected=Math.max(0,Number(d.expectedRows)||0);const specs=[];if(d.categories.includes('history'))for(const table of TABLES)specs.push([table,'recordedAt',d.cutoff]);if(d.categories.includes('geoCache'))specs.push(['ip_geo_cache','expiresAt',d.cutoff]);
  const cleanupBytesPerBatch=8*1024*1024; // leave headroom for one SQLite journal/WAL batch
  const requiredHeadroom=256*1024*1024+cleanupBytesPerBatch;
  parentPort.postMessage({progress:'已锁定待清理白名单与截止时间',rowsDeleted,freeBytesBefore:before});

@@ -85,7 +85,7 @@ test("storage worker counts and clears only old allowlisted history/cache; busin
         });
     insertRequired(db, "ip_geo_cache", {
       address: "old",
-      expiresAt: Math.floor(now / 1000) - 1,
+      expiresAt: Math.floor(now / 1000) - 8 * 86400,
     });
     insertRequired(db, "ip_geo_cache", {
       address: "fresh",
@@ -95,7 +95,7 @@ test("storage worker counts and clears only old allowlisted history/cache; busin
     fs.writeFileSync(
       logPath,
       JSON.stringify({
-        createdAt: new Date(now - 2 * 86400000).toISOString(),
+        createdAt: new Date(now - 8 * 86400000).toISOString(),
         message: "old",
       }) +
         "\n" +
@@ -158,6 +158,23 @@ test("storage worker counts and clears only old allowlisted history/cache; busin
         (db.prepare(`SELECT COUNT(*) n FROM "${table}"`).get() as any).n,
         1,
       );
+    const all = {
+      ...input,
+      retentionDays: 0,
+      cutoff: Math.floor(now / 1000) + 1,
+    };
+    const preview = await runStorageWorker<StorageScan>(
+      { ...all, mode: "scan" },
+      () => {},
+      30000,
+    );
+    assert.ok(preview.database.tables.every((t) => t.expiredRows === 1));
+    const removed = await runStorageWorker<{ rowsDeleted: number }>(
+      { ...all, mode: "cleanup", categories: ["history", "geoCache"] },
+      () => {},
+      30000,
+    );
+    assert.equal(removed.rowsDeleted, STORAGE_HISTORY_TABLES.length);
     for (const table of protectedTables)
       assert.deepEqual(
         db.prepare(`SELECT * FROM "${table}"`).all(),
