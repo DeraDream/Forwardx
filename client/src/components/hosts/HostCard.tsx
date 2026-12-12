@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
 } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -55,6 +56,28 @@ import {
   readCachedHostMetrics,
   writeCachedHostMetrics,
 } from "./hostDisplay";
+
+type VolumeDetail = { mount: string; used: number; total: number; usage: number };
+
+function diskBytes(bytes: number) {
+  return formatBytes(bytes).replace(/ ([KMGTPE])B$/, " $1iB");
+}
+
+function VolumeDialog({ volumes, children, name, className }: { volumes: VolumeDetail[]; children: ReactNode; name: string; className?: string }) {
+  return <Dialog>
+    <DialogTrigger asChild><button type="button" className={className} aria-label={`查看 ${name} 的 ${volumes.length} 个数据卷`}>{children}</button></DialogTrigger>
+    <DialogContent className="sm:max-w-md">
+      <DialogHeader><DialogTitle>{name} · 数据卷</DialogTitle><DialogDescription>已挂载的本地数据卷，不含系统卷和缓存设备。</DialogDescription></DialogHeader>
+      <div className="max-h-[60vh] space-y-4 overflow-y-auto">
+        {volumes.map(v => <div key={v.mount} className="space-y-1 text-sm">
+          <div className="break-all font-medium">{v.mount}</div>
+          <div className="tabular-nums">{diskBytes(v.used)} / {diskBytes(v.total)}（{v.usage}%）</div>
+          <Progress value={v.usage} className={metricUsageProgressClass(v.usage, true)} />
+        </div>)}
+      </div>
+    </DialogContent>
+  </Dialog>;
+}
 
 function formatNetworkSpeed(value: number | null) {
   if (value === null) return "--/s";
@@ -464,6 +487,7 @@ export default function HostCard({
       : metrics;
   const latestMetric = displayMetrics?.[0];
   const previousMetric = displayMetrics?.[1];
+  const volumes: VolumeDetail[] = latestMetric?.diskVolumes ?? [];
   const totalNetworkIn =
     traffic?.bytesIn == null ? null : Number(traffic.bytesIn);
   const totalNetworkOut =
@@ -725,7 +749,7 @@ export default function HostCard({
       progressClass: metricUsageProgressClass(diskUsage, isOnline),
       tooltip:
         diskUsed !== null && diskTotal
-          ? `磁盘使用率 ${diskUsage}%\n${formatBytes(diskUsed)} / ${formatBytes(diskTotal)}`
+          ? `系统卷使用率 ${diskUsage}%\n${diskBytes(diskUsed)} / ${diskBytes(diskTotal)}`
           : `磁盘使用率 ${diskUsage}%`,
     },
     {
@@ -941,6 +965,9 @@ export default function HostCard({
                 >
                   {compactMetricItems.map((item) => {
                     const Icon = item.icon;
+                    if (item.key === "disk" && volumes.length) return <VolumeDialog key={item.key} name={host.name} volumes={volumes} className={`${compactMetricItemClass} w-full`}>
+                      <Icon className="h-3.5 w-3.5 shrink-0" /><Progress value={item.value} className={item.progressClass} /><span>{item.valueLabel} ›</span>
+                    </VolumeDialog>;
                     return (
                       <Tooltip key={item.key}>
                         <TooltipTrigger asChild>
@@ -1049,11 +1076,12 @@ export default function HostCard({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-muted-foreground flex items-center gap-1">
-                    <HardDrive className="h-3 w-3" /> 磁盘
+                    <HardDrive className="h-3 w-3" /> 系统卷 /
+                    {volumes.length > 0 && <VolumeDialog name={host.name} volumes={volumes} className="text-primary hover:underline">{volumes.length} 个数据卷 ›</VolumeDialog>}
                   </span>
                   <span className="max-w-[70%] truncate text-right font-medium tabular-nums">
                     {diskUsed !== null && diskTotal
-                      ? `${formatBytes(diskUsed)} / ${formatBytes(diskTotal)} (${latestMetric.diskUsage ?? 0}%)`
+                      ? `${diskBytes(diskUsed)} / ${diskBytes(diskTotal)} (${latestMetric.diskUsage ?? 0}%)`
                       : `-- / -- (${latestMetric.diskUsage ?? 0}%)`}
                   </span>
                 </div>

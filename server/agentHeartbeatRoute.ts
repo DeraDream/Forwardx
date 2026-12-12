@@ -33,6 +33,7 @@ import { resolve4, resolve6 } from "dns/promises";
 import { hasQueuedLookingGlassAgentTasks, takeLookingGlassAgentTasks } from "./lookingGlassAgentTasks";
 import { hasQueuedIperf3AgentTasks, takeIperf3AgentTasks } from "./iperf3AgentTasks";
 import { hasQueuedPluginAgentTasks, takePluginAgentTasks } from "./pluginAgentTasks";
+import { updateDiskVolumes } from "./agentDiskVolumes";
 import { getAgentPluginInventory, updateAgentPluginInventory } from "./agentPluginInventory";
 import { getAgentHostFromRequest, getAgentPresenceHostFromRequest, getResolvedAgentToken } from "./agentAuth";
 import { normalizeAgentText, normalizeNetworkInterface } from "./agentInputValidation";
@@ -1589,6 +1590,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     observePresenceCapableHostActivity(host.id);
     logHostId = Number((host as any).id || 0);
     logHostName = String((host as any).name || "").trim();
+    updateDiskVolumes(logHostId, req.body?.diskVolumes);
     updateAgentPluginInventory(logHostId, req.body?.pluginVersions, req.body?.pluginSyncSignatures);
     rememberAgentDispatchReceipt(logHostId, req.body, observedAt);
     const localRuntimeStateSignature = normalizeRuntimeStateSignature(req.body?.localStateSignature);

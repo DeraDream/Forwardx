@@ -37,7 +37,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "2.2.258"
+var Version = "2.2.259"
 var agentProcessStartedAt = time.Now()
 var agentBootID = readAgentBootID()
 var runtimeAgentToken atomic.Value
@@ -4014,6 +4014,7 @@ func heartbeat(cfg Config, forceReconcile ...bool) (heartbeatResult, error) {
 			"agentVersion": reportedAgentVersion(),
 		}
 	}
+	reportDiskVolumes(payload)
 	payload["agentConfigEpoch"] = currentDesiredConfigEpoch()
 	if len(forceReconcile) > 0 && forceReconcile[0] {
 		payload["forceReconcile"] = true
@@ -4249,6 +4250,7 @@ func heartbeatKeepalive(cfg Config) (heartbeatResult, error) {
 		"agentLastAppliedHash":      appliedHash,
 		"fxpEndpointEvents":         fxpEndpointEventsSnapshot(),
 	}
+	reportDiskVolumes(payload)
 	payload["mimicEnvironment"] = mimicEnvironment(false)
 	payload["agentProbe"] = currentAgentProbeStatus()
 	if compactAgentReports.Load() {

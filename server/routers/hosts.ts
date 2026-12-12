@@ -2,6 +2,7 @@ import { protectedProcedure, adminProcedure, publicProcedure, router } from "../
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { nanoid } from "nanoid";
+import { getDiskVolumes } from "../agentDiskVolumes";
 import { hostCleanupPlan, applyDependencyCleanup } from '../dependencyCleanup';
 import { closeDeletedHostIncidents } from '../topologyIncidentLifecycle';
 import { withDatabaseTransaction } from '../dbRuntime';
@@ -1424,7 +1425,7 @@ export const hostsRouter = router({
         return hostIds.flatMap((hostId) => {
           const row = metrics.get(hostId);
           const liveNetwork = input?.liveNetwork ? hostNetworkTelemetry.latest(hostId) : null;
-          return row || liveNetwork ? [{ ...(row ?? compactHostMetricSummary({ hostId })), liveNetwork }] : [];
+          return row || liveNetwork ? [{ ...(row ?? compactHostMetricSummary({ hostId })), diskVolumes: getDiskVolumes(hostId), liveNetwork }] : [];
         });
       }),
     traffic: protectedProcedure

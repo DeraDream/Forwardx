@@ -1,7 +1,7 @@
-export const APP_VERSION = "2.4.214";
+export const APP_VERSION = "2.4.215";
 export const ANDROID_APP_VERSION = "2.3.97";
-export const ANDROID_APK_RELEASE_VERSION = "2.4.214";
-export const AGENT_VERSION = "2.2.258";
+export const ANDROID_APK_RELEASE_VERSION = "2.4.215";
+export const AGENT_VERSION = "2.2.259";
 
 export const PANEL_AGENT_COMPATIBILITY_LIMIT = 5;
 export const PANEL_AGENT_COMPATIBILITY = [
