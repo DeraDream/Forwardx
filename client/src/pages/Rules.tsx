@@ -1,6 +1,9 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
+import { ProbeBody, ProbeScreen } from '@/mobile-admin/ProbeScreen';
+import { MobileEditorFlow, EditorNavigation, EditorStep, EditorReview, EditorFooter } from '@/mobile-admin/MobileEditorFlow';
+import { MobileCommands, MobileField, MobileResourceRow } from '@/mobile-admin/MobileResourceRow';
 import { MobileCategory, MobileFold, MobileSections } from '@/mobile-admin/MobileListControls';
 import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
@@ -9482,6 +9485,32 @@ function RulesContent() {
   const renderRuleCard = (rule: any, sortable?: RuleSortableRenderState) => {
     const supported = isRuleSupported(rule);
     const protocolKey = getRuleProtocolKey(rule);
+    if (mobileAdmin) {
+      const { entryAddresses, targetAddress, failoverEnabled, failoverCount, failoverStrategy } = getRuleTransferDisplay(rule);
+      const category = getRuleCategory(rule, forwardGroupById);
+      const target = forwardRuleEventsTarget(category, Number(rule.id), rule.name);
+      return <div key={rule.id} {...sortable?.itemProps} className="group/sortable relative min-w-0">
+        <MobileResourceRow name={rule.name} subtitle={`${getRuleResourceName(rule)} · ${formatForwardRuleProtocol(rule.protocol)} · :${rule.sourcePort}`} indicator={supported ? renderStatusDot(rule) : <span className="text-xs text-destructive">不支持</span>} controls={<>{sortable && <SortableDragHandle dragHandleProps={sortable.handleProps} visible={sortable.isDragging} busy={ruleReorderPending}/>} {renderRuleEnabledSwitch(rule)}</>}>
+          {(rule.protocolBlockReason || rule.resourceAccessAllowed === false) && <p className="text-sm text-destructive">{rule.protocolBlockReason || revokedResourceTitle}</p>}
+          <MobileField label="入口">{entryAddresses.map(entry => <button key={`${entry.label}:${entry.value}`} disabled={!entry.copyable} onClick={()=>copyEntryAddress(rule,entry.value)} className="flex min-h-11 w-full items-center gap-2 break-all text-left font-mono text-xs">{entry.text}{entry.copyable && <Copy size={14}/>}</button>)}</MobileField>
+          <MobileField label="出口"><span className="break-all font-mono text-xs">{targetAddress}</span> {renderExitTargetBadge(rule)} {failoverEnabled && `${failoverStrategyLabels[failoverStrategy]} ${failoverCount}`}</MobileField>
+          <MobileField label="累计流量">{renderMobileRuleTotalTraffic(rule)}</MobileField><MobileField label="近 24 小时">{renderRuleDailyTrafficValue(rule,'in')} {renderRuleDailyTrafficValue(rule,'out')}</MobileField>
+          <MobileCommands items={[
+            {label:'编辑规则',run:()=>openEdit(rule)},
+            ...(entryAddresses.some(e=>e.copyable) ? [{label:'复制端口',run:()=>void copyEntryPort(rule)}] : []),
+            ...(target && rule.resourceAccessAllowed !== false ? [{label:'执行记录',run:()=>setAgentEventsView({targets:[target]})}] : []),
+            ...(supported ? [
+              {label:'查看延迟',run:()=>setTrafficDetailRule({id:rule.id,name:rule.name,isForwardChain:category==='chain',probeMethod:ruleLatencyProbeMethodForRule(rule)})},
+              {label:'链路质量',run:()=>setQualityRule({scope:'rule',id:Number(rule.id),name:rule.name,subtitle:'基于规则历史探测数据计算'})},
+              {label:'链路自测',run:()=>setSelfTestRule({id:rule.id,name:rule.name})},
+              {label:'重置数据',disabled:resetTrafficMutation.isPending,run:()=>setResetTrafficTarget({scope:'rule',rule})},
+            ] : []),
+            ...(supported && (category==='local'||category==='chain') && (Number(rule.targetLandingServiceId)>0||Number(rule.targetRuleId)>0) ? [{label:'复制落地链接',run:()=>void copyFinalLandingService(rule)},{label:'网络画像',run:()=>void openFinalLandingNetworkProfile(rule)}] : []),
+            {label:'删除规则',danger:true,run:()=>setDeleteRule(rule)},
+          ]}/>
+        </MobileResourceRow>
+      </div>;
+    }
     if (effectiveRuleCardSize === "compact") {
       return (
         <Card
@@ -10648,9 +10677,10 @@ function RulesContent() {
               />
             </>
           ) : (
-            <>
+            <MobileEditorFlow enabled={mobileAdmin} steps={['选择链路','端口与目标','策略与确认']}><EditorNavigation/>
               <div className="min-h-0 flex-1 scroll-pb-28 space-y-3 overflow-y-auto pb-5 pr-1">
-                <Tabs
+                <EditorStep index={0}>
+                {mobileAdmin ? <MobileCategory label="转发方式" items={routeModeTabItems.filter(item=>item.value!=='landing')} value={createDialogTab} onChange={value=>{if(value==='landing') return;setCreateDialogTab(value);setRouteMode(value);handleRulePageTabChange(value);}}/> : <Tabs
                   value={createDialogTab}
                   onValueChange={(value) => {
                     if (value === "landing") {
@@ -10670,7 +10700,7 @@ function RulesContent() {
                     ariaLabel="转发规则类型"
                     minItemWidthRem={5.75}
                   />
-                </Tabs>
+                </Tabs>}
 
                 <RuleRouteTransition
                   transitionKey={`rule-route-${form.routeMode}-${isForwardGroupRouteMode ? "resource" : "direct"}`}
@@ -10953,8 +10983,8 @@ function RulesContent() {
                       )}
                     </div>
                   )}
-                </RuleRouteTransition>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                </RuleRouteTransition></EditorStep>
+                <EditorStep index={1}><div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="space-y-2">
                     <Label>规则名称</Label>
                     <Input
@@ -11373,6 +11403,8 @@ function RulesContent() {
                     </div>
                   )}
                 </div>
+                </EditorStep><EditorStep index={2}>
+                {mobileAdmin && <EditorReview values={[["名称",form.name.trim() || suggestedRuleName],["转发方式",desktopRuleTypeLabels[form.routeMode]],["协议",formatForwardRuleProtocol(form.protocol)],["入口端口",form.sourcePort ? String(form.sourcePort) : '自动分配'],["目标",`${form.targetIp || '未选择'}:${form.targetPort || '—'}`]]}/>}
                 {kernelForwardWarning && (
                   <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
                     <div className="flex min-w-0 items-start gap-2">
@@ -11507,9 +11539,9 @@ function RulesContent() {
                   awaitingAdoption={editingId ? publicationQuery.data?.awaitingAdoption : undefined}
                   onSavedPublication={value=>{initialPublication.current=value;setPublication(value);}}
                   onRetryLoad={() => void publicationQuery.refetch()}
-                />}
+                />}</EditorStep>
               </div>
-              <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
+              <EditorFooter><DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
                 <Button variant="outline" onClick={() => {publicationSessionRef.current++;setShowDialog(false);}}>
                   取消
                 </Button>
@@ -11532,8 +11564,8 @@ function RulesContent() {
                 >
                   {isPending ? "处理中..." : editingId ? "保存" : "创建"}
                 </Button>
-              </DialogFooter>
-            </>
+              </DialogFooter></EditorFooter>
+            </MobileEditorFlow>
           )}
         </DialogContent>
       </Dialog>
@@ -12967,14 +12999,7 @@ function SelfTestDialog({
   ]);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={`${probeDialogSizeClass} min-w-0`}>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Activity className="h-5 w-5" />
-            延迟探测
-          </DialogTitle>
-          <DialogDescription>{ruleName}</DialogDescription>
-        </DialogHeader>
+      <ProbeScreen name={ruleName} className={`${probeDialogSizeClass} min-w-0`}><ProbeBody>
 
         <UserEndpointLatency hostIds={probeEntryIds} />
         <LinkTestProbeView
@@ -12995,7 +13020,7 @@ function SelfTestDialog({
           roomyNodes
           mobileStacked
           wrapDesktopRows
-        />
+        /></ProbeBody>
 
         <DialogFooter className="gap-2">
           <Button
@@ -13018,7 +13043,7 @@ function SelfTestDialog({
             {isTesting ? "探测中..." : "链路测试"}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </ProbeScreen>
     </Dialog>
   );
 }

@@ -122,6 +122,10 @@ type LandingCardService = Pick<LandingEditService, "host" | "hostId" | "name" | 
   };
 };
 
+import { EditorFooter, EditorNavigation, EditorReview, EditorStep, MobileEditorFlow } from '@/mobile-admin/MobileEditorFlow';
+import { useMobileAdminLayout } from '@/mobile-admin/layoutContext';
+import { MobileCommands, MobileField, MobileResourceRow } from '@/mobile-admin/MobileResourceRow';
+
 export function LandingServiceCard({ service, link, compact = false, latencyMs, togglePending, onToggle, onCopyAddress, onCopyLink, eventAction, actions }: {
   service: LandingCardService;
   link: string;
@@ -134,6 +138,7 @@ export function LandingServiceCard({ service, link, compact = false, latencyMs, 
   eventAction?: ReactNode;
   actions: ReactNode;
 }) {
+  const mobileAdmin = useMobileAdminLayout();
   const isHy2 = service.protocol === "hy2";
   const endpoint = endpointOf(service);
   const exitHost = service.isExternal ? endpoint : service.host?.exitIp || service.host?.ip || endpoint;
@@ -161,6 +166,16 @@ export function LandingServiceCard({ service, link, compact = false, latencyMs, 
     { label: "24H 出向", bytes: traffic?.bytesOut24h, rate: traffic?.bytesOutRate, Icon: ArrowUpFromLine, color: "text-amber-600 dark:text-amber-400" },
   ];
 
+  if (mobileAdmin) return <MobileResourceRow name={service.name} subtitle={`${chainLabel} · ${visual.label}`} controls={<Switch checked={service.isEnabled !== false} disabled={togglePending || service.status === 'removing'} onCheckedChange={onToggle} aria-label={`${service.name} 启用状态`}/>}>
+    {service.statusMessage && <p className="py-1 text-xs text-muted-foreground">{service.statusMessage}</p>}
+    <MobileField label="公网出口">{exit || '暂不可用'}</MobileField>
+    <MobileField label="协议">{isHy2 ? 'HY2 · UDP' : 'SS · TCP + UDP'}</MobileField>
+    {directions.map(d=><MobileField key={d.label} label={d.label}>{hasSamples ? `${formatBytes(d.bytes)} · ${formatRate(d.rate)}` : '未采样'}</MobileField>)}
+    <MobileField label="累计流量">{hasSamples ? formatBytes(Number(traffic?.bytesInTotal || 0) + Number(traffic?.bytesOutTotal || 0)) : '—'}</MobileField>
+    <MobileField label={latencyLabel}><LatencyRating latencyMs={useServiceLatency ? service.latestLatencyMs : latencyMs} isTimeout={useServiceLatency && service.latestLatencyIsTimeout} /></MobileField>
+    <MobileCommands items={[{label:'复制出口',disabled:!exit,run:()=>onCopyAddress(exit)}, {label:`复制${isHy2 ? ' HY2' : ' SS'} 链接`,disabled:!link,run:onCopyLink}]} />
+    <div className="flex flex-wrap items-center justify-end gap-1">{eventAction}{actions}</div>
+  </MobileResourceRow>;
   return <Card className="action-card w-full min-w-0 border-border/40 bg-card/60 backdrop-blur-md">
     <CardContent className={`action-card-content ${compact ? "gap-2.5 p-3" : "gap-3 p-4"}`}>
       <div className="flex items-start justify-between gap-3">
@@ -242,6 +257,7 @@ export function LandingCreateForm(props: LandingCreateFormProps) {
 }
 
 function LandingSSForm({ onCancel, onCreated, service }: LandingCreateFormProps) {
+  const mobileAdmin = useMobileAdminLayout();
   const utils = trpc.useUtils();
   const eligibleQuery = trpc.landing.deployableHosts.useQuery(undefined, { refetchInterval: 5000 });
   const groupsQuery = trpc.landing.groups.useQuery();
@@ -366,9 +382,9 @@ function LandingSSForm({ onCancel, onCreated, service }: LandingCreateFormProps)
   };
   const saving = create.isPending || deployGroup.isPending || update.isPending;
   const portClass = portCheck?.available === false ? "border-destructive pr-16" : portCheck?.available === true ? "border-emerald-500 pr-14" : "pr-16";
-  return <>
+  return <MobileEditorFlow enabled={mobileAdmin} steps={['部署位置','连接配置','确认']}><EditorNavigation/>
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pb-5 pr-1">
-      <div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5">
+      <EditorStep index={0}><div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5">
         <Label>{service ? "落地主机（标准 Agent）" : "部署到主机或落地组（标准 Agent）"}</Label>
         <select className="h-10 w-full rounded-md border bg-background px-3 text-sm" disabled={!!service && !canMove} value={hostId} onChange={event => { const next = Number(event.target.value); const host = eligible.find((item: any) => Number(item.hostId) === next)?.host; setHostId(next); setGroupResults([]); setEntryIp(service && next === originalHostId ? endpointOf(service) : String(host?.exitIp || host?.ip || "")); resetPortCheck(); setSsLink(""); setSsLinkStatus(null); }}>
           {!service && <option value="-1">请选择落地机</option>}
@@ -387,17 +403,18 @@ function LandingSSForm({ onCancel, onCreated, service }: LandingCreateFormProps)
         <div className="space-y-2"><Label>类型</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" disabled={lockNetwork} value={protocol} onChange={event => { const next = event.target.value as "ss" | "ss2022"; setProtocol(next); setMethod(next === "ss" ? normalMethods[1] : methods2022[0]); }}><option value="ss">Shadowsocks</option><option value="ss2022">Shadowsocks 2022</option></select></div>
         <div className="space-y-2"><Label>加密方式</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" disabled={lockNetwork} value={method} onChange={event => setMethod(event.target.value)}>{(protocol === "ss" ? normalMethods : methods2022).map(item => <option key={item}>{item}</option>)}</select></div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]"><div className="space-y-2"><Label>端口</Label><Input type="number" min={1} max={65535} disabled={lockNetwork} value={port} className={portClass} onChange={event => { setPort(Number(event.target.value)); resetPortCheck(); }} onBlur={() => void checkPort().catch(error => toast.error(error.message))} />{portCheck && <p className="text-xs text-muted-foreground">{portCheck.message}</p>}</div><div className="space-y-2"><Label>密码</Label><Input value={password} disabled={lockNetwork} aria-invalid={!!password && !!keyError} onChange={event => setPassword(event.target.value)} />{password && keyError ? <p className="text-xs text-destructive" role="alert">{keyError}</p> : hostId !== -2 && landingSSKeyBytes(method) > 0 && <p className="text-xs text-muted-foreground">Base64 密钥，解码后须为 {landingSSKeyBytes(method)} 字节。</p>}</div></div>
+      </EditorStep><EditorStep index={1}><div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]"><div className="space-y-2"><Label>端口</Label><Input type="number" min={1} max={65535} disabled={lockNetwork} value={port} className={portClass} onChange={event => { setPort(Number(event.target.value)); resetPortCheck(); }} onBlur={() => void checkPort().catch(error => toast.error(error.message))} />{portCheck && <p className="text-xs text-muted-foreground">{portCheck.message}</p>}</div><div className="space-y-2"><Label>密码</Label><Input value={password} disabled={lockNetwork} aria-invalid={!!password && !!keyError} onChange={event => setPassword(event.target.value)} />{password && keyError ? <p className="text-xs text-destructive" role="alert">{keyError}</p> : hostId !== -2 && landingSSKeyBytes(method) > 0 && <p className="text-xs text-muted-foreground">Base64 密钥，解码后须为 {landingSSKeyBytes(method)} 字节。</p>}</div></div>
       {!groupId && <div className="space-y-2"><Label>入口 IP</Label><Input value={entryIp} disabled={lockNetwork} placeholder={selectedHost?.exitIp || selectedHost?.ip || "例如：203.0.113.10"} onChange={event => setEntryIp(event.target.value)} /><p className="text-xs text-muted-foreground">{selectedHost ? "默认使用落地机公网出口 IP；有独立入口 IP 时填写它。" : "填写外部 SS 的公网 IP 或域名；引用此 SS 会连接该地址。"}</p></div>}
       <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8rem]"><div className="space-y-2"><Label>延迟测试地址</Label><Input value={latencyTargetHost} onChange={event => setLatencyTargetHost(event.target.value)} /></div><div className="space-y-2"><Label>测试端口</Label><Input type="number" value={latencyTargetPort} onChange={event => setLatencyTargetPort(Number(event.target.value))} /></div></div>
       {!lockNetwork && (selectedHost || selectedGroup || service && hostId > 0) ? <Button type="button" variant="outline" className="w-full" onClick={() => void randomize()}>{service ? "随机生成密码（保留端口）" : "随机生成密码和端口"}</Button> : !service && hostId === -2 ? <div className="space-y-1"><Label>SS 链接</Label><Input value={ssLink} placeholder="粘贴 ss:// 链接后自动解析" onChange={event => parseSsLink(event.target.value)} />{ssLinkStatus && <p className={`text-xs ${ssLinkStatus.ok ? "text-sky-600" : "text-destructive"}`}>{ssLinkStatus.message}</p>}</div> : null}
+      </EditorStep><EditorReview values={[["名称",name],["部署位置",selectedGroup?.name || selectedHost?.name || (hostId === -2 ? '外部 SS' : service?.host?.name || '未选择')],["协议",`${protocol} · ${method}`],["端口",String(port || '—')]]}/>
     </div>
     {groupResults.length > 0 && <div className="max-h-32 overflow-y-auto text-xs">{groupResults.map(item => <div key={item.hostId}>{eligible.find(host => host.hostId === item.hostId)?.host.name || `主机 #${item.hostId}`}：{item.status === "created" ? "已提交部署" : item.status === "existing" ? "已有服务" : item.message || "创建失败"}</div>)}</div>}
-    <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
+    <EditorFooter><DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3">
       {service && !service.isExternal && !moving && coreChanged && <p className="mr-auto self-center text-xs text-muted-foreground">保存将重建落地服务。</p>}
       <Button variant="outline" onClick={onCancel}>取消</Button><Button onClick={save} disabled={saving || !!keyError || !name.trim() || !password.trim() || (!groupId && !entryIp.trim()) || port < 1 || port > 65535 || portCheck?.available === false || !service && hostId === -2 && !ssLinkStatus?.ok}>{saving ? "处理中..." : service ? "保存" : groupId ? "批量创建" : "创建"}</Button>
-    </DialogFooter>
-  </>;
+    </DialogFooter></EditorFooter>
+  </MobileEditorFlow>;
   /*
   return <><div className="min-h-0 flex-1 space-y-3 overflow-y-auto pb-5 pr-1"><div className="space-y-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 p-2.5"><div className="space-y-2"><Label>使用落地机</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={hostId} onChange={(event) => { const nextHostId = Number(event.target.value); const host = eligible.find((item: any) => Number(item.hostId) === nextHostId)?.host; setHostId(nextHostId); setEntryIp(String(host?.exitIp || host?.ip || "")); setPortCheck(null); setSsLinkStatus(null); }}><option value="-1">请选择落地机</option><option value="-2">不关联落地机（手动填写外部 SS）</option>{eligible.map((item: any) => <option key={item.hostId} value={item.hostId}>{item.host.name} · {item.host.ip}</option>)}</select></div>{selectedHost ? <div className="flex items-center gap-1.5 text-xs text-muted-foreground"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />1. {selectedHost.name}</div> : hostId === -2 ? <p className="text-xs text-muted-foreground">外部 SS 不会部署到任何落地机，但可被端口转发和转发链引用。</p> : null}</div><div className="grid gap-3 sm:grid-cols-3"><div className="space-y-2"><Label>名称</Label><Input value={name} placeholder="例如：香港 SS" onChange={(event) => setName(event.target.value)} /></div><div className="space-y-2"><Label>类型</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={protocol} onChange={(event) => { const next = event.target.value as "ss" | "ss2022"; setProtocol(next); setMethod(next === "ss" ? normalMethods[1] : methods2022[0]); }}><option value="ss">Shadowsocks</option><option value="ss2022">Shadowsocks 2022</option></select></div><div className="space-y-2"><Label>加密方式</Label><select className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={method} onChange={(event) => setMethod(event.target.value)}>{(protocol === "ss" ? normalMethods : methods2022).map((item) => <option key={item}>{item}</option>)}</select></div></div><div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)]"><div className="space-y-2"><Label>端口</Label><div className="relative"><Input type="number" min={1} max={65535} value={port} className={portClass} onChange={(event) => { setPort(Number(event.target.value)); setPortCheck(null); }} onBlur={() => void checkPort()} />{portCheck && <span className={`absolute right-2.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1 text-[11px] font-medium ${portCheck.available === false ? "text-destructive" : portCheck.available === true ? "text-emerald-600" : "text-muted-foreground"}`}>{portCheck.available === false ? <XCircle className="h-3.5 w-3.5" /> : portCheck.available === true ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}{portCheck.message}</span>}</div></div><div className="space-y-2"><Label>密码</Label><Input value={password} onChange={(event) => setPassword(event.target.value)} /></div></div><div className="space-y-2"><Label>入口 IP</Label><Input value={entryIp} placeholder={selectedHost?.exitIp || selectedHost?.ip || "例如：203.0.113.10"} onChange={(event) => setEntryIp(event.target.value)} /><p className="text-xs text-muted-foreground">{selectedHost ? "默认使用落地机公网出口 IP；有独立入口 IP 时填写它。" : "填写外部 SS 的公网 IP 或域名；引用此 SS 会连接该地址。"}</p></div><div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_8rem]"><div className="space-y-2"><Label>延迟测试地址</Label><Input value={latencyTargetHost} onChange={(event) => setLatencyTargetHost(event.target.value)} /></div><div className="space-y-2"><Label>测试端口</Label><Input type="number" value={latencyTargetPort} onChange={(event) => setLatencyTargetPort(Number(event.target.value)} /></div></div>{selectedHost ? <Button type="button" variant="outline" className="w-full" onClick={() => void randomize()}>随机生成密码和端口</Button> : hostId === -2 ? <div className="space-y-1"><Input value={ssLink} placeholder="粘贴 ss:// 链接后自动解析" onChange={(event) => parseSsLink(event.target.value)} />{ssLinkStatus && <p className={`text-xs ${ssLinkStatus.ok ? "text-sky-600" : "text-destructive"}`}>{ssLinkStatus.message}</p>}</div> : null}</div><DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 pt-3"><Button variant="outline" onClick={onCancel}>取消</Button><Button onClick={save} disabled={create.isPending || !name.trim() || !password || !entryIp.trim() || port < 1 || port > 65535 || portCheck?.available === false}>{create.isPending ? "处理中..." : "创建"}</Button></DialogFooter></>;
   /*

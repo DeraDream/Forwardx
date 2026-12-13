@@ -1,5 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { EditorFooter, EditorNavigation, EditorReview, EditorStep, MobileEditorFlow } from '@/mobile-admin/MobileEditorFlow';
+import { useMobileAdminLayout } from '@/mobile-admin/layoutContext';
 import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +14,7 @@ const validPort = (port: number) => Number.isInteger(port) && port >= 1 && port 
 
 export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (service: { id: number; name: string }) => void }) {
   const id = useId();
+  const mobileAdmin = useMobileAdminLayout();
   const utils = trpc.useUtils();
   const hosts = trpc.landing.deployableHosts.useQuery();
   const defaults = trpc.landing.hy2DraftDefaults.useMutation({ gcTime: 0 });
@@ -98,8 +101,9 @@ export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => v
   }
 
   return <form onSubmit={submit} onChange={() => { setConfig(""); setMessage(""); }} className="flex min-h-0 flex-1 flex-col gap-3">
+    <MobileEditorFlow enabled={mobileAdmin} steps={['主机与认证','证书','确认']}><EditorNavigation/>
     <div className="min-h-0 flex-1 overflow-y-auto p-1">
-      <fieldset disabled={busy} className="space-y-4">
+      <fieldset disabled={busy} className="space-y-4"><EditorStep index={0}>
         <p className="text-sm text-muted-foreground">{mode === "selfSigned" ? "Agent 会部署 Hysteria2 并生成自签证书。请在防火墙和安全组允许转发来源访问此 UDP 端口。" : "此证书模式目前只生成服务端配置，不会部署服务。"}</p>
         <div className="space-y-1.5">
           <Label htmlFor={`${id}-host`}>落地机</Label>
@@ -115,7 +119,7 @@ export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => v
         </div>
         <div className="space-y-1.5"><Label htmlFor={`${id}-password`}>认证密码</Label><div className="flex gap-2"><Input id={`${id}-password`} required minLength={8} maxLength={256} autoComplete="new-password" type={showPassword ? "text" : "password"} value={password} onChange={event => setPassword(event.target.value)} /><Button type="button" variant="outline" onClick={() => setShowPassword(value => !value)}>{showPassword ? "隐藏" : "显示"}</Button></div></div>
         <Button type="button" variant="outline" className="w-full" disabled={!online} onClick={randomize}>一键随机生成端口和密码</Button>
-        <div className="space-y-1.5">
+        </EditorStep><EditorStep index={1}><div className="space-y-1.5">
           <Label htmlFor={`${id}-tls`}>TLS 证书</Label>
           <select id={`${id}-tls`} className="h-10 w-full rounded-md border bg-background px-3 text-sm" value={mode} onChange={event => { const value = event.target.value; if (value === "acme" || value === "existing" || value === "selfSigned") setMode(value); }}>
             <option value="acme">自动申请域名证书（ACME / HTTP-01）</option>
@@ -135,7 +139,8 @@ export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => v
           <summary className="cursor-pointer">高级设置</summary>
           <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={obfs} onChange={event => setObfs(event.target.checked)} />启用 Salamander 混淆</label>
           {obfs && <div className="mt-2 space-y-1.5"><Label htmlFor={`${id}-obfs`}>混淆密码</Label><Input id={`${id}-obfs`} required minLength={8} maxLength={256} autoComplete="new-password" type="password" value={obfsPassword} onChange={event => setObfsPassword(event.target.value)} /></div>}
-        </details>
+        </details></EditorStep>
+        <EditorReview values={[["名称",name],["主机",hosts.data?.find(h=>h.hostId===hostId)?.host.name || '未选择'],['UDP 端口',String(port)],['提交结果',mode==='selfSigned'?'创建服务并部署自签证书':'仅生成配置，不会部署']]} />
       </fieldset>
       {message && <p role="status" className="mt-3 break-words text-sm">{message}</p>}
       {config && <div className="mt-3 space-y-2">
@@ -144,6 +149,6 @@ export function LandingHy2DraftForm({ onCancel, onCreated }: { onCancel: () => v
         <Button type="button" variant="outline" onClick={() => void copyTextToClipboard(config).then(() => toast.success("配置已复制"), () => toast.error("复制失败，请手动复制"))}>复制配置</Button>
       </div>}
     </div>
-    <DialogFooter className="shrink-0 border-t pt-3"><Button type="button" variant="outline" onClick={onCancel}>关闭</Button><Button type="submit" disabled={!online || busy || !name.trim() || typeof port !== "number" || !validPort(port)}>{busy ? "处理中…" : mode === "selfSigned" ? "创建并部署" : "生成配置"}</Button></DialogFooter>
+    <EditorFooter><DialogFooter className="shrink-0 border-t pt-3"><Button type="button" variant="outline" onClick={onCancel}>关闭</Button><Button type="submit" disabled={!online || busy || !name.trim() || typeof port !== "number" || !validPort(port)}>{busy ? "处理中…" : mode === "selfSigned" ? "创建并部署" : "生成配置"}</Button></DialogFooter></EditorFooter></MobileEditorFlow>
   </form>;
 }

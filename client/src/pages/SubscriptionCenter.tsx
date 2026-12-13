@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { MobileHeaderAction } from '@/mobile-admin/MobileAdminShell';
+import { MobileCategory } from '@/mobile-admin/MobileListControls';
+import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { Link, useLocation, useSearch } from "wouter";
 import { topologyRuleHref } from "@/pages/topologyRuleLink";
@@ -311,14 +312,21 @@ function templatePolicyGroups(text: string, outputType: string) {
 }
 
 export default function SubscriptionCenterPage() {
-  const phone = useTemplatePhone();
+  return <DashboardLayout><SubscriptionCenterContent /></DashboardLayout>;
+}
+
+function SubscriptionCenterContent() {
+  const mobileAdmin = useMobileAdminLayout();
+  const templatePhone = useTemplatePhone();
+  const phone = mobileAdmin || templatePhone;
   const [phoneDetails, setPhoneDetails] = useState<{name:string; fields:[string,string][]} | null>(null);
   const search = useSearch();
   const [, navigate] = useLocation();
   const focusRaw = new URLSearchParams(search).get("focusNode") || "";
   const focusNodeId = /^[1-9]\d*$/.test(focusRaw) && Number.isSafeInteger(Number(focusRaw)) ? Number(focusRaw) : 0;
   const [activeSection, setActiveSection] = useState<SubscriptionSection>(getStoredSection);
-  const [viewMode, setViewMode] = useState<SubscriptionViewMode>(getStoredViewMode);
+  const [savedViewMode, setViewMode] = useState<SubscriptionViewMode>(getStoredViewMode);
+  const viewMode = mobileAdmin ? 'table' : savedViewMode; // phone + table renders PhoneListRow, not a desktop table
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
   const [nodeSubscriptions, setNodeSubscriptions] = useState<NodeSubscriptionRecord[]>([]);
   const [nodes, setNodes] = useState<NodeRecord[]>([]);
@@ -951,10 +959,10 @@ export default function SubscriptionCenterPage() {
   const fallbackEditorMode: EditorMode = editorMode;
 
   return (
-    <DashboardLayout>
-      <div className="space-y-6">
+      <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
+        {mobileAdmin && <MobileCategory label="订阅分类" value={activeSection} items={sectionTabs} onChange={handleSectionChange}/>}
         {phone && phoneDetails && <Dialog open onOpenChange={open => !open && setPhoneDetails(null)}><DialogContent><DialogHeader><DialogTitle className="break-all pr-8">{phoneDetails.name}</DialogTitle></DialogHeader><dl>{phoneDetails.fields.map(([label,value]) => <div key={label} className="border-b py-2"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="break-all text-sm">{value}</dd></div>)}</dl></DialogContent></Dialog>}
-        <div className={phone && viewMode === 'table' ? 'flex items-center justify-between gap-2' : 'flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'}>
+        <div className={mobileAdmin ? 'hidden' : phone && viewMode === 'table' ? 'flex items-center justify-between gap-2' : 'flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'}>
           <div className="min-w-0">
             <h1 className="text-xl font-bold tracking-tight sm:text-2xl">订阅</h1>
             {(!phone || viewMode !== 'table') && <p className="mt-1 text-xs text-muted-foreground sm:text-sm">统一管理订阅、节点与客户端模板</p>}
@@ -995,7 +1003,7 @@ export default function SubscriptionCenterPage() {
           </div>
         </div>
 
-        <Tabs value={activeSection} onValueChange={(value) => handleSectionChange(value as SubscriptionSection)}>
+        <Tabs className={mobileAdmin ? 'hidden' : undefined} value={activeSection} onValueChange={(value) => handleSectionChange(value as SubscriptionSection)}>
           <SlidingTabsList items={sectionTabs} activeValue={activeSection} ariaLabel="订阅" minItemWidthRem={7.5} />
         </Tabs>
 
@@ -1004,7 +1012,7 @@ export default function SubscriptionCenterPage() {
             <CardHeader className="space-y-4 px-0 pb-5 pt-0">
               <div className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/70 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
                 <div className="flex items-start gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-lg border border-primary/25 bg-primary/10 text-primary"><Link2 className="size-5" /></div><div><CardTitle className="text-lg">订阅链接</CardTitle><CardDescription className="mt-1">管理订阅地址、客户端入口、模板与访问统计</CardDescription><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs"><span>总计 <b className="font-mono text-primary">{subscriptions.length}</b> 条</span><span className="text-emerald-600 dark:text-emerald-400">● 有效 {subscriptions.filter((item) => !item.Revoked && !isExpired(item)).length}</span><span className="text-destructive">● 异常 {subscriptions.filter((item) => item.Revoked || isExpired(item)).length}</span><span className="text-muted-foreground">累计请求 {subscriptions.reduce((sum, item) => sum + Number(item.AccessCount || 0), 0).toLocaleString()} 次</span></div></div></div>
-                <Button className="shrink-0 gap-2" onClick={() => openEditor("subscription")}><Plus className="size-4" />添加订阅</Button>
+                {!mobileAdmin && <Button className="shrink-0 gap-2" onClick={() => openEditor("subscription")}><Plus className="size-4" />添加订阅</Button>}
               </div>
               <div className="flex flex-col gap-3 rounded-xl border border-border/55 bg-card/55 p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between"><div className="flex flex-wrap items-center gap-1.5">{(["all", "clash", "egern", "loon", "surge"] as const).map((client) => <Button key={client} size="sm" variant={subscriptionClientFilter === client ? "default" : "ghost"} className="h-8 gap-1.5" onClick={() => setSubscriptionClientFilter(client)}>{client === "all" ? "全部" : client === "clash" ? "Clash" : client === "egern" ? "Egern" : client === "surge" ? "Surge" : "Loon"}<span className="rounded bg-foreground/10 px-1 font-mono text-[10px]">{client === "all" ? subscriptions.length : subscriptions.filter((item) => outputTypeOf(item) === client).length}</span></Button>)}</div><div className="relative w-full lg:w-72"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="搜索订阅名称、节点或 Token…" className="h-8 pl-8 text-xs" /></div></div>
             </CardHeader>
@@ -1273,6 +1281,5 @@ export default function SubscriptionCenterPage() {
         <input ref={nodeBackupInputRef} className="hidden" type="file" accept="application/json,.json" onChange={(event) => void importNodeBackup(event.target.files?.[0])} />
         <input ref={templateFileInputRef} className="hidden" type="file" accept=".yaml,.yml,.conf,.list,text/yaml,text/plain" onChange={(event) => { void importTemplateFile(event.target.files?.[0]); event.currentTarget.value = ""; }} />
       </div>
-    </DashboardLayout>
   );
 }

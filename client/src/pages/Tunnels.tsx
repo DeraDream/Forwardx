@@ -1,3 +1,6 @@
+import { ProbeBody, ProbeScreen } from '@/mobile-admin/ProbeScreen';
+import { MobileEditorFlow, EditorNavigation, EditorStep, EditorReview, EditorFooter } from '@/mobile-admin/MobileEditorFlow';
+import { MobileCommands, MobileField, MobileResourceRow } from '@/mobile-admin/MobileResourceRow';
 import { MobileCategory, MobileSections } from '@/mobile-admin/MobileListControls';
 import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
@@ -1983,14 +1986,7 @@ function TunnelSelfTestDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={`${probeDialogSizeClass} min-w-0`}>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Activity className="h-5 w-5" />
-            延迟探测
-          </DialogTitle>
-          <DialogDescription>{tunnelName}</DialogDescription>
-        </DialogHeader>
+      <ProbeScreen name={tunnelName} className={`${probeDialogSizeClass} min-w-0`}><ProbeBody>
 
         {isBranchedMultiExit && (
           <div role="status" className="rounded-md border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground">
@@ -2007,7 +2003,7 @@ function TunnelSelfTestDialog({
           nodeMeta={linkTestNodeData.nodeMeta}
           nodeTooltips={linkTestNodeData.nodeTooltips}
           plannedSegments={linkTestNodeData.plannedSegments}
-        />
+        /></ProbeBody>
 
         <DialogFooter className="gap-2">
           <Button
@@ -2029,7 +2025,7 @@ function TunnelSelfTestDialog({
             {displayTesting ? "探测中..." : "链路测试"}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </ProbeScreen>
     </Dialog>
   );
 }
@@ -4056,10 +4052,18 @@ function TunnelsContent() {
         <>
         {viewMode === "card" ? (
           <SortableReorderContext sortable={tunnelSortable} ids={pagedTunnels.map((tunnel: any) => Number(tunnel.id))} strategy="rect">
-          <div className="standard-card-grid gap-4">
+          <div className={mobileAdmin ? 'grid gap-1.5' : 'standard-card-grid gap-4'}>
             {pagedTunnels.map((tunnel: any) => {
               const supported = isTunnelSupported(tunnel);
               const protocolKey = getTunnelProtocolKey(tunnel);
+              if (mobileAdmin) return <SortableItem key={tunnel.id} id={Number(tunnel.id)} disabled={tunnelSortable.disabled}>{({itemProps,handleProps,isDragging}) => <div {...itemProps} className="group/sortable relative min-w-0">
+                <MobileResourceRow name={tunnel.name} subtitle={supported ? tunnelTableRouteText(tunnel) : `${tunnelProtocolLabel(protocolKey)} 当前不支持`} indicator={renderTunnelStatusDot(tunnel,supported)} controls={<><SortableDragHandle dragHandleProps={handleProps} visible={isDragging} busy={tunnelReorderPending}/>{supported && renderTunnelEnabledSwitch(tunnel)}</>}>
+                  <MobileField label="转发工具">{getTunnelModeDisplay(tunnel.mode,nginxTunnelEnabled,tunnel.forwardxVersion)}</MobileField><MobileField label="路径">{tunnelTableRouteText(tunnel)}</MobileField><MobileField label="探测延迟">{renderTunnelLatencyBreakdown(tunnel,true)}</MobileField>
+                  <MobileCommands items={[
+                    ...(supported ? [{label:'编辑隧道',run:()=>openEdit(tunnel)},{label:'查看延迟',run:()=>setLatencyTunnel({id:tunnel.id,name:tunnel.name})},{label:'链路质量',run:()=>setQualityTunnel({scope:'tunnel',id:Number(tunnel.id),name:tunnel.name,subtitle:'基于隧道历史探测数据计算'})},{label:'链路自测',run:()=>setTestTunnel({id:tunnel.id,name:tunnel.name})}] : []),
+                    {label:'删除隧道',danger:true,run:()=>setDeleteTunnel(tunnel)},
+                  ]}/>
+                </MobileResourceRow></div>}</SortableItem>;
               return (
                 <SortableItem key={tunnel.id} id={Number(tunnel.id)} disabled={tunnelSortable.disabled}>
                 {({ itemProps, handleProps, isDragging, isDropTarget }) => (
@@ -4623,8 +4627,9 @@ function TunnelsContent() {
       <Dialog open={showCreateTypeDialog} onOpenChange={setShowCreateTypeDialog}>
         <DialogContent data-admin-editor className="flex h-[min(92svh,48rem)] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
           <DialogHeader className="shrink-0 px-3.5 pb-2 pt-3.5 pr-12 sm:px-4 sm:pr-12 sm:pt-4">
-            <DialogTitle>新增链路</DialogTitle>
+            <DialogTitle>{mobileAdmin && selectedCreateType === 'chain' ? '新建转发链' : '新增链路'}</DialogTitle>
           </DialogHeader>
+          <MobileEditorFlow enabled={mobileAdmin && selectedCreateType === 'chain'} steps={['基础配置','节点路径','确认']}><EditorNavigation/>
           <div className="dialog-scroll-area min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 sm:px-4">
                 {selectedCreateType === "tunnel" ? (
                   <>
@@ -4815,7 +4820,7 @@ function TunnelsContent() {
                   </>
                 ) : (
                   <>
-                    <div className="space-y-2">
+                    <EditorStep index={0}><div className="space-y-2">
                       <Label>转发链名称</Label>
                       <Input
                         value={chainCreateForm.name}
@@ -4853,8 +4858,8 @@ function TunnelsContent() {
                         </label>
                       </div>
                     </div>
-                    {renderChainRuntimeOptions()}
-                    <div className="space-y-2">
+                    {renderChainRuntimeOptions()}</EditorStep>
+                    <EditorStep index={1}><div className="space-y-2">
                       <Label>入口组</Label>
                       <Select
                         value={chainCreateForm.entryGroupId ? String(chainCreateForm.entryGroupId) : "none"}
@@ -4914,11 +4919,12 @@ function TunnelsContent() {
                           });
                         }}
                       />
-                    </div>
+                    </div></EditorStep>
+                    <EditorReview values={[["名称",chainCreateForm.name],["转发工具",FORWARD_TYPE_LABELS[chainCreateForm.forwardType]],["节点路径",chainCreateForm.hopHostIds.map(id=>hosts?.find((h:{id:number;name:string})=>h.id===id)?.name || `#${id}`).join(' → ')],["入口组",usableEntryGroups.find(g=>g.id===chainCreateForm.entryGroupId)?.name || '不使用'],['启用状态',chainCreateForm.isEnabled?'启用':'停用']]} />
                   </>
                 )}
           </div>
-          <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 px-3.5 py-3 sm:px-4">
+          <EditorFooter><DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 px-3.5 py-3 sm:px-4">
             <Button variant="outline" onClick={() => setShowCreateTypeDialog(false)}>取消</Button>
             <Button
               disabled={selectedCreateDisabled || isCreateTypePending || (selectedCreateType === "tunnel" && !isTunnelSupported(form))}
@@ -4926,7 +4932,7 @@ function TunnelsContent() {
             >
               {isCreateTypePending ? "保存中..." : "创建"}
             </Button>
-          </DialogFooter>
+          </DialogFooter></EditorFooter></MobileEditorFlow>
         </DialogContent>
       </Dialog>
 
@@ -4945,10 +4951,11 @@ function TunnelsContent() {
       <Dialog open={showDialog} onOpenChange={setShowDialog}>
         <DialogContent data-admin-editor className="flex h-[min(92svh,48rem)] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
           <DialogHeader className="shrink-0 px-3.5 pb-2 pt-3.5 pr-12 sm:px-4 sm:pr-12 sm:pt-4">
-            <DialogTitle>{editingId ? "编辑隧道" : "添加链路"}</DialogTitle>
+            <DialogTitle>{editingId ? '编辑隧道' : mobileAdmin ? '新建隧道' : '添加链路'}</DialogTitle>
           </DialogHeader>
+          <MobileEditorFlow enabled={mobileAdmin} steps={['主机路径','隧道配置','确认']}><EditorNavigation/>
           <div className="dialog-scroll-area min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 sm:px-4">
-            <div className="space-y-2">
+            <EditorStep index={0}><div className="space-y-2">
               <Label>隧道名称</Label>
               <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="例如: 华东-香港隧道" />
             </div>
@@ -5058,7 +5065,7 @@ function TunnelsContent() {
                 <p className="text-xs text-muted-foreground">按出口组顺序使用成员，首个成员为主出口。</p>
               )}
             </div>
-            <div className="space-y-2">
+            </EditorStep><EditorStep index={1}><div className="space-y-2">
               <Label>隧道类型</Label>
               <div className={`${segmentedControlClassName} grid ${nginxTunnelEnabled ? "grid-cols-3" : "grid-cols-2"} gap-1`}>
                 <button
@@ -5132,11 +5139,12 @@ function TunnelsContent() {
                 <Input type="number" min={0.01} max={50} step={0.01} value={form.trafficMultiplier || ""} onChange={(e) => setForm({ ...form, trafficMultiplier: Number(e.target.value) || 1 })} placeholder="1" />
               </div>
             </div>
+            </EditorStep><EditorReview values={[["名称",form.name],["主机路径",form.hopHostIds.map(id=>hosts?.find((h:{id:number;name:string})=>h.id===id)?.name || `#${id}`).join(' → ')],["隧道类型",tunnelModeLabels[form.mode]],["出口监听端口",String(form.listenPort || '自动分配')]]}/>
           </div>
-          <DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 px-3.5 py-3 sm:px-4">
+          <EditorFooter><DialogFooter className="shrink-0 gap-2 border-t border-border/60 bg-background/95 px-3.5 py-3 sm:px-4">
             <Button variant="outline" onClick={() => setShowDialog(false)}>取消</Button>
             <Button onClick={handleSubmit} disabled={isPending || !isTunnelSupported(form)}>{isPending ? "保存中..." : editingId ? "保存" : "创建"}</Button>
-          </DialogFooter>
+          </DialogFooter></EditorFooter></MobileEditorFlow>
         </DialogContent>
       </Dialog>
       {agentEventsView && <AgentExecutionEventsDialog view={agentEventsView} onClose={() => setAgentEventsView(null)} />}

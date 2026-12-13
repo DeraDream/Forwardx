@@ -1,3 +1,7 @@
+import { ProbeBody, ProbeScreen } from '@/mobile-admin/ProbeScreen';
+import { MobileEditorFlow, EditorStep, EditorReview, EditorFooter, EditorNavigation } from '@/mobile-admin/MobileEditorFlow';
+import { MobileCommands, MobileField, MobileResourceRow } from '@/mobile-admin/MobileResourceRow';
+import { useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import { LatencyRating } from "@/components/LatencyRating";
@@ -846,14 +850,7 @@ function ForwardGroupSelfTestDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className={`${probeDialogSizeClass} min-w-0`}>
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Activity className="h-5 w-5" />
-            延迟探测
-          </DialogTitle>
-          <DialogDescription>{groupName}</DialogDescription>
-        </DialogHeader>
+      <ProbeScreen name={groupName} className={`${probeDialogSizeClass} min-w-0`}><ProbeBody>
 
         <LinkTestProbeView
           parsed={parsedMessage}
@@ -864,7 +861,7 @@ function ForwardGroupSelfTestDialog({
           targetLabel={linkTestNodeData.targetLabel}
           nodeMeta={linkTestNodeData.nodeMeta}
           plannedSegments={linkTestNodeData.plannedSegments}
-        />
+        /></ProbeBody>
 
         <DialogFooter className="gap-2">
           <Button
@@ -881,7 +878,7 @@ function ForwardGroupSelfTestDialog({
             {isTesting ? "探测中..." : "链路测试"}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </ProbeScreen>
     </Dialog>
   );
 }
@@ -897,6 +894,7 @@ export function ForwardGroupsContent({
   onEditRequestConsumed,
   searchQuery = "",
 }: ForwardGroupsContentProps) {
+  const mobileAdmin = useMobileAdminLayout();
   const utils = trpc.useUtils();
   // Keep a same-scope fallback for older/database deployments where the
   // compact options projection can fail. An error should not masquerade as an
@@ -1966,8 +1964,19 @@ export function ForwardGroupsContent({
         <>
         {viewMode === "card" ? (
           <SortableReorderContext sortable={groupSortable} ids={pagedGroups.map((group: any) => Number(group.id))} strategy="rect">
-          <div className="standard-card-grid gap-4">
+          <div className={mobileAdmin ? 'grid gap-1.5' : 'standard-card-grid gap-4'}>
             {pagedGroups.map((group: any) => {
+              if (mobileAdmin) return <SortableItem key={group.id} id={Number(group.id)} disabled={groupSortable.disabled}>{({itemProps,handleProps,isDragging}) => <div {...itemProps} className="group/sortable relative min-w-0">
+                <MobileResourceRow name={group.name} subtitle={groupStatusMessage(group)} indicator={groupStatusBadge(group)} controls={<><SortableDragHandle dragHandleProps={handleProps} visible={isDragging} busy={groupReorderPending}/>{renderGroupEnabledSwitch(group)}</>}>
+                  <MobileField label="资源类型">{groupKindBadge(group)} {groupRuntimeBadges(group)}</MobileField>
+                  <MobileField label={groupMemberTitle(group)}>{group.members?.length ? <ol className="space-y-1">{group.members.map((member:any,index:number)=><li key={member.id} className={isGroupMemberActive(group,member) ? 'text-emerald-600' : undefined}>{index+1}. {memberDecoratedLabel(group,member,index)}</li>)}</ol> : '暂无成员'}</MobileField>
+                  {group.groupMode === 'chain' ? <><MobileField label="入口">{chainEntryText(group)}</MobileField><MobileField label="链路延迟">{renderChainLatencySummary(group)}</MobileField></> : <><MobileField label="引用规则">{Number(group.templateRuleCount || 0)}</MobileField>{group.groupMode === 'failover' && <MobileField label="DDNS">{groupDdnsText(group)}</MobileField>}</>}
+                  <MobileCommands items={[
+                    {label:'编辑',run:()=>openEdit(group)},{label:'同步配置',disabled:syncMutation.isPending,run:()=>syncMutation.mutate({id:group.id})},
+                    ...(group.groupMode==='chain' ? [{label:'查看延迟',run:()=>setLatencyGroup({id:Number(group.id),name:group.name})},{label:'链路质量',run:()=>setQualityGroup({scope:'chain',id:Number(group.id),name:group.name,subtitle:'基于转发链历史探测数据计算'})},{label:'链路自测',run:()=>setTestGroup({id:Number(group.id),name:group.name})}] : []),
+                    {label:'删除',danger:true,run:()=>setDeleteGroup(group)},
+                  ]}/>
+                </MobileResourceRow></div>}</SortableItem>;
               return (
               <SortableItem key={group.id} id={Number(group.id)} disabled={groupSortable.disabled}>
               {({ itemProps, handleProps, isDragging, isDropTarget }) => (
@@ -2271,8 +2280,9 @@ export function ForwardGroupsContent({
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
           </DialogHeader>
+          <MobileEditorFlow enabled={mobileAdmin} steps={['基础配置',isPortMode ? '转发配置' : '路径配置','确认']}><EditorNavigation/>
           <div className="min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto pb-4 pr-1">
-            <div className={"grid gap-3 " + (isPortMode ? "sm:grid-cols-2" : isChainMode ? "sm:grid-cols-1" : "sm:grid-cols-2")}>
+            <EditorStep index={0}><div className={"grid gap-3 " + (isPortMode ? "sm:grid-cols-2" : isChainMode ? "sm:grid-cols-1" : "sm:grid-cols-2")}>
               <div className="space-y-2">
                 <Label>{isPortMode ? "端口转发名称" : isChainMode ? "转发链名称" : "组名称"}</Label>
                 <Input
@@ -2344,6 +2354,7 @@ export function ForwardGroupsContent({
               )}
             </div>
 
+            </EditorStep><EditorStep index={1}>
             {form.groupMode === "exit" && (
               <div className="grid gap-2 rounded-md border border-border/60 bg-muted/15 p-3 sm:grid-cols-[120px_minmax(0,1fr)] sm:items-center">
                 <Label>出口策略</Label>
@@ -2818,11 +2829,12 @@ export function ForwardGroupsContent({
                 </div>
               </div>
             )}
+            </EditorStep><EditorReview values={[["名称",form.name],["成员顺序",form.members.map(memberLabel).join(' → ')],["启用状态",form.isEnabled?'启用':'停用']]} />
           </div>
-          <DialogFooter>
+          <EditorFooter><DialogFooter>
             <Button variant="outline" onClick={closeDialog}>取消</Button>
             <Button onClick={handleSubmit} disabled={isPending}>{isPending ? "保存中..." : editingId ? "保存" : "创建"}</Button>
-          </DialogFooter>
+          </DialogFooter></EditorFooter></MobileEditorFlow>
         </DialogContent>
       </Dialog>
       {latencyGroup && (

@@ -1,6 +1,8 @@
 import { LatencyRating } from "@/components/LatencyRating";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ProbeTimeline } from '@/mobile-admin/ProbeScreen';
+import { useMobileAdminLayout } from '@/mobile-admin/layoutContext';
 import { countryCodeToEmoji, type LinkTestNodeMeta } from "@/lib/linkTestNodeMeta";
 import { cn } from "@/lib/utils";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -717,6 +719,7 @@ export function LinkTestProbeView({
   wrapDesktopRows?: boolean;
   className?: string;
 }) {
+  const mobileAdmin = useMobileAdminLayout();
   const effectivePlannedSegments = useMemo(() => {
     if (!ignorePlannedResultsWhenDetailsPresent || (parsed.details || []).length === 0) return plannedSegments;
     const backedResultIndex = currentTotalBacksPlannedResult(parsed, plannedSegments || []);
@@ -1009,7 +1012,12 @@ export function LinkTestProbeView({
   return (
     <div className={cn("min-w-0 space-y-3", className)}>
       {isBranchView ? <div className="text-center text-xs font-medium text-muted-foreground">{branchLabel}</div> : null}
-      {hasSegments ? (
+      {mobileAdmin ? <ProbeTimeline summary={effectiveTesting ? '探测中' : !hasResult ? '等待探测' : parsed.tunnelProbeTimedOut && totalLatency === null ? '超时' : totalLatency === null ? '无完整路径延迟' : formatLatencyMs(totalLatency)} onCopy={copyNodeAddress} rows={segments.map(segment => {
+        const state = getSegmentState(segment);
+        const offline = segment.fromMeta?.online === false || segment.toMeta?.online === false;
+        const blocked = !state.testing && !state.idle && !state.ok && /(?:阻断|blocked)/i.test(segment.message || '');
+        return {name:`${segment.from} → ${segment.to}`,group:timelineSectionLabel(segment),status:offline ? '离线' : blocked ? '阻断' : state.label,tone:offline ? 'text-muted-foreground' : state.textClass,detail:segment.message,addresses:Array.from(new Set([segment.fromMeta?.address,segment.toMeta?.address].flatMap(a=>a?.split(/\s*\/\s*/).filter(Boolean) || [])))};
+      })}/> : hasSegments ? (
         <div className="max-h-[56vh] overflow-y-auto overscroll-contain rounded-xl border border-slate-200/80 bg-slate-50/35 p-2 dark:border-border dark:bg-muted/25 sm:p-3">
           {renderVerticalTimeline()}
         </div>

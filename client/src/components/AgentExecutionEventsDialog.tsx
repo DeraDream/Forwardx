@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, FileText, Pause, Play, Terminal } from "lucide-react";
+import { useMobileAdminLayout } from '@/mobile-admin/layoutContext';
 import { AgentDispatchProgressPanel, AgentExecutionChecksPanel } from "@/components/AgentExecutionChecksPanel";
 import { RuleDeploymentTimeline } from "@/components/RuleDeploymentTimeline";
 import { Button } from "@/components/ui/button";
@@ -32,12 +33,14 @@ function denied(code: string | undefined) {
 }
 
 function AgentExecutionLine({ event, targetKind }: { event: AgentExecutionEvent; targetKind: AgentExecutionTargetKind }) {
+  const mobile = useMobileAdminLayout();
   const result = outcomeDisplay[event.outcome];
   const dateLabel = new Date(event.recordedAt).toLocaleString(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   const scope = targetKind === "forward_group" ? ` · 规则 #${event.resourceId}` : "";
   const child = targetKind !== "landing" && event.sourceId !== null && event.sourceId !== event.resourceId ? ` · 子规则 #${event.sourceId}` : "";
   const operation = targetKind === "landing" ? (event.operation === "apply" ? "启动/应用服务" : "停止/清理服务") : (event.operation === "apply" ? "应用转发规则" : "移除转发规则");
   const detail = event.detail || (event.outcome === "failed" ? "未提供可展示的错误详情" : "");
+  if (mobile) return <li className="space-y-1 border-b p-3 last:border-0"><div className="flex items-baseline justify-between gap-3"><strong className="text-sm">{operation}</strong><span className={event.outcome === 'failed' ? 'text-destructive' : event.outcome === 'succeeded' ? 'text-emerald-600' : 'text-muted-foreground'}>{result.label}</span></div><p className="break-words">{event.hostName}{scope}{child}</p><time className="text-muted-foreground" dateTime={event.recordedAt}>{dateLabel}</time>{detail && <p className="break-words text-muted-foreground">{detail}</p>}</li>;
   return <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 break-words border-b border-slate-800/75 px-3 py-2 last:border-0">
     <time dateTime={event.recordedAt} className="whitespace-nowrap text-slate-400">{dateLabel}</time>
     <span className="max-w-full break-words text-sky-200">[{event.hostName}{scope}{child}]</span>
@@ -48,10 +51,11 @@ function AgentExecutionLine({ event, targetKind }: { event: AgentExecutionEvent;
 }
 
 export function AgentExecutionEventsDialog({ view, onClose }: { view: AgentExecutionEventsView; onClose: () => void }) {
+  const mobile = useMobileAdminLayout();
   const [selectedIndex, setSelectedIndex] = useState(0);
   const target = view.targets[selectedIndex] ?? view.targets[0];
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="flex max-h-[90svh] min-h-0 max-w-3xl flex-col gap-3">
+    <DialogContent data-admin-editor={mobile || undefined} className={mobile ? 'flex min-h-0 flex-col gap-3 overflow-y-auto bg-background p-3' : 'flex max-h-[90svh] min-h-0 max-w-3xl flex-col gap-3'}>
       <DialogHeader className="min-w-0 shrink-0 pr-9 text-left">
         <DialogTitle className="flex min-w-0 items-center gap-2"><Terminal className="size-5 shrink-0 text-primary" /><span className="truncate" title={target.name}>Agent 事件 · {target.name}</span></DialogTitle>
         <DialogDescription>历史回报只记录 Agent 的执行结果，最近 {AGENT_EXECUTION_EVENT_RETENTION_DAYS} 天最多显示 {AGENT_EXECUTION_EVENT_LIMIT} 条。转发链规则重建的任务流水单独查看。</DialogDescription>
@@ -72,6 +76,7 @@ export function AgentExecutionEventsDialog({ view, onClose }: { view: AgentExecu
 }
 
 function AgentExecutionEventsContent({ target, followingDeployment }: { target: AgentExecutionEventsTarget; followingDeployment: boolean }) {
+  const mobile = useMobileAdminLayout();
   const [paused, setPaused] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [hostId, setHostId] = useState("");
@@ -174,7 +179,7 @@ function AgentExecutionEventsContent({ target, followingDeployment }: { target: 
       <div ref={screen} role="log" aria-label={showingDeployment ? "本次任务流水" : "Agent 执行回报"} aria-live="off" tabIndex={0} onScroll={event => {
         const node = event.currentTarget;
         following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
-      }} className="h-[min(50svh,28rem)] min-h-0 overflow-y-auto overscroll-contain rounded-md border border-slate-800 bg-slate-950 font-mono text-xs leading-relaxed text-slate-100">
+      }} className={mobile && !showingDeployment ? 'min-h-44 flex-1 overflow-y-auto overscroll-contain rounded-xl border bg-card text-xs' : 'h-[min(50svh,28rem)] min-h-0 overflow-y-auto overscroll-contain rounded-md border border-slate-800 bg-slate-950 font-mono text-xs leading-relaxed text-slate-100'}>
         {activeDeployment ? <RuleDeploymentTimeline deployment={activeDeployment} hostId={hostId} />
           : !showingDeployment && visible.length ? <ol>{visible.map(event => <AgentExecutionLine key={event.id} event={event} targetKind={target.kind} />)}</ol>
             : <p className="p-4 text-slate-400">{empty}</p>}

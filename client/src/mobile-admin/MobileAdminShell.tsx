@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'wouter';
 import { ArrowLeft, Settings, UserRound, type LucideIcon } from 'lucide-react';
@@ -6,11 +6,8 @@ import './mobile-admin.css';
 
 type Destination = { path: string; label: string; icon: LucideIcon; externalUrl?: string };
 const sections = [ ['/', '概览'], ['/tunnels', '链路'], ['/rules', '规则'], ['/subscription-center', '订阅'] ] as const;
-const ActionSlot = createContext<HTMLDivElement | null | undefined>(undefined);
-
-export function useMobileAdminLayout() {
-  return useContext(ActionSlot) !== undefined;
-}
+import { ActionSlot } from './layoutContext';
+export { useMobileAdminLayout } from './layoutContext';
 
 /** Keep page handlers, permission checks and disabled states with the form owner. */
 export function MobileHeaderAction({ children }: { children: ReactNode }) {
