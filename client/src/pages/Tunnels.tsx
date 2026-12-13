@@ -1,4 +1,5 @@
-import { MobileHeaderAction } from '@/mobile-admin/MobileAdminShell';
+import { MobileCategory, MobileSections } from '@/mobile-admin/MobileListControls';
+import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
@@ -2221,6 +2222,8 @@ function tunnelMatchesLinkSearch(
 }
 
 function TunnelsContent() {
+  const mobileAdmin = useMobileAdminLayout();
+  const [landingSection, setLandingSection] = useState<'groups' | 'hosts'>('groups');
   const { user, loading: authLoading } = useAuth();
   const utils = trpc.useUtils();
   // The compact options query is preferred for the editors. Keep the older
@@ -2273,8 +2276,10 @@ function TunnelsContent() {
   const [latencyTunnel, setLatencyTunnel] = useState<{ id: number; name: string } | null>(null);
   const [testTunnel, setTestTunnel] = useState<{ id: number; name: string } | null>(null);
   const [qualityTunnel, setQualityTunnel] = useState<LinkQualityTarget | null>(null);
-  const [viewMode, setViewMode] = useState<TunnelViewMode>(() => getStoredTunnelViewMode());
-  const [chainViewMode, setChainViewMode] = useState<TunnelViewMode>(() => getStoredChainViewMode());
+  const [savedViewMode, setViewMode] = useState<TunnelViewMode>(() => getStoredTunnelViewMode());
+  const [savedChainViewMode, setChainViewMode] = useState<TunnelViewMode>(() => getStoredChainViewMode());
+  const viewMode = mobileAdmin ? 'card' : savedViewMode;
+  const chainViewMode = mobileAdmin ? 'card' : savedChainViewMode;
   const [activeSection, setActiveSection] = useUrlTab<TunnelSection>({
     values: TUNNEL_SECTIONS,
     defaultValue: "tunnels",
@@ -3932,8 +3937,9 @@ function TunnelsContent() {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
+      {mobileAdmin && <MobileCategory label="链路分类" value={activeSection} items={tunnelSectionTabs.map(item => item.value === 'landing' ? {...item, badge: undefined} : item)} onChange={setActiveSection} />}
+      <div className={mobileAdmin ? 'hidden' : 'flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'}>
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">链路管理</h1>
           <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
@@ -3989,8 +3995,8 @@ function TunnelsContent() {
         </div>
       </div>
 
-      <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
-        <div className="flex items-center gap-2">
+      <div className={mobileAdmin && activeSection === 'landing' ? 'hidden' : 'grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3'}>
+        <div className={mobileAdmin ? 'hidden' : 'flex items-center gap-2'}>
           <Filter className="h-4 w-4 text-muted-foreground" />
           <span className="text-sm text-muted-foreground">筛选：</span>
         </div>
@@ -4019,7 +4025,7 @@ function TunnelsContent() {
       </div>
 
       <Tabs value={activeSection} onValueChange={(value) => setActiveSection(value as TunnelSection)} className="space-y-4">
-        <SlidingTabsList items={tunnelSectionTabs} activeValue={activeSection} ariaLabel="链路管理" minItemWidthRem={7.75} />
+        {!mobileAdmin && <SlidingTabsList items={tunnelSectionTabs} activeValue={activeSection} ariaLabel="链路管理" minItemWidthRem={7.75} />}
 
         <TabsContent value="tunnels" className="space-y-4">
           <div className="min-w-0">
@@ -4534,8 +4540,9 @@ function TunnelsContent() {
         </TabsContent>
         <TabsContent value="landing" className="space-y-4">
           <TunnelSectionTransition transitionKey={`landing-host-markers-${groupViewMode}`}>
-            <LandingGroups />
-            <LandingHostManagement viewMode={groupViewMode} />
+            {mobileAdmin && <MobileSections value={landingSection} onChange={setLandingSection} options={[{value:'groups', label:'落地组'}, {value:'hosts', label:'落地机'}]} />}
+            {(!mobileAdmin || landingSection === 'groups') && <LandingGroups />}
+            {(!mobileAdmin || landingSection === 'hosts') && <LandingHostManagement viewMode={groupViewMode} />}
           </TunnelSectionTransition>
         </TabsContent>
       </Tabs>

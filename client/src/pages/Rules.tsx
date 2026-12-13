@@ -1,7 +1,8 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
-import { MobileHeaderAction } from '@/mobile-admin/MobileAdminShell';
+import { MobileCategory, MobileFold, MobileSections } from '@/mobile-admin/MobileListControls';
+import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { LatencyRating } from "@/components/LatencyRating";
 import { AgentExecutionEventsButton, AgentExecutionEventsDialog } from "@/components/AgentExecutionEventsDialog";
@@ -2959,6 +2960,7 @@ function normalizeFailoverTargetsForSubmit(text: string) {
 }
 
 function RulesContent() {
+  const mobileAdmin = useMobileAdminLayout();
   const confirmDialog = useConfirmDialog();
   const confirmAdoption = usePublicationAdoptionConfirmation();
   const pendingAdoption = usePendingPublicationAdoption();
@@ -3151,7 +3153,7 @@ function RulesContent() {
     getStoredRuleCardSize(),
   );
   const effectiveViewMode: RuleViewMode = isMobile ? "card" : viewMode;
-  const effectiveRuleCardSize: RuleCardSize = isMobile
+  const effectiveRuleCardSize: RuleCardSize = mobileAdmin ? 'compact' : isMobile
     ? "standard"
     : ruleCardSize;
   const [rulePageSize, setRulePageSize] = useState<RulePageSize>(() =>
@@ -9707,17 +9709,19 @@ function RulesContent() {
 
   const agentEventsDialog = agentEventsView && <AgentExecutionEventsDialog view={agentEventsView} onClose={() => setAgentEventsView(null)} />;
 
+  const mobileRuleSections = mobileAdmin && <MobileSections value={rulePageTab === 'landing' ? 'landing' : 'rules'} options={[{value:'rules', label:'转发规则'}, {value:'landing', label:'落地服务'}]} onChange={v => handleRulePageTabChange(v === 'rules' ? ruleCategory : 'landing')} />;
   if (rulePageTab === "landing") {
-    const landingViewMode =
+    const landingViewMode = mobileAdmin ? 'compact' :
       displayMode === "table"
         ? "table"
         : displayMode === "compact"
           ? "compact"
           : "card";
     return (
-      <div className="space-y-6">
+      <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
         {focusedRuleDialog}
-        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+        {mobileRuleSections}
+        <div className={mobileAdmin ? 'hidden' : 'flex flex-col justify-between gap-3 sm:flex-row sm:items-start'}>
           <div className="min-w-0">
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
               转发规则
@@ -9761,7 +9765,7 @@ function RulesContent() {
             </Button></MobileHeaderAction>
           </div>
         </div>
-        <Tabs value={rulePageTab} onValueChange={handleRulePageTabChange}>
+        <Tabs className={mobileAdmin ? 'hidden' : undefined} value={rulePageTab} onValueChange={handleRulePageTabChange}>
           <SlidingTabsList
             items={ruleCategoryItems}
             activeValue={rulePageTab}
@@ -9815,10 +9819,13 @@ function RulesContent() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
       {focusedRuleDialog}
+      {mobileRuleSections}
+      {mobileAdmin && <MobileCategory label="规则类型" value={rulePageTab} items={ruleCategoryItems.filter(item => item.value !== 'landing')} onChange={handleRulePageTabChange} />}
+      <MobileFold enabled={mobileAdmin} label="管理工具 · 批量管理与重置">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-        <div className="min-w-0">
+        <div className={mobileAdmin ? 'hidden' : 'min-w-0'}>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
             转发规则
           </h1>
@@ -9936,6 +9943,8 @@ function RulesContent() {
         </div>
       </div>
 
+      </MobileFold>
+
       {!canAdd && !rulePermissionLoading && (
         <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 text-sm text-amber-700 dark:text-amber-400">
           <AlertCircle className="h-4 w-4 flex-shrink-0" />
@@ -9950,7 +9959,7 @@ function RulesContent() {
         (hosts?.length ?? 0) > 0) && (
         <div className="space-y-3">
           <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3">
-            <div className="flex items-center gap-2">
+            <div className={mobileAdmin ? 'hidden' : 'flex items-center gap-2'}>
               <Filter className="h-4 w-4 text-muted-foreground" />
               <span className="text-sm text-muted-foreground">筛选：</span>
             </div>
@@ -9973,6 +9982,7 @@ function RulesContent() {
                 </button>
               ) : null}
             </div>
+            <MobileFold enabled={mobileAdmin} label={`筛选与分页 · ${filterUser === 'self' ? '我的规则' : filterUser === 'all' ? '所有用户' : '指定用户'}${filterResource !== 'all' ? ' · 已限定链路' : ''}`}>
             {user?.role === "admin" && (
               <Select value={filterUser} onValueChange={handleFilterUserChange}>
                 <SelectTrigger className="h-8 w-full text-xs sm:w-[160px]">
@@ -10058,9 +10068,10 @@ function RulesContent() {
                 ))}
               </SelectContent>
             </Select>
+            </MobileFold>
           </div>
 
-          <Tabs value={rulePageTab} onValueChange={handleRulePageTabChange}>
+          <Tabs className={mobileAdmin ? 'hidden' : undefined} value={rulePageTab} onValueChange={handleRulePageTabChange}>
             <SlidingTabsList
               items={ruleCategoryItems}
               activeValue={rulePageTab}

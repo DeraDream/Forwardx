@@ -1,4 +1,6 @@
 import { useAuth } from "@/_core/hooks/useAuth";
+import { MobileOverview } from '@/mobile-admin/MobileOverview';
+import { useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import DashboardLayout from "@/components/DashboardLayout";
 import MobileAppSettings from "@/components/MobileAppSettings";
@@ -411,6 +413,7 @@ function TrafficPieCard({
 }
 
 function DashboardContent() {
+  const mobileAdmin = useMobileAdminLayout();
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   const { data: stats, isLoading } = trpc.dashboard.stats.useQuery(undefined, { refetchInterval: pollingInterval("normal"), placeholderData: (previousData) => previousData });
@@ -427,7 +430,7 @@ function DashboardContent() {
     { hours: 24, limit: 30 },
     { refetchInterval: pollingInterval("slow"), staleTime: 25000, placeholderData: (previousData) => previousData },
   );
-  const { data: trafficSeries, isLoading: trendLoading } = trpc.dashboard.trafficSeries.useQuery(
+  const { data: trafficSeries, isLoading: trendLoading, isError: trendFailed } = trpc.dashboard.trafficSeries.useQuery(
     { hours: 24, bucketMinutes: 60 },
     { refetchInterval: pollingInterval("slow"), staleTime: 25000, placeholderData: (previousData) => previousData },
   );
@@ -520,6 +523,17 @@ function DashboardContent() {
     () => (visibleTrafficBreakdown?.forwardGroupRules || []).map((item: any) => ({ id: Number(item.id), name: item.name, value: Number(item.totalBytes) || 0 })),
     [visibleTrafficBreakdown?.forwardGroupRules],
   );
+
+  if (mobileAdmin) return <MobileOverview
+    hosts={stats?.totalHosts} online={stats?.onlineHosts} rules={stats?.totalRules} active={stats?.activeRules}
+    inbound={trafficTotals ? formatBytes(trafficTotals.totalTrafficIn) : '—'} outbound={trafficTotals ? formatBytes(trafficTotals.totalTrafficOut) : '—'}
+    trend={chartData} trendStatus={trendLoading ? '正在读取流量…' : trendFailed ? '暂时无法读取流量' : '暂无流量记录'} formatBytes={formatBytes}
+    used={currentUserTraffic && Number(currentUserTraffic.id) === Number(user?.id) ? formatBytes(trafficUsed) : '—'} billed={trafficBilling ? trafficBillingBytesText : '—'} cost={trafficBilling ? trafficBillingAmountText : '—'}
+    reminders={<MobileAppSettings snapshot={mobileReminderSnapshot} />}
+    breakdown={<div className="space-y-3 py-2">{[
+      { title: '隧道', rows: tunnelRuleTrafficData }, { title: '端口转发', rows: portRuleTrafficData }, { title: '转发组', rows: forwardGroupRuleTrafficData },
+    ].map(({ title, rows }) => <div key={title}><h3 className="text-sm font-medium">{title}</h3>{rows.length ? <ul className="divide-y">{rows.map(row => <li key={row.id} className="flex justify-between gap-2 py-1.5 text-xs"><span className="truncate">{row.name}</span><span className="shrink-0 tabular-nums">{formatBytes(row.value)}</span></li>)}</ul> : <p className="py-1 text-xs text-muted-foreground">{breakdownLoading ? '正在读取…' : visibleTrafficBreakdown ? '暂无记录' : '暂时无法读取'}</p>}</div>)}</div>}
+  />;
 
   return (
     <div className="space-y-6">
