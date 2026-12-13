@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { MobileHeaderAction } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { Link, useLocation, useSearch } from "wouter";
 import { topologyRuleHref } from "@/pages/topologyRuleLink";
@@ -987,10 +988,10 @@ export default function SubscriptionCenterPage() {
                 <List className="h-4 w-4" />
               </Button>
             </div>
-            <Button className="gap-2" onClick={() => openEditor(activeSection === "subscriptions" ? "subscription" : activeSection === "node-subscriptions" ? "node-subscription" : activeSection === "nodes" ? "node" : "template-import")}>
+            <MobileHeaderAction><Button className="gap-2" onClick={() => openEditor(activeSection === "subscriptions" ? "subscription" : activeSection === "node-subscriptions" ? "node-subscription" : activeSection === "nodes" ? "node" : "template-import")}>
               <Plus className="h-4 w-4" />
               新建
-            </Button>
+            </Button></MobileHeaderAction>
           </div>
         </div>
 
@@ -1176,7 +1177,7 @@ export default function SubscriptionCenterPage() {
           selectedGroups={editorGroups} setSelectedGroups={setEditorGroups} subscriptions={subscriptions} selectedSubscriptions={editorSubscriptionIds} setSelectedSubscriptions={setEditorSubscriptionIds} showSubscriptions={!editingNode}
           saving={isSavingEditor} onSave={() => void saveEditor()} onClose={() => setEditorMode(null)}
         /> : <Dialog open={!!editorMode} onOpenChange={(open) => { if (!open) setEditorMode(null); }}>
-          <DialogContent className={cn("max-w-2xl", (fallbackEditorMode === "template-add" || fallbackEditorMode === "template-edit" || fallbackEditorMode === "template-import") && "max-w-[calc(100vw-4rem)]") }>
+          <DialogContent data-admin-editor className={cn("max-w-2xl", (fallbackEditorMode === "template-add" || fallbackEditorMode === "template-edit" || fallbackEditorMode === "template-import") && "max-w-[calc(100vw-4rem)]") }>
             <DialogHeader><DialogTitle>{fallbackEditorMode === "subscription" ? "新建订阅" : fallbackEditorMode === "node-subscription" ? "新建节点订阅" : fallbackEditorMode === "node" ? "新建节点" : fallbackEditorMode === "template-edit" ? "编辑模板" : fallbackEditorMode === "template-import" ? "导入模板预览" : "新建模板"}</DialogTitle><DialogDescription>{fallbackEditorMode === "template-import" ? "文件尚未写入服务器；确认内容后保存即可导入。" : "字段会直接写入现有代理订阅服务。"}</DialogDescription></DialogHeader>
             <DialogFooter><Button variant="outline" onClick={() => setEditorMode(null)}>取消</Button><Button onClick={() => void saveEditor()} disabled={isSavingEditor}>{isSavingEditor ? "保存中…" : editorMode === "template-import" ? "保存模板" : "保存"}</Button></DialogFooter>
           </DialogContent>

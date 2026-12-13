@@ -1,3 +1,4 @@
+import { MobileHeaderAction } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
@@ -3976,15 +3977,15 @@ function TunnelsContent() {
               <Globe className="h-4 w-4" />
             </Button>}
           </div>
-          <Button
+          <MobileHeaderAction><Button
             className="gap-2"
             disabled={!canCreateActive}
             title={createDisabledTitle}
             onClick={openCreateTypeDialog}
           >
             <Plus className="h-4 w-4" />
-            新增
-          </Button>
+            新建
+          </Button></MobileHeaderAction>
         </div>
       </div>
 
@@ -4613,7 +4614,7 @@ function TunnelsContent() {
       </Dialog>
 
       <Dialog open={showCreateTypeDialog} onOpenChange={setShowCreateTypeDialog}>
-        <DialogContent className="flex h-[min(92svh,48rem)] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
+        <DialogContent data-admin-editor className="flex h-[min(92svh,48rem)] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
           <DialogHeader className="shrink-0 px-3.5 pb-2 pt-3.5 pr-12 sm:px-4 sm:pr-12 sm:pt-4">
             <DialogTitle>新增链路</DialogTitle>
           </DialogHeader>
@@ -4923,7 +4924,7 @@ function TunnelsContent() {
       </Dialog>
 
       <Dialog open={showLandingCreateDialog} onOpenChange={setShowLandingCreateDialog}>
-        <DialogContent className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
+        <DialogContent data-admin-editor className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
           <DialogHeader>
             <DialogTitle>新建落地服务</DialogTitle>
           </DialogHeader>
@@ -4935,7 +4936,7 @@ function TunnelsContent() {
       </Dialog>
 
       <Dialog open={showDialog} onOpenChange={setShowDialog}>
-        <DialogContent className="flex h-[min(92svh,48rem)] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
+        <DialogContent data-admin-editor className="flex h-[min(92svh,48rem)] w-[calc(100vw-1rem)] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl sm:p-0">
           <DialogHeader className="shrink-0 px-3.5 pb-2 pt-3.5 pr-12 sm:px-4 sm:pr-12 sm:pt-4">
             <DialogTitle>{editingId ? "编辑隧道" : "添加链路"}</DialogTitle>
           </DialogHeader>

@@ -1,6 +1,7 @@
 import { useAuth } from "@/_core/hooks/useAuth";
 import AnimatedStatValue from "@/components/AnimatedStatValue";
 import AutoAnimateContainer from "@/components/AutoAnimateContainer";
+import { MobileHeaderAction } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { LatencyRating } from "@/components/LatencyRating";
 import { AgentExecutionEventsButton, AgentExecutionEventsDialog } from "@/components/AgentExecutionEventsDialog";
@@ -9755,13 +9756,9 @@ function RulesContent() {
                 <List className="h-4 w-4" />
               </Button>
             </div>
-            <Button
-              className="ml-auto gap-2 sm:ml-0"
-              onClick={() => openCreate("landing")}
-            >
-              <Plus className="h-4 w-4" />
-              新建
-            </Button>
+            <MobileHeaderAction><Button className="ml-auto gap-2 sm:ml-0" onClick={() => openCreate("landing")}>
+              <Plus className="h-4 w-4" />新建
+            </Button></MobileHeaderAction>
           </div>
         </div>
         <Tabs value={rulePageTab} onValueChange={handleRulePageTabChange}>
@@ -9780,7 +9777,7 @@ function RulesContent() {
             setShowDialog(open);
           }}
         >
-          <DialogContent className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
+          <DialogContent data-admin-editor className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
             <DialogHeader>
               <DialogTitle>{editingLanding ? "编辑落地服务" : "新建落地服务"}</DialogTitle>
             </DialogHeader>
@@ -9917,7 +9914,7 @@ function RulesContent() {
               权限加载中
             </Button>
           ) : canAdd ? (
-            <Button
+            <MobileHeaderAction><Button
               className="col-span-2 gap-2 sm:col-span-1"
               onClick={() => openCreate()}
               disabled={!canCreateRule}
@@ -9925,7 +9922,7 @@ function RulesContent() {
             >
               <Plus className="h-4 w-4" />
               新建
-            </Button>
+            </Button></MobileHeaderAction>
           ) : (
             <Button
               disabled
@@ -10602,7 +10599,7 @@ function RulesContent() {
           setShowDialog(open);
         }}
       >
-        <DialogContent className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
+        <DialogContent data-admin-editor className="flex max-h-[96svh] w-[calc(100vw-1rem)] flex-col gap-3 overflow-hidden p-4 sm:max-w-2xl sm:p-5">
           <DialogHeader>
             <DialogTitle>
               {createDialogTab === "landing"

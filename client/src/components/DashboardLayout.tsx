@@ -1,3 +1,4 @@
+import { MobileAdminShell } from '@/mobile-admin/MobileAdminShell';
 import { useAuth } from "@/_core/hooks/useAuth";
 import { APP_VERSION } from "@shared/versions";
 import { Progress } from "@/components/ui/progress";
@@ -1362,6 +1363,11 @@ function DashboardLayoutContent({
         setOpenMobile(false);
         return;
       }
+      if (isAdmin && document.querySelector('[role="dialog"][data-state="open"]')) {
+        // Let the topmost Radix layer handle Back (including nested selectors).
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        return;
+      }
       if (event.canGoBack) {
         window.history.back();
         return;
@@ -1381,11 +1387,11 @@ function DashboardLayoutContent({
       disposed = true;
       removeListener?.();
     };
-  }, [isMobile, setOpenMobile]);
+  }, [isMobile, isAdmin, setOpenMobile]);
 
   return (
     <>
-      <Sidebar collapsible="icon" className="border-r border-sidebar-border/60 bg-sidebar/75 backdrop-blur-2xl">
+      {(!isMobile || !isAdmin || openMobile) && <Sidebar collapsible="icon" className="border-r border-sidebar-border/60 bg-sidebar/75 backdrop-blur-2xl">
         <SidebarHeader className="h-16 justify-center mobile-sidebar-header">
           <div className={cn("flex w-full items-center gap-3 transition-all", isDesktopCollapsed ? "justify-center px-0" : "px-2")}>
             {!isDesktopCollapsed ? (
@@ -1643,9 +1649,9 @@ function DashboardLayoutContent({
             </DropdownMenuContent>
           </DropdownMenu>
         </SidebarFooter>
-      </Sidebar>
+      </Sidebar>}
 
-      <SidebarInset>
+      {isMobile && isAdmin ? <MobileAdminShell path={currentPath} items={allMenuItems} onAccount={() => { setOpenMobile(true); setAccountMenuOpen(true); }}>{children}</MobileAdminShell> : <SidebarInset>
         {isMobile && (
           <div ref={mobileHeaderRef} data-mobile-header="true" className="glass-surface fixed inset-x-0 top-0 z-40 flex min-h-14 items-center justify-between border-b px-2 md:sticky">
             <div className="flex items-center gap-2">
@@ -1715,7 +1721,7 @@ function DashboardLayoutContent({
             </a>
           </div>
         </footer>
-      </SidebarInset>
+      </SidebarInset>}
 
       <Dialog open={showUpgradeDialog} onOpenChange={setShowUpgradeDialog}>
         <DialogContent className="w-[calc(100vw-2rem)] max-w-[560px] overflow-x-hidden sm:max-w-xl">
