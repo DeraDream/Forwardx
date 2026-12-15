@@ -1,7 +1,8 @@
 import { ProbeBody, ProbeScreen } from '@/mobile-admin/ProbeScreen';
 import { MobileEditorFlow, EditorNavigation, EditorStep, EditorReview, EditorFooter } from '@/mobile-admin/MobileEditorFlow';
 import { MobileCommands, MobileField, MobileResourceRow } from '@/mobile-admin/MobileResourceRow';
-import { MobileCategory, MobileSections } from '@/mobile-admin/MobileListControls';
+import { MobileCategoryTabs } from '@/mobile-admin/MobileCategoryTabs';
+import { MobileSections } from '@/mobile-admin/MobileListControls';
 import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { useAuth } from "@/_core/hooks/useAuth";
@@ -3934,7 +3935,7 @@ function TunnelsContent() {
 
   return (
     <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
-      {mobileAdmin && <MobileCategory label="链路分类" value={activeSection} items={tunnelSectionTabs.map(item => item.value === 'landing' ? {...item, badge: undefined} : item)} onChange={setActiveSection} />}
+      {mobileAdmin && <MobileCategoryTabs label="链路分类" value={activeSection} items={tunnelSectionTabs.map(item => ({...item, group: item.value === 'landing' ? '落地资源' : ['entries','exits','groups'].includes(item.value) ? '资源组' : '转发资源', badge:item.value === 'landing' ? undefined : item.badge}))} onChange={setActiveSection} />}
       <div className={mobileAdmin ? 'hidden' : 'flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'}>
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight">链路管理</h1>

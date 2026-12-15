@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { Activity, ArrowDownLeft, ArrowUpRight, ChevronRight, Route, Server } from 'lucide-react';
 import { Link } from 'wouter';
-import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 
 type Props = {
   hosts?: number; online?: number; rules?: number; active?: number;
@@ -29,7 +29,7 @@ export function MobileOverview(p: Props) {
         {[{text:'累计入站', value:p.inbound, icon:ArrowDownLeft,color:'text-emerald-600'}, {text:'累计出站',value:p.outbound,icon:ArrowUpRight,color:'text-indigo-500'}].map(({text,value,icon:Icon,color}) => <div key={text} className="rounded-xl bg-muted/60 p-3"><span className="flex items-center gap-1 text-xs text-muted-foreground"><Icon size={15} className={color}/>{text}</span><strong className="mt-1 block text-lg tabular-nums">{value}</strong></div>)}
       </div>
       <p className="mb-1 text-xs text-muted-foreground">近 24 小时 · 每小时流量</p>
-      {p.trend.length ? <div className="h-28 min-w-0"><ResponsiveContainer width="100%" height="100%"><AreaChart data={p.trend} margin={{top:6,left:3,right:3,bottom:0}}><XAxis dataKey="label" minTickGap={45} tick={{fontSize:10}} tickLine={false} axisLine={false}/><Tooltip formatter={v => p.formatBytes(Number(v))}/><Area dataKey="bytesIn" name="入站" stroke="#059669" fill="#059669" fillOpacity={0.12} isAnimationActive={false}/><Area dataKey="bytesOut" name="出站" stroke="#6366f1" fill="#6366f1" fillOpacity={0.10} isAnimationActive={false}/></AreaChart></ResponsiveContainer></div> : <p className="py-5 text-center text-sm text-muted-foreground">{p.trendStatus}</p>}
+      {p.trend.length ? <div className="h-36 min-w-0" aria-label="近24小时入站和出站流量折线图"><ResponsiveContainer width="100%" height="100%"><LineChart data={p.trend} margin={{top:8,left:0,right:8,bottom:0}}><CartesianGrid vertical={false} stroke="var(--border)" strokeDasharray="3 3"/><XAxis dataKey="label" minTickGap={45} tick={{fontSize:10}} tickLine={false} axisLine={false}/><YAxis width={52} tickCount={4} tickFormatter={p.formatBytes} tick={{fontSize:10}} tickLine={false} axisLine={false}/><Tooltip formatter={v => p.formatBytes(Number(v))}/><Line type="linear" dataKey="bytesIn" name="入站" stroke="#059669" strokeWidth={2} dot={p.trend.length===1} isAnimationActive={false}/><Line type="linear" dataKey="bytesOut" name="出站" stroke="#6366f1" strokeWidth={2} strokeDasharray="5 2" dot={p.trend.length===1} isAnimationActive={false}/></LineChart></ResponsiveContainer></div> : <p className="py-5 text-center text-sm text-muted-foreground">{p.trendStatus}</p>}
       <details className="mt-2 border-t pt-2"><summary className="cursor-pointer py-2 text-sm">分类流量明细</summary>{p.breakdown}</details>
     </section>
     <section className={panel}><h2 className="mb-2 flex items-center gap-2 font-semibold"><Activity size={16}/>我的消耗</h2><dl className="divide-y">{[['已用流量',p.used],['计费流量',p.billed],['计费消费',p.cost]].map(([label,value]) => <div key={label} className="flex items-center justify-between gap-3 py-2 text-sm"><dt className="text-muted-foreground">{label}</dt><dd className="font-medium tabular-nums">{value}</dd></div>)}</dl></section>

@@ -1,3 +1,4 @@
+import { MobileCategoryTabs } from './MobileCategoryTabs';
 import type { ReactNode } from 'react';
 import type { SlidingTabItem } from '@/components/ui/sliding-tabs';
 
@@ -14,5 +15,5 @@ export function MobileFold({ enabled, label, children }: { enabled: boolean; lab
 }
 
 export function MobileSections<T extends string>({ value, options, onChange }: { value: T; options: readonly {value:T;label:string}[]; onChange:(v:T)=>void }) {
-  return <div aria-label="内容分类" role="group" className="flex gap-1 rounded-xl border bg-card p-1">{options.map(item => <button key={item.value} type="button" aria-pressed={item.value === value} className="min-h-10 flex-1 rounded-lg text-sm aria-pressed:bg-primary aria-pressed:font-medium aria-pressed:text-primary-foreground" onClick={()=>onChange(item.value)}>{item.label}</button>)}</div>;
+  return <MobileCategoryTabs label="内容分类" value={value} items={options} onChange={onChange} align="start"/>;
 }

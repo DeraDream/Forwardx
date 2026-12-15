@@ -9851,7 +9851,6 @@ function RulesContent() {
     <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
       {focusedRuleDialog}
       {mobileRuleSections}
-      {mobileAdmin && <MobileCategory label="规则类型" value={rulePageTab} items={ruleCategoryItems.filter(item => item.value !== 'landing')} onChange={handleRulePageTabChange} />}
       <MobileFold enabled={mobileAdmin} label="管理工具 · 批量管理与重置">
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div className={mobileAdmin ? 'hidden' : 'min-w-0'}>
@@ -10012,6 +10011,7 @@ function RulesContent() {
               ) : null}
             </div>
             <MobileFold enabled={mobileAdmin} label={`筛选与分页 · ${filterUser === 'self' ? '我的规则' : filterUser === 'all' ? '所有用户' : '指定用户'}${filterResource !== 'all' ? ' · 已限定链路' : ''}`}>
+            {mobileAdmin && <MobileCategory label="转发方式" value={rulePageTab} items={ruleCategoryItems.filter(item => item.value !== 'landing')} onChange={handleRulePageTabChange} />}
             {user?.role === "admin" && (
               <Select value={filterUser} onValueChange={handleFilterUserChange}>
                 <SelectTrigger className="h-8 w-full text-xs sm:w-[160px]">

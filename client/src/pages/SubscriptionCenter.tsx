@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { MobileCategory } from '@/mobile-admin/MobileListControls';
+import { MobileCategoryTabs } from '@/mobile-admin/MobileCategoryTabs';
 import { MobileHeaderAction, useMobileAdminLayout } from '@/mobile-admin/MobileAdminShell';
 import DashboardLayout from "@/components/DashboardLayout";
 import { Link, useLocation, useSearch } from "wouter";
@@ -960,7 +960,7 @@ function SubscriptionCenterContent() {
 
   return (
       <div className={mobileAdmin ? 'space-y-3' : 'space-y-6'}>
-        {mobileAdmin && <MobileCategory label="订阅分类" value={activeSection} items={sectionTabs} onChange={handleSectionChange}/>}
+        {mobileAdmin && <MobileCategoryTabs label="订阅分类" value={activeSection} items={sectionTabs.map(item=>({...item,shortLabel:item.value==='nodes'?'节点':item.value==='templates'?'模板':item.label}))} onChange={handleSectionChange}/>}
         {phone && phoneDetails && <Dialog open onOpenChange={open => !open && setPhoneDetails(null)}><DialogContent><DialogHeader><DialogTitle className="break-all pr-8">{phoneDetails.name}</DialogTitle></DialogHeader><dl>{phoneDetails.fields.map(([label,value]) => <div key={label} className="border-b py-2"><dt className="text-xs text-muted-foreground">{label}</dt><dd className="break-all text-sm">{value}</dd></div>)}</dl></DialogContent></Dialog>}
         <div className={mobileAdmin ? 'hidden' : phone && viewMode === 'table' ? 'flex items-center justify-between gap-2' : 'flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'}>
           <div className="min-w-0">
@@ -1010,12 +1010,13 @@ function SubscriptionCenterContent() {
         {activeSection === "subscriptions" ? (
           <section className="overflow-visible bg-transparent">
             <CardHeader className="space-y-4 px-0 pb-5 pt-0">
-              <div className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/70 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
+              <div className={mobileAdmin ? 'hidden' : 'flex flex-col gap-4 rounded-xl border border-border/60 bg-card/70 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5'}>
                 <div className="flex items-start gap-3"><div className="grid size-10 shrink-0 place-items-center rounded-lg border border-primary/25 bg-primary/10 text-primary"><Link2 className="size-5" /></div><div><CardTitle className="text-lg">订阅链接</CardTitle><CardDescription className="mt-1">管理订阅地址、客户端入口、模板与访问统计</CardDescription><div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs"><span>总计 <b className="font-mono text-primary">{subscriptions.length}</b> 条</span><span className="text-emerald-600 dark:text-emerald-400">● 有效 {subscriptions.filter((item) => !item.Revoked && !isExpired(item)).length}</span><span className="text-destructive">● 异常 {subscriptions.filter((item) => item.Revoked || isExpired(item)).length}</span><span className="text-muted-foreground">累计请求 {subscriptions.reduce((sum, item) => sum + Number(item.AccessCount || 0), 0).toLocaleString()} 次</span></div></div></div>
                 {!mobileAdmin && <Button className="shrink-0 gap-2" onClick={() => openEditor("subscription")}><Plus className="size-4" />添加订阅</Button>}
               </div>
               <div className="flex flex-col gap-3 rounded-xl border border-border/55 bg-card/55 p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between"><div className="flex flex-wrap items-center gap-1.5">{(["all", "clash", "egern", "loon", "surge"] as const).map((client) => <Button key={client} size="sm" variant={subscriptionClientFilter === client ? "default" : "ghost"} className="h-8 gap-1.5" onClick={() => setSubscriptionClientFilter(client)}>{client === "all" ? "全部" : client === "clash" ? "Clash" : client === "egern" ? "Egern" : client === "surge" ? "Surge" : "Loon"}<span className="rounded bg-foreground/10 px-1 font-mono text-[10px]">{client === "all" ? subscriptions.length : subscriptions.filter((item) => outputTypeOf(item) === client).length}</span></Button>)}</div><div className="relative w-full lg:w-72"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="搜索订阅名称、节点或 Token…" className="h-8 pl-8 text-xs" /></div></div>
             </CardHeader>
+            {mobileAdmin && !isLoading && !loadError && <p className="mb-2 text-xs text-muted-foreground">订阅列表 · {visibleSubscriptions.length} 项</p>}
             <CardContent className={cn("p-0", viewMode === "table" && "overflow-hidden rounded-lg border border-border/40 bg-card/60 backdrop-blur-md")}>
               {isLoading ? (
                 <div className="grid min-h-72 place-items-center text-sm text-muted-foreground"><Loader2 className="mr-2 h-4 w-4 animate-spin" />正在读取订阅数据</div>
@@ -1084,14 +1085,15 @@ function SubscriptionCenterContent() {
           </section>
         ) : (
           <section className="bg-transparent">
-            <CardHeader className="flex-row items-start justify-between gap-4 px-0 pb-5 pt-0">
-              <div><CardTitle className="flex items-center gap-2 text-lg"><ActiveIcon className="h-5 w-5 text-primary" />{activeItem.label}</CardTitle><CardDescription className="mt-1.5">{activeSection === "node-subscriptions" ? `原始节点订阅入口 · 共 ${nodeSubscriptions.length} 条 · 可用节点 ${nodeSubscriptions.reduce((sum, item) => sum + (item.Nodes?.filter((node) => !node.Disabled).length || 0), 0)} 个` : sectionDescriptions[activeSection]}</CardDescription></div>
+            <CardHeader className={mobileAdmin ? (activeSection === 'templates' ? 'items-end px-0 py-2' : 'hidden') : 'flex-row items-start justify-between gap-4 px-0 pb-5 pt-0'}>
+              <div hidden={mobileAdmin}><CardTitle className="flex items-center gap-2 text-lg"><ActiveIcon className="h-5 w-5 text-primary" />{activeItem.label}</CardTitle><CardDescription className="mt-1.5">{activeSection === "node-subscriptions" ? `原始节点订阅入口 · 共 ${nodeSubscriptions.length} 条 · 可用节点 ${nodeSubscriptions.reduce((sum, item) => sum + (item.Nodes?.filter((node) => !node.Disabled).length || 0), 0)} 个` : sectionDescriptions[activeSection]}</CardDescription></div>
               <div className="flex shrink-0 gap-2">
                 {activeSection === "node-subscriptions" && <div className="relative hidden w-64 sm:block"><Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" /><Input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="搜索节点订阅或 Token…" className="h-8 pl-8 text-xs" /></div>}
                 {activeSection === "templates" && <Button variant="outline" size="sm" className="gap-2" onClick={() => templateFileInputRef.current?.click()}><FileText className="h-4 w-4" />导入模板</Button>}
               </div>
             </CardHeader>
             {phone && activeSection === 'node-subscriptions' && viewMode === 'table' && <Input aria-label="搜索节点订阅" placeholder="搜索节点订阅或 Token…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} className="mb-3" />}
+            {mobileAdmin && !isLoading && !loadError && <p className="mb-2 text-xs text-muted-foreground">{activeItem.label} · {activeSection === 'node-subscriptions' ? visibleNodeSubscriptions.length : activeSection === 'nodes' ? visibleNodes.length : templates.length} 项</p>}
             <CardContent className={cn("p-0", viewMode === "table" && "overflow-hidden rounded-lg border border-border/40 bg-card/60 backdrop-blur-md")}>
               {isLoading ? <div className="grid min-h-64 place-items-center text-sm text-muted-foreground"><Loader2 className="mr-2 h-4 w-4 animate-spin" />正在读取数据</div> : loadError ? <div className="py-16 text-center text-sm text-muted-foreground">{loadError}</div> : activeSection === "node-subscriptions" ? (
                 viewMode === "card" ? <div className="grid grid-cols-[repeat(auto-fill,minmax(248px,1fr))] gap-4">{visibleNodeSubscriptions.map((item) => {
