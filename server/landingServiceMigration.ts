@@ -13,8 +13,12 @@ export async function assertLandingServiceNotMigrating(service: { id: number; mi
   }
 }
 
+export async function getLandingRuleReferences(sourceId: number) {
+  return (await db.getForwardRules()).filter((rule: { targetLandingServiceId?: number | null; pendingDelete?: boolean }) => Number(rule.targetLandingServiceId) === sourceId && !rule.pendingDelete);
+}
+
 export async function updateLandingRuleReferences(sourceId: number, target: { id: number; endpoint: string; port: number }) {
-  const rules = (await db.getForwardRules()).filter((rule: { targetLandingServiceId?: number | null; pendingDelete?: boolean }) => Number(rule.targetLandingServiceId) === sourceId && !rule.pendingDelete);
+  const rules = await getLandingRuleReferences(sourceId);
   for (const rule of rules) {
     await db.updateForwardRule(Number(rule.id), {
       targetLandingServiceId: target.id, targetRuleId: null, targetIp: target.endpoint, targetPort: target.port, isRunning: false,
@@ -24,14 +28,23 @@ export async function updateLandingRuleReferences(sourceId: number, target: { id
 }
 
 export async function refreshLandingRuleAgents(rules: Awaited<ReturnType<typeof updateLandingRuleReferences>>) {
+  // Group templates are not deployed themselves. Their managed children must be
+  // regenerated from the updated target before notifying the actual Agents.
+  // This runs after the landing update transaction: group sync acquires its own
+  // lock and dispatches only after its transaction commits.
+  const groups = new Set<number>();
   for (const rule of rules) {
-    if (rule.tunnelId) {
+    const groupId = Number(rule.forwardGroupId || 0);
+    if (groupId > 0) {
+      groups.add(groupId);
+    } else if (rule.tunnelId) {
       const tunnel = await db.getTunnelById(Number(rule.tunnelId));
       if (tunnel) await pushTunnelEndpointRefresh(tunnel, "landing-service-updated");
     } else {
       pushAgentRefresh(Number(rule.hostId), "landing-service-updated");
     }
   }
+  for (const groupId of groups) await db.syncForwardGroupRules(groupId, { preserveRuntime: true });
 }
 
 export async function applyLandingMigrationStatus(sourceId: number, targetId: number, hostId: number, running: boolean, message?: string) {

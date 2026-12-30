@@ -338,7 +338,7 @@ function LandingSSForm({ onCancel, onCreated, service }: LandingCreateFormProps)
     onSuccess: (result, input) => {
       void utils.landing.list.invalidate();
       const { action } = result;
-      toast.success(action === "migration" ? "已提交迁移，目标启动后才清理原服务" : action === "rebuild" ? "核心配置已变更，已保存" : "落地 SS 已保存，无需重建");
+      toast.success(action === "migration" ? "已提交迁移，目标启动后才清理原服务" : action === "rebuild" ? "核心配置已变更，已保存" : "落地 SS 已保存，关联转发已请求同步");
       const events = action === "migration"
         ? followAgentExecution("migration", [{ kind: "landing", id: result.serviceId, name: input.name.trim() }])
         : action === "rebuild" && service && !service.isExternal && service.isEnabled !== false && !service.hostPaused

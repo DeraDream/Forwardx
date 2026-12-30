@@ -18,7 +18,7 @@ import { getDb, withDatabaseTransaction } from "../dbRuntime";
 import { forwardRules, landingServices, landingGroupProbeLatest } from "../../drizzle/schema";
 import { assertLandingSSCredentials, generateLandingSSPassword } from "../landingSSCredentials";
 import { LANDING_SS_METHODS as METHODS, landingSSCoreChanged } from "../../shared/landingSSMethods";
-import { assertLandingServiceNotMigrating, refreshLandingRuleAgents, updateLandingRuleReferences, withLandingServiceLock } from "../landingServiceMigration";
+import { assertLandingServiceNotMigrating, getLandingRuleReferences, refreshLandingRuleAgents, updateLandingRuleReferences, withLandingServiceLock } from "../landingServiceMigration";
 
 const isAdmin = (user: any) => String(user?.role) === "admin";
 const DEFAULT_LANDING_LATENCY_TARGET = "https://www.gstatic.com/generate_204";
@@ -446,7 +446,9 @@ export const landingRouter = router({
           status: service.isEnabled ? "pending" : "disabled",
           statusMessage: service.isEnabled ? "等待 Agent 重建服务" : "服务保持停用",
         } : {}) });
-        return targetChanged ? updateLandingRuleReferences(id, { id, endpoint: input.endpoint, port: input.port }) : [];
+        // Even an unchanged save reconciles group children. This repairs older
+        // stale deployments and lets a failed post-commit sync be retried.
+        return targetChanged ? updateLandingRuleReferences(id, { id, endpoint: input.endpoint, port: input.port }) : getLandingRuleReferences(id);
       });
       await refreshLandingRuleAgents(rules);
       if (!service.isExternal && (rebuild || latencyTarget.host !== service.latencyTargetHost || latencyTarget.port !== Number(service.latencyTargetPort))) {
