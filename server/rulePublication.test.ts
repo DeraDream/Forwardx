@@ -88,7 +88,8 @@ test("durable publication reconciles edits, outages, credentials, disabled sourc
           const input=JSON.parse(options.body);calls.push(input);
           if(failNextSync){failNextSync=false;return new Response('{}',{status:503});}
           if(conflictNextSync){conflictNextSync=false;return Response.json({code:'SS_NODE_CONFLICT',nodeIds:[777,'888',-1,1.5],bound:true,msg:'ss://do-not-expose-leak-me'},{status:409});}
-          if(input.remove) nodes.delete(input.bindingId);
+          if(input.detach) nodes.delete(input.bindingId);
+          else if(input.remove) nodes.delete(input.bindingId);
           else if(input.pause){const n=nodes.get(input.bindingId);if(n)n.disabled=true;}
           else {const old=nodes.get(input.bindingId);nodes.set(input.bindingId,{...input,nodeId:old?.nodeId||nextNodeId++,subscriptionKeys:input.updateMemberships||!old?input.subscriptionKeys:old.subscriptionKeys});}
           data={nodeId:nodes.get(input.bindingId)?.nodeId||0};
@@ -120,6 +121,12 @@ test("durable publication reconciles edits, outages, credentials, disabled sourc
       const adoptedRecord=await pub.getRulePublication(42);assert.equal(adoptedRecord.nameOverride,'历史节点名称');assert.deepEqual(adoptedRecord.subscriptionKeys,['client:1','raw:2']);
       assert.equal(JSON.parse(await settings.getSetting('rulePublication:v1:42')).adopted,undefined);
       await pub.saveRulePublication(42,{enabled:true,nameOverride:adoptedRecord.nameOverride,subscriptionKeys:adoptedRecord.subscriptionKeys});assert.equal(calls.at(-1).initialPublish,false,'editing a bound node must not repeat historical adoption');
+      const beforeDetach=await pub.getRulePublication(42);
+      await assert.rejects(()=>pub.detachRulePublication(42,beforeDetach.nodeId+1),/关联状态已变化/);
+      failNextSync=true;await assert.rejects(()=>pub.detachRulePublication(42,beforeDetach.nodeId),/自动重试/);
+      assert.equal((await pub.getRulePublication(42)).detachPending,true);
+      await pub.reconcileRulePublications();assert.equal((await pub.getRulePublication(42)).enabled,false);assert.equal(calls.at(-1).detach,true);assert.equal(calls.at(-1).nodeId,beforeDetach.nodeId);
+      await pub.saveRulePublication(42,input);assert.equal(nodes.size,1);
       await runtime.executeRaw('DELETE FROM forward_rules WHERE id=42');await pub.reconcileRulePublications();assert.equal(nodes.size,0);assert.equal((await pub.getRulePublication(42)).enabled,false);
       await settings.setSetting('rulePublication:v1:999',JSON.stringify(first));
       await settings.setSetting('rulePublication:v1:1000',JSON.stringify({...first,ruleId:1000,bindingId:'invalid'}));

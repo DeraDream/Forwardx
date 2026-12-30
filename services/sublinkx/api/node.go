@@ -127,9 +127,6 @@ func NodeUpdadte(c *gin.Context) {
 		Newlink = replacement.Link
 	}
 	id := c.PostForm("id")
-	if nodeID, err := strconv.Atoi(id); err == nil && rejectManagedNodeMutation(c, nodeID) {
-		return
-	}
 	subscriptionIDs, updateSubscriptions, err := nodeSubscriptionIDs(c)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"msg": err.Error()})

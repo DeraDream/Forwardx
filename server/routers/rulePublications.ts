@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { adminProcedure, router } from "../_core/trpc";
 import * as db from "../db";
-import { getRulePublication, resolvePublicationMaterial, retryRulePublication, checkRulePublicationAdoption, pendingRulePublicationAdoption, confirmRulePublicationAdoption, cancelRulePublicationAdoption, type PublicationNodeState } from "../rulePublication";
+import { getRulePublication, resolvePublicationMaterial, retryRulePublication, checkRulePublicationAdoption, pendingRulePublicationAdoption, confirmRulePublicationAdoption, cancelRulePublicationAdoption, detachRulePublication, type PublicationNodeState } from "../rulePublication";
 import { requestSublinkPublication } from "../sublinkService";
 import { type PublicationTarget } from "../../shared/rulePublication";
 import { chainRangeForEdit, chainRangeInput } from "./chainRuleRange";
@@ -24,6 +24,7 @@ export const rulePublicationsRouter = router({
     const node = await requestSublinkPublication<PublicationNodeState>("state", undefined, input.ruleId, record.bindingId);
     return { ...record, status: record.enabled && !node && record.status === "synced" ? "pending" as const : record.status, nodeId: node?.nodeId, subscriptionKeys: !record.membershipsPending && node ? node.subscriptionKeys : record.subscriptionKeys };
   }),
+  detach: adminProcedure.input(z.object({ ruleId: z.number().int().positive(), nodeId: z.number().int().positive() })).mutation(({ input }) => detachRulePublication(input.ruleId, input.nodeId)),
   retry: adminProcedure.input(z.object({ ruleId: z.number().int().positive() })).mutation(async ({ input }) => {
     return retryRulePublication(input.ruleId);
   }),

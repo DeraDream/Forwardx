@@ -157,6 +157,8 @@ type publicationSync struct {
 	Link                 string   `json:"link"`
 	Disabled             bool     `json:"disabled"`
 	Remove               bool     `json:"remove"`
+	Detach               bool     `json:"detach"`
+	NodeID               int      `json:"nodeId"`
 	Pause                bool     `json:"pause"`
 	UpdateMemberships    bool     `json:"updateMemberships"`
 	InitialPublish       bool     `json:"initialPublish"`
@@ -255,6 +257,16 @@ func ForwardPublicationSync(c *gin.Context) {
 			if err != nil {
 				return err
 			}
+		}
+		if input.Detach {
+			if !exists {
+				return nil
+			}
+			if input.NodeID <= 0 || n.ID != input.NodeID || n.ForwardRuleID == nil || *n.ForwardRuleID != input.RuleID {
+				return fmt.Errorf("节点关联状态已变化，请刷新后重试")
+			}
+			mutated = true
+			return tx.Model(&n).Updates(map[string]interface{}{"forward_rule_id": nil, "forward_binding_id": nil, "forward_rule_name": "", "forward_rule_kind": "", "forward_group_name": ""}).Error
 		}
 		if input.Remove {
 			if !exists {

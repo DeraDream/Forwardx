@@ -142,20 +142,37 @@ func TestForwardPublicationUpsertMembershipAndManagedGuards(t *testing.T) {
 	if n.ID != originalID || n.Name != in.Name || n.Link != in.Link || *n.ForwardRuleID != 84 || n.ForwardGroupName != "广港链" {
 		t.Fatalf("source metadata not synchronized: %+v", n)
 	}
-	for _, path := range []string{"/update", "/disabled"} {
-		w := performNodeFormRequest(r, path, url.Values{"id": {strconv.Itoa(n.ID)}, "name": {"tampered"}, "link": {"ss://tampered"}, "disabled": {"true"}})
-		if w.Code != http.StatusConflict {
-			t.Fatalf("managed mutation allowed: %s %d", path, w.Code)
-		}
+	w := performNodeFormRequest(r, "/update", url.Values{"id": {strconv.Itoa(n.ID)}, "name": {"手动编辑"}, "link": {in.Link}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("managed node update failed: %d %s", w.Code, w.Body.String())
+	}
+	d.First(&n, originalID)
+	if n.Name != "手动编辑" || n.ForwardRuleID == nil || *n.ForwardRuleID != 84 {
+		t.Fatalf("managed node update lost changes or source: %+v", n)
+	}
+	w = performNodeFormRequest(r, "/disabled", url.Values{"id": {strconv.Itoa(n.ID)}, "disabled": {"true"}})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("managed disable allowed: %d", w.Code)
 	}
 	req := httptest.NewRequest(http.MethodDelete, "/delete?id="+strconv.Itoa(n.ID), nil)
-	w := httptest.NewRecorder()
+	w = httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict {
 		t.Fatal("managed deletion allowed")
 	}
+	if w := publicationJSON(t, r, "/sync", map[string]interface{}{"ruleId": 84, "bindingId": in.BindingID, "detach": true, "nodeId": n.ID + 1}); w.Code == 200 {
+		t.Fatal("detached the wrong node")
+	}
+	if w := publicationJSON(t, r, "/sync", map[string]interface{}{"ruleId": 84, "bindingId": in.BindingID, "detach": true, "nodeId": n.ID}); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	d.First(&n, originalID)
+	if n.ForwardRuleID != nil || n.ForwardBindingID != nil || n.Name != "手动编辑" {
+		t.Fatalf("detach did not preserve node or clear source: %+v", n)
+	}
+	assertSubscriptionNodeIDs(t, d, client.ID, []int{manual.ID, n.ID})
 	state := publicationJSON(t, r, "/state?ruleId=84&bindingId="+in.BindingID, nil)
-	if state.Code != 200 || !bytes.Contains(state.Body.Bytes(), []byte(`"nodeId":`)) {
+	if state.Code != 200 || !bytes.Contains(state.Body.Bytes(), []byte(`"data":null`)) {
 		t.Fatal(state.Body.String())
 	}
 }

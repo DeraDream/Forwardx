@@ -11,9 +11,9 @@ import { rulePublicationSchema, publicationAdoptionSchema, type PublicationAdopt
 import { resolveForwardChainRange } from "../shared/forwardChainRange";
 
 const PREFIX = "rulePublication:v1:";
-export type PublicationRecord = RulePublicationInput & { ruleId: number; bindingId: string; ruleCreatedAt: string; membershipsPending: boolean; status: "pending" | "synced" | "error"; nodeId?: number; error?: string; conflictNodeIds?: number[]; adoptionRequired?: PublicationAdoption; awaitingAdoption?: boolean };
+export type PublicationRecord = RulePublicationInput & { ruleId: number; bindingId: string; ruleCreatedAt: string; membershipsPending: boolean; status: "pending" | "synced" | "error"; detachPending?: boolean; nodeId?: number; error?: string; conflictNodeIds?: number[]; adoptionRequired?: PublicationAdoption; awaitingAdoption?: boolean };
 export type PublicationNodeState = { nodeId: number; name: string; subscriptionKeys: string[] } | null;
-const publicationMetadataSchema = z.object({ ruleId: z.number().int().positive(), bindingId: z.string().uuid(), ruleCreatedAt: z.string(), membershipsPending: z.boolean(), status: z.enum(["pending", "synced", "error"]), nodeId: z.number().int().positive().optional(), error: z.string().optional(), conflictNodeIds: z.array(z.number().int().positive()).max(20).optional(), adoptionRequired: publicationAdoptionSchema.optional(), awaitingAdoption:z.boolean().optional() });
+const publicationMetadataSchema = z.object({ ruleId: z.number().int().positive(), bindingId: z.string().uuid(), ruleCreatedAt: z.string(), membershipsPending: z.boolean(), status: z.enum(["pending", "synced", "error"]), detachPending: z.boolean().optional(), nodeId: z.number().int().positive().optional(), error: z.string().optional(), conflictNodeIds: z.array(z.number().int().positive()).max(20).optional(), adoptionRequired: publicationAdoptionSchema.optional(), awaitingAdoption:z.boolean().optional() });
 function parsePublicationRecord(text: string): PublicationRecord {
   const value = JSON.parse(text);
   return { ...rulePublicationSchema.parse(value), ...publicationMetadataSchema.parse(value) };
@@ -134,7 +134,10 @@ async function reconcileLocked(record: PublicationRecord, updateMemberships = fa
   try {
     const rule = await db.getForwardRuleById(record.ruleId) as any;
     const removed = !rule || rule.pendingDelete || publicationRuleIdentity(rule.createdAt) !== record.ruleCreatedAt;
-    if (!record.enabled || removed) {
+    if (record.detachPending) {
+      await requestSublinkPublication("sync", { ruleId: record.ruleId, bindingId: record.bindingId, detach: true, nodeId: record.nodeId });
+      record = { ...record, enabled: false, detachPending: false, nodeId: undefined, membershipsPending: false, status: "synced", error: undefined };
+    } else if (!record.enabled || removed) {
       await requestSublinkPublication("sync", { ruleId: record.ruleId, bindingId: record.bindingId, remove: true });
       record = { ...record, enabled: false, nodeId: undefined, membershipsPending: false, status: "synced", error: undefined, conflictNodeIds: undefined, adoptionRequired:undefined, adoptionToken:undefined, awaitingAdoption:undefined };
     } else {
@@ -167,7 +170,7 @@ async function reconcileLocked(record: PublicationRecord, updateMemberships = fa
       adoptionToken:error instanceof SublinkSSAdoptionRequired||error instanceof SublinkSSAdoptionChanged ? undefined : record.adoptionToken,
       awaitingAdoption:error instanceof SublinkSSAdoptionRequired||error instanceof SublinkSSAdoptionChanged ? true : undefined,
     };
-    if (!(error instanceof SublinkSSAdoptionRequired)&&!(error instanceof SublinkSSAdoptionChanged)) {
+    if (!record.detachPending && !(error instanceof SublinkSSAdoptionRequired)&&!(error instanceof SublinkSSAdoptionChanged)) {
       try { await requestSublinkPublication("sync", { ruleId: record.ruleId, bindingId: record.bindingId, pause: true }); } catch { /* retried by the worker */ }
     }
   }
@@ -229,6 +232,18 @@ export async function cancelRulePublicationAdoption(ruleId:number) {
   });
 }
 
+export async function detachRulePublication(ruleId: number, nodeId: number) {
+  return withKeyedTaskLock(`rule-publication:${ruleId}`, async () => {
+    const record = await getRulePublication(ruleId);
+    if (!record || record.nodeId !== nodeId || (!record.enabled && !record.detachPending)) throw new Error("节点关联状态已变化，请刷新后重试");
+    const pending: PublicationRecord = { ...record, enabled: false, detachPending: true, status: "pending" };
+    await setSetting(`${PREFIX}${ruleId}`, JSON.stringify(pending));
+    const result = await reconcileLocked(pending);
+    if (result.detachPending) throw new Error("取消关联失败，系统将自动重试");
+    return result;
+  });
+}
+
 export async function retryRulePublication(ruleId: number) {
   return withKeyedTaskLock(`rule-publication:${ruleId}`, async () => {
     const record = await getRulePublication(ruleId);
@@ -250,7 +265,7 @@ export async function reconcileRulePublications() {
     if (!key.startsWith(PREFIX) || !text) continue;
     let record: PublicationRecord;
     try { record = parsePublicationRecord(text); if (key !== `${PREFIX}${record.ruleId}`) continue; } catch { continue; }
-    if (!record.enabled && record.status === "synced") continue;
+    if (!record.enabled && !record.detachPending && record.status === "synced") continue;
     await withKeyedTaskLock(`rule-publication:${record.ruleId}`, async () => {
       const latest = await getRulePublication(record.ruleId);
       if (latest) await reconcileLocked(latest);

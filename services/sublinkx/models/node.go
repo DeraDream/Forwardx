@@ -194,9 +194,6 @@ func (n *Node) UpdateNode(New *Node) error {
 		if err := tx.First(&current, n.ID).Error; err != nil {
 			return err
 		}
-		if current.ForwardRuleID != nil {
-			return errors.New("此节点由关联转发维护，请前往源规则编辑")
-		}
 		previous, next := SSFingerprint(current.Link), SSFingerprint(New.Link)
 		if previous == nil || next == nil || *previous != *next {
 			matches, err := FindSSNodeMatches(tx, New.Link, n.ID)
