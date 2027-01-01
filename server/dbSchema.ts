@@ -47,6 +47,7 @@ export const MIGRATION_TABLES = [
   "tunnel_exit_nodes",
   "tunnel_hops",
   "forward_rule_tunnel_exits",
+  "forward_rule_extra_hops",
   "forward_rules",
   "forward_groups",
   "forward_group_members",
@@ -365,7 +366,7 @@ const tables: TableDef[] = [
       c("gostMode", "varchar", { length: 32, notNull: true, default: "direct" }), c("gostRelayHost", "text"), c("gostRelayPort", "int"),
       c("tunnelId", "int"), c("tunnelExitPort", "int"),
       c("forwardGroupId", "int"), c("forwardGroupRuleId", "int"), c("forwardGroupMemberId", "int"),
-      c("chainStartMemberId", "int"), c("chainEndMemberId", "int"),
+      c("forwardRuleExtraHopId", "int"), c("chainStartMemberId", "int"), c("chainEndMemberId", "int"),
       c("isForwardGroupTemplate", "bool", { notNull: true, default: false }),
       c("sourcePort", "int", { notNull: true }), c("targetIp", "text", { notNull: true }),
       c("targetPort", "int", { notNull: true }),
@@ -393,6 +394,16 @@ const tables: TableDef[] = [
       c("updatedAt", "epoch", { notNull: true, default: "now" }),
     ],
     indexes: [["hostId"], ["hostId", "createdAt"], ["hostId", "sourcePort", "pendingDelete", "isEnabled"], ["userId"], ["userId", "sortOrder"], ["userId", "createdAt"], ["userId", "pendingDelete", "createdAt"], ["tunnelId"], ["forwardGroupId"], ["forwardGroupId", "isForwardGroupTemplate", "pendingDelete"], ["forwardGroupRuleId"], ["forwardGroupRuleId", "pendingDelete"], ["forwardGroupMemberId"], ["forwardGroupMemberId", "pendingDelete"]],
+  },
+  {
+    name: "forward_rule_extra_hops",
+    columns: [
+      c("id", "id"), c("ruleId", "int", { notNull: true }), c("hostId", "int", { notNull: true }),
+      c("priority", "int", { notNull: true, default: 0 }),
+      c("createdAt", "epoch", { notNull: true, default: "now" }), c("updatedAt", "epoch", { notNull: true, default: "now" }),
+    ],
+    unique: [["ruleId", "hostId"]],
+    indexes: [["ruleId", "priority"], ["hostId"]],
   },
   {
     name: "forward_groups",

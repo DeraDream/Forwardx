@@ -742,6 +742,7 @@ const IMPORT_TABLE_ORDER = [
   "forward_groups",
   "forward_group_members",
   "forward_rules",
+  "forward_rule_extra_hops",
   "full_chains",
   "full_chain_nodes",
   "full_chain_traffic_counters",
@@ -1306,6 +1307,7 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
       row.targetRuleId = null; // Filled after all forward rule IDs have been mapped.
       row.forwardGroupId = mapOptionalId(maps, "forward_groups", source.forwardGroupId);
       row.forwardGroupRuleId = null;
+      row.forwardRuleExtraHopId = null; // Restored after rule-owned hops have been mapped.
       row.forwardGroupMemberId = mapOptionalId(maps, "forward_group_members", source.forwardGroupMemberId);
       row.chainStartMemberId = mapOptionalId(maps, "forward_group_members", source.chainStartMemberId);
       row.chainEndMemberId = mapOptionalId(maps, "forward_group_members", source.chainEndMemberId);
@@ -1315,6 +1317,11 @@ async function prepareImportRow(table: string, source: Record<string, any>, maps
       row.isRunning = false;
       row.pendingDelete = source.pendingDelete ?? false;
       return { row };
+
+    case "forward_rule_extra_hops":
+      row.ruleId = mapRequiredId(maps, "forward_rules", source.ruleId);
+      row.hostId = mapRequiredId(maps, "hosts", source.hostId);
+      return { row, existingWhere: { ruleId: row.ruleId, hostId: row.hostId } };
 
     case "forward_rule_tunnel_exits":
       row.ruleId = mapRequiredId(maps, "forward_rules", source.ruleId);
@@ -1720,6 +1727,7 @@ async function fixDeferredForwardGroupReferences(snapshot: MigrationSnapshot, ma
   const memberUpdates: Array<{ id: number; value: number }> = [];
   const ruleUpdates: Array<{ id: number; value: number }> = [];
   const targetUpdates: Array<{ id: number; value: number }> = [];
+  const extraHopUpdates: Array<{ id: number; value: number }> = [];
   const rulesMissingTarget: number[] = [];
   const errors: string[] = [];
   for (const group of sortedSnapshotRows(snapshot, "forward_groups")) {
@@ -1750,6 +1758,13 @@ async function fixDeferredForwardGroupReferences(snapshot: MigrationSnapshot, ma
     try {
       const forwardGroupRuleId = mapOptionalId(maps, "forward_rules", rule.forwardGroupRuleId);
       if (forwardGroupRuleId) ruleUpdates.push({ id: nextId, value: forwardGroupRuleId });
+      const extraHopId = mapOptionalId(maps, "forward_rule_extra_hops", rule.forwardRuleExtraHopId);
+      if (extraHopId) extraHopUpdates.push({ id: nextId, value: extraHopId });
+      else if (rule.forwardRuleExtraHopId && !rule.pendingDelete) {
+        rulesMissingTarget.push(nextId);
+        if (forwardGroupRuleId) rulesMissingTarget.push(forwardGroupRuleId);
+        errors.push(`forward_rules#${rule.id}: 追加中转节点未导入，已停用此规则`);
+      }
       const targetRuleId = mapOptionalId(maps, "forward_rules", rule.targetRuleId);
       if (targetRuleId) targetUpdates.push({ id: nextId, value: targetRuleId });
       else if (Number(rule.targetRuleId) > 0) {
@@ -1766,6 +1781,7 @@ async function fixDeferredForwardGroupReferences(snapshot: MigrationSnapshot, ma
     await updateMappedColumn("forward_group_members", "ruleId", memberUpdates);
     await updateMappedColumn("forward_rules", "forwardGroupRuleId", ruleUpdates);
     await updateMappedColumn("forward_rules", "targetRuleId", targetUpdates);
+    await updateMappedColumn("forward_rules", "forwardRuleExtraHopId", extraHopUpdates);
     for (const ids of chunkValues(rulesMissingTarget, MIGRATION_ID_BATCH_SIZE)) {
       const placeholders = ids.map(() => "?").join(", ");
       await executeRaw(`UPDATE ${quote("forward_rules")} SET ${quote("isEnabled")} = ? WHERE ${quote("id")} IN (${placeholders}) OR ${quote("forwardGroupRuleId")} IN (${placeholders})`, [normalizeValue(false), ...ids, ...ids]);

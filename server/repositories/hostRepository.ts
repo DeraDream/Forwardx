@@ -3,6 +3,7 @@ import { closeDeletedHostIncidents } from '../topologyIncidentLifecycle';
 import {
   agentTokens,
   forwardGroupMembers,
+  forwardRuleExtraHops,
   forwardRuleTunnelExits,
   forwardRules,
   hostGroupMembers,
@@ -665,8 +666,9 @@ export async function deleteHost(id: number) {
 async function hostHasLiveReferences(hostId: number) {
   const db = await getDb();
   if (!db) return true;
-  const [ruleBlockers, forwardGroupRows, tunnelRows, tunnelHopRows, tunnelExitRows, planRows, tokenRows] = await Promise.all([
+  const [ruleBlockers, extraHopRows, forwardGroupRows, tunnelRows, tunnelHopRows, tunnelExitRows, planRows, tokenRows] = await Promise.all([
     getHostRuleDeleteBlockers(hostId),
+    db.select({ count: sqlCountAll() }).from(forwardRuleExtraHops).where(eq(forwardRuleExtraHops.hostId, hostId)),
     db.select({ count: sqlCountAll() }).from(forwardGroupMembers).where(and(
       eq(forwardGroupMembers.memberType, "host"),
       eq(forwardGroupMembers.hostId, hostId),
@@ -679,6 +681,7 @@ async function hostHasLiveReferences(hostId: number) {
   ]);
   return ruleBlockers.ruleCount > 0
     || ruleBlockers.managedRuleCount > 0
+    || Number(extraHopRows[0]?.count) > 0
     || Number(forwardGroupRows[0]?.count) > 0
     || Number(tunnelRows[0]?.count) > 0
     || Number(tunnelHopRows[0]?.count) > 0

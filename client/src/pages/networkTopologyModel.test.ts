@@ -68,6 +68,24 @@ test("rule paths use their own selected hops even when another rule uses the sam
   assert.deepEqual(broken.paths, []);
 });
 
+test("rule-owned relay hops appear after the selected template and remain isolated to that rule", () => {
+  const chain = { id: 20, groupMode: "chain", members: [2, 3].map((hostId, priority) => ({ id: hostId, memberType: "host", hostId, priority, isEnabled: true })) };
+  const rules = [
+    { id: 1, forwardGroupId: 20, targetIp: "198.51.100.10", targetPort: 443, extraHostIds: [4, 5] },
+    { id: 2, forwardGroupId: 20, targetIp: "198.51.100.11", targetPort: 443 },
+    { id: 3, hostId: 1, targetRuleId: 1, targetIp: "192.0.2.2", targetPort: 31001 },
+  ];
+  const result = buildPhysicalPaths(rules, hosts, [], [chain], [], [], "all", "");
+  assert.deepEqual(result.paths.map(pathIds), [
+    ["host:2", "host:3", "host:4", "host:5", "target:198.51.100.10:443"],
+    ["host:2", "host:3", "target:198.51.100.11:443"],
+    ["host:1", "host:2", "host:3", "host:4", "host:5", "target:198.51.100.10:443"],
+  ]);
+  const invalid = buildPhysicalPaths([{ ...rules[0], extraHostIds: [3] }], hosts, [], [chain], [], [], "all", "");
+  assert.equal(invalid.incomplete, true);
+  assert.deepEqual(invalid.paths, []);
+});
+
 test("node picker merges an entry group's branches and highlights both when selected", () => {
   const rules = [
     { id: 99, name: "Po0-SGS", hostId: 1, forwardGroupId: 20, targetIp: "192.0.2.5", targetPort: 443 },

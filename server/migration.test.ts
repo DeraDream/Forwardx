@@ -378,7 +378,7 @@ test("incremental structured migration batches generated IDs and keeps valid rul
         hostId: 100,
         name: "incremental-rule-" + index,
         ...(index === 0 ? { forwardGroupId: 250, chainStartMemberId: 501, chainEndMemberId: 501, isForwardGroupTemplate: true }
-          : index === 1 ? { targetRuleId: 300 } : {}),
+          : index === 1 ? { targetRuleId: 300 } : index === 2 ? { hostId: 101, forwardGroupId: 250, forwardGroupRuleId: 300, forwardRuleExtraHopId: 900 } : {}),
         forwardType: "gost",
         protocol: index % 2 === 0 ? "tcp" : "udp",
         sourcePort: 16_000 + index,
@@ -405,6 +405,7 @@ test("incremental structured migration batches generated IDs and keeps valid rul
             { id: 501, groupId: 250, memberType: "host", hostId: 100, priority: 0 },
             { id: 502, groupId: 250, memberType: "host", hostId: 101, priority: 1 },
           ],
+          forward_rule_extra_hops: [{ id: 900, ruleId: 300, hostId: 101, priority: 0 }],
           forward_rules: [
             ...rules,
             { id: 99_999, hostId: 100, name: null, forwardType: "gost", protocol: "tcp", sourcePort: 30_000, targetIp: "invalid.example.com", targetPort: 443, userId: 10 },
@@ -439,6 +440,11 @@ test("incremental structured migration batches generated IDs and keeps valid rul
       assert.deepEqual(range, { chainStartMemberId: mappedAnchor.id, chainEndMemberId: mappedAnchor.id });
       const [ref] = await runtime.queryRaw('SELECT "targetRuleId" FROM forward_rules WHERE id = ?', [importedIds.forwardRules[301]]);
       assert.equal(ref.targetRuleId, firstRule.id);
+      const [extra] = await runtime.queryRaw('SELECT id, "ruleId", "hostId" FROM forward_rule_extra_hops');
+      assert.equal(extra.ruleId, firstRule.id);
+      assert.equal(extra.hostId, importedIds.hosts[101]);
+      const [extraChild] = await runtime.queryRaw('SELECT "forwardGroupRuleId", "forwardRuleExtraHopId" FROM forward_rules WHERE id = ?', [importedIds.forwardRules[302]]);
+      assert.deepEqual(extraChild, { forwardGroupRuleId: firstRule.id, forwardRuleExtraHopId: extra.id });
       assert.ok(Date.now() - startedAt < 15_000, "3,000-rule incremental migration exceeded 15 seconds");
     } finally {
       await runtime.closeDatabase();

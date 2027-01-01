@@ -76,6 +76,7 @@ import { handleHostAddressChanged, hostIngressAddress, refreshAgentsAffectedByHo
 import { isHostStatusOnline, notifyHostOnlineIfNeeded } from "./hostStatusNotifier";
 import { normalizeLinkProbeMethod, ruleLatencyProbeMethodForRule } from "@shared/latencyProbe";
 import { resolveForwardChainRange } from "@shared/forwardChainRange";
+import { resolveForwardChainWithExtraHops } from "@shared/forwardChainExtraHops";
 import { buildPluginHostAssetSyncActions } from "./repositories/pluginRepository";
 import {
   forwardRuleProtocols,
@@ -2336,6 +2337,7 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const forwardChainHostById = new Map<number, any>();
     const forwardChainGroupById = new Map<number, any>();
     const forwardChainChildrenByTemplateId = new Map<number, Promise<any[]>>();
+    const forwardChainExtrasByTemplateId = new Map<number, Promise<any[]>>();
     const getForwardChainHost = async (hostId: number) => {
       const id = Number(hostId);
       if (!Number.isFinite(id) || id <= 0) return null;
@@ -2365,12 +2367,21 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
     const resolveForwardChainTarget = async (rule: any) => {
       const groupId = Number(rule?.forwardGroupId || 0);
       const memberId = Number(rule?.forwardGroupMemberId || 0);
-      if (!groupId || !memberId || runtimeBool(rule.pendingDelete) || !runtimeBool(rule.isEnabled)) return null;
+      const extraId = Number(rule?.forwardRuleExtraHopId || 0);
+      const templateId = Number(rule?.forwardGroupRuleId || 0);
+      if (!groupId || (!memberId && !extraId) || !templateId || runtimeBool(rule.pendingDelete) || !runtimeBool(rule.isEnabled)) return null;
       const group = await getForwardChainGroup(groupId);
       if (String(group?.groupMode || "") !== "chain") return null;
-      const { members, entryGroupId, error } = resolveForwardChainRange(group, rule);
+      let extrasPromise = forwardChainExtrasByTemplateId.get(templateId);
+      if (!extrasPromise) {
+        extrasPromise = db.getForwardChainExtraHops([templateId]);
+        forwardChainExtrasByTemplateId.set(templateId, extrasPromise);
+      }
+      const path = resolveForwardChainWithExtraHops(group, rule, await extrasPromise);
+      const { entryGroupId, error } = path;
       if (error) return null;
-      const memberIdx = members.findIndex((member: any) => Number(member.id) === memberId);
+      const members = path.nodes.map(node => node.kind === "template" ? node.member : { ...node.member, extraHopId: node.member.id, memberType: "host" });
+      const memberIdx = members.findIndex((member: any) => extraId ? Number(member.extraHopId) === extraId : !member.extraHopId && Number(member.id) === memberId);
       if (memberIdx < 0) return null;
       const currentMember = members[memberIdx] as any;
       if (memberIdx === 0 && Number(rule.hostId || 0) !== Number(currentMember.hostId || 0)) {
@@ -2409,12 +2420,10 @@ agentRouter.post("/api/agent/heartbeat", async (req: Request, res: Response) => 
       const nextHost = await getForwardChainHost(Number(nextMember.hostId));
       const targetIp = chainMemberAddress(nextMember, nextHost);
       const childRules = await getForwardChainChildren(Number(rule.forwardGroupRuleId || 0));
-      const targetPort = selectForwardChainListenerPort(
-        childRules,
-        nextMember.id,
-        nextMember.hostId,
-        rule.targetPort,
-      );
+      const targetPort = nextMember.extraHopId
+        ? Number(childRules.find((child: any) => Number(child.forwardRuleExtraHopId) === Number(nextMember.extraHopId)
+          && Number(child.hostId) === Number(nextMember.hostId) && !runtimeBool(child.pendingDelete))?.sourcePort || 0)
+        : selectForwardChainListenerPort(childRules, nextMember.id, nextMember.hostId, rule.targetPort);
       if (!targetIp || targetPort <= 0) return null;
       const forcedResolved = dnsChangedIpByHost.get(String(targetIp).toLowerCase());
       const resolvedTargetIp = forcedResolved || await resolveTargetIpCached(Number(rule.id), targetIp);

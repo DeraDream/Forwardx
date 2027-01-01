@@ -108,6 +108,7 @@ test("pending rule cleanup never remains an active host delete blocker", () => {
 
     await runtime.connectDatabase({ type: "sqlite", sqlite: { path: process.env.FORWARDX_TEST_DB } });
     await runtime.executeRaw('CREATE TABLE "tcping_latest" ("ruleId" INTEGER PRIMARY KEY, "hostId" INTEGER)');
+    await runtime.executeRaw('CREATE TABLE "forward_rule_extra_hops" ("id" INTEGER PRIMARY KEY, "ruleId" INTEGER NOT NULL, "hostId" INTEGER NOT NULL)');
     await runtime.executeRaw('CREATE TABLE "users" ("id" INTEGER PRIMARY KEY, "username" TEXT NOT NULL, "name" TEXT)');
     await runtime.executeRaw('CREATE TABLE "forward_groups" ("id" INTEGER PRIMARY KEY, "groupMode" TEXT NOT NULL)');
     await runtime.executeRaw('CREATE TABLE "forward_group_members" ("id" INTEGER PRIMARY KEY, "groupId" INTEGER NOT NULL, "memberType" TEXT NOT NULL, "hostId" INTEGER, "priority" INTEGER NOT NULL, "ruleId" INTEGER, "updatedAt" INTEGER)');

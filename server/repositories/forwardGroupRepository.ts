@@ -1,7 +1,10 @@
 import { isIP } from "node:net";
+import { resolveForwardChainWithExtraHops } from "../../shared/forwardChainExtraHops";
+import { extraChainFailureCode, logExtraChainEvent } from "../forwardChainExtraLog";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import {
   forwardGroupEvents,
+  forwardRuleExtraHops,
   forwardGroupMembers,
   forwardGroups,
   forwardRules,
@@ -10,6 +13,7 @@ import {
   userForwardGroupPermissions,
   type ForwardGroup,
   type ForwardGroupMember,
+  type ForwardRuleExtraHop,
   type ForwardRule,
   type InsertForwardGroup,
   type InsertForwardGroupMember,
@@ -846,6 +850,7 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
       forwardGroupId: forwardRules.forwardGroupId,
       forwardGroupRuleId: forwardRules.forwardGroupRuleId,
       forwardGroupMemberId: forwardRules.forwardGroupMemberId,
+      forwardRuleExtraHopId: forwardRules.forwardRuleExtraHopId,
       isEnabled: forwardRules.isEnabled,
       isRunning: forwardRules.isRunning,
       pendingDelete: forwardRules.pendingDelete,
@@ -857,6 +862,8 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
       isNotNull(forwardRules.forwardGroupRuleId),
       eq(forwardRules.pendingDelete, false),
     )) : [];
+  const extraHops = options.includeRuntime && templateRules.length ? await db.select().from(forwardRuleExtraHops)
+    .where(inArray(forwardRuleExtraHops.ruleId, templateRules.map((rule: any) => rule.id))) : [];
   const templateCountByGroup = new Map<number, number>();
   for (const rule of templateRules as any[]) {
     const groupId = Number(rule.forwardGroupId || 0);
@@ -923,6 +930,7 @@ export async function getForwardGroups(userId?: number, options: { includeRuntim
         entryMembers,
         templateRules: templatesByGroupId.get(groupId) || [],
         childRules: childrenByGroupId.get(groupId) || [],
+        extraHops,
       })
       : null;
     return {
@@ -978,7 +986,7 @@ export async function getForwardGroupRuntimeForTemplates(rules: readonly Runtime
   const entryGroupIds = memberGroupIds.filter(id => !groupIds.includes(id));
   const [members, children, enabledEntryGroups]: [
     Pick<ForwardGroupMember, "id" | "groupId" | "hostId" | "isEnabled" | "priority">[],
-    Pick<ForwardRule, "hostId" | "forwardGroupId" | "forwardGroupRuleId" | "forwardGroupMemberId" | "isEnabled" | "isRunning">[],
+    Pick<ForwardRule, "hostId" | "forwardGroupId" | "forwardGroupRuleId" | "forwardGroupMemberId" | "forwardRuleExtraHopId" | "isEnabled" | "isRunning">[],
     Array<{ id: number }>,
   ] = await Promise.all([
     database.select({
@@ -989,6 +997,7 @@ export async function getForwardGroupRuntimeForTemplates(rules: readonly Runtime
     database.select({
       hostId: forwardRules.hostId, forwardGroupId: forwardRules.forwardGroupId,
       forwardGroupRuleId: forwardRules.forwardGroupRuleId, forwardGroupMemberId: forwardRules.forwardGroupMemberId,
+      forwardRuleExtraHopId: forwardRules.forwardRuleExtraHopId,
       isEnabled: forwardRules.isEnabled, isRunning: forwardRules.isRunning,
     }).from(forwardRules).where(and(
       inArray(forwardRules.forwardGroupRuleId, templates.map((rule) => rule.id)),
@@ -999,6 +1008,7 @@ export async function getForwardGroupRuntimeForTemplates(rules: readonly Runtime
       inArray(forwardGroups.id, entryGroupIds), eq(forwardGroups.groupMode, "entry"), eq(forwardGroups.isEnabled, true),
     )) : [],
   ]);
+  const extraHops = await database.select().from(forwardRuleExtraHops).where(inArray(forwardRuleExtraHops.ruleId, templates.map(rule => rule.id)));
   const enabledEntryGroupIds = new Set(enabledEntryGroups.map(group => group.id));
   for (const group of groups) {
     const summary = summarizeForwardGroupRuntime({
@@ -1007,6 +1017,7 @@ export async function getForwardGroupRuntimeForTemplates(rules: readonly Runtime
       entryMembers: enabledEntryGroupIds.has(Number(group.entryGroupId)) ? members.filter(member => member.groupId === group.entryGroupId) : [],
       templateRules: templates.filter((rule) => rule.forwardGroupId === group.id),
       childRules: children.filter((rule) => rule.forwardGroupId === group.id),
+      extraHops,
     });
     for (const status of summary.ruleStatuses) byRuleId.set(status.templateRuleId, status);
   }
@@ -1322,6 +1333,7 @@ type ForwardGroupChainProbeOptions = {
   method?: LinkProbeMethod;
   sourcePort?: number;
   listenerPorts?: ReadonlyMap<string, number>;
+  extraHops?: ForwardRuleExtraHop[];
 };
 
 function forwardChainListenerKey(memberId: unknown, hostId: unknown) {
@@ -1333,7 +1345,8 @@ function forwardChainListenerPort(
   member: any,
   fallback: number,
 ) {
-  const port = Number(listenerPorts?.get(forwardChainListenerKey(member?.id, member?.hostId)) || 0);
+  const key = member?.extraHopId ? `extra:${Number(member.extraHopId)}:${Number(member.hostId)}` : forwardChainListenerKey(member?.id, member?.hostId);
+  const port = Number(listenerPorts?.get(key) || 0);
   return port > 0 ? port : fallback;
 }
 
@@ -1379,9 +1392,14 @@ async function buildForwardGroupChainProbes(
 ) {
   const template = options.templateRule as any;
   const path = resolveForwardChainRange({ ...group, members: (group.members || []) as ForwardGroupMember[] }, template);
-  const members = path.members;
   const hasExternalEntry = entryMembers.length > 0;
-  if (path.error || (path.entryGroupId && !hasExternalEntry)) return [] as ForwardGroupChainProbe[];
+  const extended = resolveForwardChainWithExtraHops({ ...group, members: (group.members || []) as ForwardGroupMember[] }, template,
+    options.extraHops || [], path.entryGroupId ? entryMembers.map(member => Number(member.hostId)) : []);
+  if (path.error || extended.error || (path.entryGroupId && !hasExternalEntry)) return [] as ForwardGroupChainProbe[];
+  const members: any[] = extended.nodes.map(node => node.kind === "template" ? node.member : {
+    ...node.member, extraHopId: node.member.id, memberType: "host", isEnabled: true,
+  });
+  if (options.listenerPorts && members.some(member => member.extraHopId && !options.listenerPorts!.has(`extra:${member.extraHopId}:${member.hostId}`))) return [] as ForwardGroupChainProbe[];
 
   const probes: ForwardGroupChainProbe[] = [];
   const sourcePort = Number(options.sourcePort ?? template?.sourcePort ?? 0);
@@ -1488,15 +1506,20 @@ export async function getForwardGroupChainProbes(groupId: number, options: Forwa
   const template = options.templateRule || (options.includeFinalTarget ? await getForwardGroupPrimaryTemplateRule(groupId) : null) as any;
   const path = resolveForwardChainRange({ ...group, members: (group.members || []) as ForwardGroupMember[] }, template);
   if (path.error) return [] as ForwardGroupChainProbe[];
-  const members = path.members;
   const entryMembers = await chainEntryMembers(group, template);
+  const extraHops = template?.id ? await getForwardChainExtraHops([Number(template.id)]) : [];
+  const extended = resolveForwardChainWithExtraHops(group, template, extraHops, path.entryGroupId ? entryMembers.map(member => Number(member.hostId)) : []);
+  if (extended.error) return [] as ForwardGroupChainProbe[];
+  const members = extended.nodes.map(node => node.member);
   const listenerPorts = new Map<string, number>();
   const templateId = Number(template?.id || 0);
   if (templateId > 0) {
     const childRules = await getForwardGroupChildRulesForTemplate(templateId);
     for (const child of childRules as any[]) {
       if (dbBool(child?.pendingDelete)) continue;
-      const key = forwardChainListenerKey(child?.forwardGroupMemberId, child?.hostId);
+      const key = child?.forwardRuleExtraHopId
+        ? `extra:${Number(child.forwardRuleExtraHopId)}:${Number(child.hostId)}`
+        : forwardChainListenerKey(child?.forwardGroupMemberId, child?.hostId);
       const port = Number(child?.sourcePort || 0);
       if (port > 0 && !listenerPorts.has(key)) listenerPorts.set(key, port);
     }
@@ -1510,6 +1533,7 @@ export async function getForwardGroupChainProbes(groupId: number, options: Forwa
   return buildForwardGroupChainProbes(groupId, group, entryMembers, hostById, {
     ...options,
     templateRule: template,
+    extraHops,
     listenerPorts,
   });
 }
@@ -2061,11 +2085,11 @@ export async function getForwardGroupRuleEntryHostIds(groupId: number, range?: F
     .sort((left, right) => left - right);
 }
 
-async function existingChildRule(templateRuleId: number, memberId: number, hostId?: number | null, activeOnly = false) {
+async function existingChildRule(templateRuleId: number, memberId: number, hostId?: number | null, activeOnly = false, extraHopId?: number) {
   const db = await getDb();
   const conds: any[] = [
     eq(forwardRules.forwardGroupRuleId, templateRuleId),
-    eq(forwardRules.forwardGroupMemberId, memberId),
+    extraHopId ? eq(forwardRules.forwardRuleExtraHopId, extraHopId) : eq(forwardRules.forwardGroupMemberId, memberId),
   ];
   if (activeOnly) conds.push(eq(forwardRules.pendingDelete, false));
   if (hostId) conds.push(eq(forwardRules.hostId, Number(hostId)));
@@ -3055,7 +3079,7 @@ async function reserveChainMemberListenerPort(
   options: Pick<SyncForwardGroupRulesOptions, "createMissing"> = {},
   retiredRuleIds: readonly number[] = [],
 ) {
-  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), hostId, true);
+  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), hostId, true, member.extraHopId);
   if (!dbBool(templateRule?.isEnabled) || (!existing && options.createMissing === false)) return null;
   const entry = await entryPortPolicyForMember(member);
   if (entry.hostId !== hostId) throw new Error("Port forwarding chain member host changed during allocation");
@@ -3106,7 +3130,7 @@ async function ensureChainRuleForTemplate(
   const sourceMember = overrides.sourceMember || member;
   if (sourceMember.memberType !== "host") throw new Error("Port forwarding chain only supports host members");
   const sourceHostId = Number(overrides.sourceHost?.id || sourceMember.hostId || 0);
-  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), sourceHostId, true);
+  const existing = await existingChildRule(Number(templateRule.id), Number(member.id), sourceHostId, true, member.extraHopId);
   if (!existing && options.createMissing === false) return null;
   const enabled = dbBool(group?.isEnabled)
     && dbBool(templateRule?.isEnabled)
@@ -3172,7 +3196,8 @@ async function ensureChainRuleForTemplate(
     tunnelExitPort: null,
     forwardGroupId: Number(group.id),
     forwardGroupRuleId: Number(templateRule.id),
-    forwardGroupMemberId: Number(member.id),
+    forwardGroupMemberId: member.extraHopId ? null : Number(member.id),
+    forwardRuleExtraHopId: member.extraHopId ?? null,
     chainStartMemberId: templateRule.chainStartMemberId ?? null,
     chainEndMemberId: templateRule.chainEndMemberId ?? null,
     isForwardGroupTemplate: false,
@@ -3248,7 +3273,7 @@ async function ensureChainRuleForTemplate(
     await executeRaw(`UPDATE ${q("forward_rule_traffic_redirects")} SET ${q("targetRuleId")} = ? WHERE ${q("targetRuleId")} = ?`, [ruleId, replacedListenerId]);
     await insertAndGetId("forward_rule_traffic_redirects", {
       sourceRuleId: replacedListenerId, targetRuleId: ruleId, parentRuleId: Number(templateRule.id),
-      groupId: Number(group.id), memberId: Number(member.id), hostId, wasAccounting,
+      groupId: Number(group.id), memberId: member.extraHopId ? 0 : Number(member.id), hostId, wasAccounting,
     });
   }
   if (!options.deferRefresh) await refreshRuleEndpoints({ ...payload, id: ruleId }, "forward-chain-child-created");
@@ -3267,15 +3292,61 @@ async function removeStaleForwardGroupChildRules(
   for (const child of childRules as any[]) {
     const templateId = Number(child.forwardGroupRuleId);
     if ((options.templateRuleId && options.templateRuleId !== templateId) || unavailableTemplateIds.has(templateId)) continue;
-    const childKey = `${Number(child.forwardGroupRuleId)}:${Number(child.forwardGroupMemberId)}:${Number(child.hostId)}`;
+    const identity = child.forwardRuleExtraHopId ? `extra-${child.forwardRuleExtraHopId}` : Number(child.forwardGroupMemberId);
+    const childKey = `${templateId}:${identity}:${Number(child.hostId)}`;
     if (
-      !liveMemberIds.has(Number(child.forwardGroupMemberId))
+      (!child.forwardRuleExtraHopId && !liveMemberIds.has(Number(child.forwardGroupMemberId)))
       || !liveTemplateIds.has(Number(child.forwardGroupRuleId))
       || !liveChildKeys.has(childKey)
     ) {
       await removeManagedRule(Number(child.id), options);
     }
   }
+}
+
+export async function hasForwardChainExtraHostReferences(hostId: number) {
+  const db = await getDb();
+  const rows = await db.select({ id: forwardRuleExtraHops.id }).from(forwardRuleExtraHops).where(eq(forwardRuleExtraHops.hostId, hostId)).limit(1);
+  return rows.length > 0;
+}
+
+export async function getForwardChainExtraHops(ruleIds: number[]): Promise<ForwardRuleExtraHop[]> {
+  const result: ForwardRuleExtraHop[] = [];
+  const db = await getDb();
+  for (let offset = 0; offset < ruleIds.length; offset += 400) {
+    const rows = await db.select().from(forwardRuleExtraHops).where(inArray(forwardRuleExtraHops.ruleId, ruleIds.slice(offset, offset + 400))).orderBy(asc(forwardRuleExtraHops.priority), asc(forwardRuleExtraHops.id));
+    result.push(...rows);
+  }
+  return result;
+}
+
+export async function getForwardChainExtraHostIds(ruleIds: number[]) {
+  const result = new Map<number, number[]>();
+  for (const row of await getForwardChainExtraHops(ruleIds)) {
+    if (!result.has(row.ruleId)) result.set(row.ruleId, []);
+    result.get(row.ruleId)!.push(row.hostId);
+  }
+  return result;
+}
+
+/** Internal mutation: the caller authorizes hosts and holds the group's sync transaction. */
+export async function replaceForwardChainExtraHops(ruleId: number, hostIds: readonly number[]) {
+  if (!isDatabaseTransactionActive()) throw new Error("追加节点必须在规则同步事务内更新");
+  if (hostIds.length > 5 || new Set(hostIds).size !== hostIds.length || hostIds.some(id => !Number.isSafeInteger(id) || id <= 0)) {
+    throw new Error("最多追加五台不同的中转主机");
+  }
+  const db = await getDb();
+  const current: ForwardRuleExtraHop[] = await db.select().from(forwardRuleExtraHops).where(eq(forwardRuleExtraHops.ruleId, ruleId));
+  const byHost = new Map(current.map(row => [row.hostId, row]));
+  const oldHostIds = [...current].sort((a, b) => a.priority - b.priority || a.id - b.id).map(row => row.hostId);
+  const removed = current.filter(row => !hostIds.includes(row.hostId));
+  if (removed.length) await db.delete(forwardRuleExtraHops).where(inArray(forwardRuleExtraHops.id, removed.map(row => row.id)));
+  for (const [priority, hostId] of hostIds.entries()) {
+    const existing = byHost.get(hostId);
+    if (!existing) await db.insert(forwardRuleExtraHops).values({ ruleId, hostId, priority });
+    else if (existing.priority !== priority) await db.update(forwardRuleExtraHops).set({ priority, updatedAt: nowDate() }).where(eq(forwardRuleExtraHops.id, existing.id));
+  }
+  await afterDatabaseCommit(() => logExtraChainEvent("info", "changed", { ruleId, oldHostIds, newHostIds: [...hostIds] }));
 }
 
 export async function retireForwardGroupTemplateChildren(templateRuleId: number) {
@@ -3383,31 +3454,43 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
 
   const liveMemberIds = new Set(members.map(member => Number(member.id)));
   const liveTemplateIds = new Set(templates.map(rule => rule.id));
-  const chainPaths = new Map<number, { members: ForwardGroupMember[]; entryMembers: any[] }>();
+  type RuntimeChainMember = ForwardGroupMember | { id: number; extraHopId: number; hostId: number; memberType: "host"; isEnabled: true };
+  const chainPaths = new Map<number, { members: RuntimeChainMember[]; entryMembers: any[] }>();
 
   if (groupMode === "chain") {
     const liveChildKeys = new Set<string>();
     const unavailableTemplateIds = new Set<number>();
     const inheritedEntries = await chainEntryMembers(group);
+    const extraRows: ForwardRuleExtraHop[] = syncTemplates.length ? await db.select().from(forwardRuleExtraHops)
+      .where(inArray(forwardRuleExtraHops.ruleId, syncTemplates.map(template => template.id))) : [];
+    const extrasByRule = new Map<number, typeof extraRows>();
+    for (const row of extraRows) {
+      const rows = extrasByRule.get(row.ruleId);
+      if (rows) rows.push(row); else extrasByRule.set(row.ruleId, [row]);
+    }
     for (const template of syncTemplates) {
-      const path = resolveForwardChainRange<ForwardGroupMember>({ ...group, members }, template);
-      const entryMembers = path.entryGroupId ? inheritedEntries : [];
+      const entryMembers = forwardChainEntryGroupId(group, template) ? inheritedEntries : [];
+      const path = resolveForwardChainWithExtraHops({ ...group, members }, template, extrasByRule.get(template.id) ?? [], entryMembers.map(entry => Number(entry.hostId)));
       if (path.error || (path.entryGroupId && !entryMembers.length)) {
         if (options.requireValidChainPath) throw new Error(path.error || "关联入口组没有可用入口");
         unavailableTemplateIds.add(template.id);
         continue; // Keep saved selections for repair; never fall back to another route.
       }
-      const first = path.members[0];
-      const chainHostIds = new Set(path.members.map(member => Number(member.hostId)));
+      const routeMembers: RuntimeChainMember[] = path.nodes.map(node => node.kind === "template" ? node.member : {
+        id: node.member.id, extraHopId: node.member.id, hostId: node.member.hostId, memberType: "host", isEnabled: true,
+      });
+      const first = routeMembers[0];
+      const chainHostIds = new Set(routeMembers.map(member => Number(member.hostId)));
       for (const entryMember of entryMembers) {
         const hostId = Number(entryMember.hostId || 0);
         if (chainHostIds.has(hostId)) throw new Error("Entry group host cannot also be used inside the port forwarding chain");
         if (hostId > 0) liveChildKeys.add(`${template.id}:${first.id}:${hostId}`);
       }
-      for (const member of path.members) {
-        if (member.hostId) liveChildKeys.add(`${template.id}:${member.id}:${member.hostId}`);
+      for (const member of routeMembers) {
+        const identity = "extraHopId" in member ? `extra-${member.extraHopId}` : member.id;
+        if (member.hostId) liveChildKeys.add(`${template.id}:${identity}:${member.hostId}`);
       }
-      chainPaths.set(template.id, { members: path.members, entryMembers });
+      chainPaths.set(template.id, { members: routeMembers, entryMembers });
     }
     if (unavailableTemplateIds.size) {
       const ids = [...unavailableTemplateIds];
@@ -3449,7 +3532,7 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
         const existingListeners = await Promise.all(activeChainMembers.map(async (member: any) => {
           const hostId = await memberEntryHostId(member);
           return hostId > 0
-            ? existingChildRule(Number(template.id), Number(member.id), hostId, true)
+            ? existingChildRule(Number(template.id), Number(member.id), hostId, true, member.extraHopId)
             : null;
         }));
         if (existingListeners.some((listener) => !listener)) continue;
@@ -3513,6 +3596,13 @@ async function syncForwardGroupRulesUnlocked(groupId: number, options: SyncForwa
       } finally {
         await afterDatabaseTransactionSettled(() => releaseHostPortReservations(chainPortReservations));
       }
+      if (options.requireValidChainPath && activeChainMembers.some(member => "extraHopId" in member)) {
+        const listeners = ((await getForwardGroupChildRulesForTemplate(template.id)) as ForwardRule[]).filter(row => !dbBool(row.pendingDelete))
+          .map(row => ({ hostId: Number(row.hostId), ruleId: Number(row.id), sourcePort: Number(row.sourcePort) }));
+        const routeHostIds = [...entryMembers.map(member => Number(member.hostId)), ...activeChainMembers.map(member => Number(member.hostId))];
+        const landingServiceId = Number(template.targetLandingServiceId || 0);
+        await afterDatabaseCommit(() => logExtraChainEvent("info", "planned", { groupId, ruleId: template.id, routeHostIds, listeners, landingServiceId, protocol: String(template.protocol || "") }));
+      }
     } else {
       for (const member of members) {
         const ruleId = await ensureMemberRuleForTemplate(group, template, member, options);
@@ -3565,14 +3655,21 @@ export async function withForwardGroupSyncTransaction<T>(
   if (isDatabaseTransactionActive()) {
     throw new Error("Forward group sync transaction must start before a database transaction");
   }
-  return withKeyedTaskLock(`forward-group-sync:${groupId}`, () => withDatabaseTransaction(async () => {
-    const result = await work();
-    const { templateIdFromResult, beforeCommit, ...syncOptions } = options;
-    if (templateIdFromResult) syncOptions.templateRuleId = templateIdFromResult(result);
-    await syncForwardGroupRulesWithLockHeld(groupId, syncOptions);
-    await beforeCommit?.(result);
-    return result;
-  }));
+  let attemptedRuleId = Number(options.templateRuleId || 0);
+  try {
+    return await withKeyedTaskLock(`forward-group-sync:${groupId}`, () => withDatabaseTransaction(async () => {
+      const result = await work();
+      const { templateIdFromResult, beforeCommit, ...syncOptions } = options;
+      if (templateIdFromResult) syncOptions.templateRuleId = templateIdFromResult(result);
+      attemptedRuleId = Number(syncOptions.templateRuleId || 0);
+      await syncForwardGroupRulesWithLockHeld(groupId, syncOptions);
+      await beforeCommit?.(result);
+      return result;
+    }));
+  } catch (error) {
+    if (options.requireValidChainPath) logExtraChainEvent("warn", "save_failed", { groupId, ruleId: attemptedRuleId, reason: extraChainFailureCode(error) });
+    throw error;
+  }
 }
 
 export async function syncForwardGroupRules(groupId: number, options: SyncForwardGroupRulesOptions = {}) {

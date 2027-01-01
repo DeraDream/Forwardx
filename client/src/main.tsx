@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import superjson from "superjson";
 import App from "./App";
 import { mobileAuth } from "./lib/mobileAuth";
+import "./mobile-admin/mobile-admin.css";
 import "./index.css";
 
 const LOGIN_EXPIRED_NOTICE = "登录状态已失效，请重新登录";

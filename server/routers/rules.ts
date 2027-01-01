@@ -9,11 +9,13 @@ import { canUseForwardRuleResource, getLinkAccessScope } from "../linkAccessView
 import { isManagedForwardGroupChildRule } from "../forwardRuleVisibility";
 
 async function withRuleResourceAccess<T extends any>(value: T, user: { id: number; role: string }): Promise<T> {
-  if (user.role === "admin") return value;
-  const scope = await getLinkAccessScope(user);
+  const rows = Array.isArray(value) ? value : Array.isArray((value as any)?.items) ? (value as any).items : [value];
+  const extras = await db.getForwardChainExtraHostIds(rows.filter((row: any) => row?.isForwardGroupTemplate).map((row: any) => Number(row.id)));
+  const scope = user.role === "admin" ? null : await getLinkAccessScope(user);
   const decorate = (rule: any) => ({
     ...rule,
-    resourceAccessAllowed: canUseForwardRuleResource(rule, scope),
+    ...(scope ? { resourceAccessAllowed: canUseForwardRuleResource({ ...rule, extraHostIds: extras.get(Number(rule.id)) ?? [] }, scope) } : {}),
+    ...(rule.isForwardGroupTemplate ? { extraHostIds: extras.get(Number(rule.id)) ?? [] } : {}),
   });
   if (Array.isArray(value)) return value.map(decorate) as T;
   if (value && Array.isArray((value as any).items)) {

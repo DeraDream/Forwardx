@@ -117,6 +117,23 @@ test("rule-local chain ranges drive listeners, references, port policy, status a
   assert.ok((await gateForwardRulesForRuntime(ownedChildren)).every(row => !row.isEnabled));
   await admin.toggle({ id: owned.id, isEnabled: false });
 
+  await insert("user_host_permissions", { userId: 2, hostId: 16 });
+  clearLinkAccessScopeCache();
+  const usedAt11 = await db.getUsedPortsOnHost(11, undefined, "udp");
+  const userPort = Array.from({ length: 99 }, (_, index) => 31001 + index).find(port => !usedAt11.has(port))!;
+  const extraOwned = await user.create({ ...defaults, name: "authorized extra", sourcePort: userPort, extraHostIds: [16] });
+  const extraOwnedChildren = await children(extraOwned.id);
+  assert.ok((await gateForwardRulesForRuntime(extraOwnedChildren)).every(row => row.isEnabled));
+  const entryProbes = await db.getForwardGroupChainProbes(chain, { includeFinalTarget: true, templateRule: await getRule(extraOwned.id) });
+  assert.deepEqual(entryProbes.map(probe => [probe.fromHostId, probe.toHostId]), [[11, 12], [12, 13], [13, 14], [14, 15], [15, 16], [16, null]]);
+  await runtime.executeRaw('DELETE FROM "user_host_permissions" WHERE "userId" = 2 AND "hostId" = 16');
+  clearLinkAccessScopeCache();
+  assert.ok((await gateForwardRulesForRuntime(extraOwnedChildren)).every(row => !row.isEnabled), "revocation must disable every hop, not just the extra host");
+  assert.equal((await user.getById({ id: extraOwned.id }) as any).resourceAccessAllowed, false);
+  await user.update({ id: extraOwned.id, extraHostIds: [] });
+  assert.deepEqual((await user.getById({ id: extraOwned.id }) as any).extraHostIds, []);
+  await admin.toggle({ id: extraOwned.id, isEnabled: false });
+
   const selected = { forwardGroupId: chain, chainStartMemberId: b, chainEndMemberId: c, excludeRuleId: q.id, protocol: "udp" as const };
   assert.equal((await admin.checkPort({ ...selected, sourcePort: q.sourcePort })).used, true);
   await assert.rejects(() => admin.update({ id: q.id, chainStartMemberId: b, chainEndMemberId: c }), /used|占用/);
@@ -506,4 +523,119 @@ test("rule-local chain ranges drive listeners, references, port policy, status a
     "a live business rule keeps its in-flight traffic redirects beyond the journal retention");
   assert.equal(await adminEvents.deployment({ id: q.id }), null);
   assert.equal(Number((await runtime.queryRaw('SELECT COUNT(*) AS count FROM "forward_rule_deployment_tasks"'))[0].count), 0);
+
+  // Extend only Q's selected template. Reordering must reuse listeners, while
+  // removing a hop must retire its port rather than releasing it immediately.
+  const replaceExtras = (ids: number[]) => admin.update({ id: q.id, extraHostIds: ids });
+  await replaceExtras([16, 17]);
+  const listeners = async () => new Map((await children(q.id)).map(row => [row.hostId, row]));
+  assert.deepEqual((await admin.getById({ id: q.id }) as any).extraHostIds, [16, 17]);
+  const extended = await listeners();
+  assert.equal(extended.get(16)?.forwardGroupMemberId, null);
+  assert.ok(extended.get(16)?.forwardRuleExtraHopId);
+  assert.deepEqual([extended.get(15)?.targetIp, extended.get(15)?.targetPort], [ip(16), extended.get(16)?.sourcePort]);
+  assert.deepEqual([extended.get(16)?.targetIp, extended.get(16)?.targetPort], [ip(17), extended.get(17)?.sourcePort]);
+  assert.deepEqual([extended.get(17)?.targetIp, extended.get(17)?.targetPort], [ip(18), 36123]);
+  const extraProbes = await db.getForwardGroupChainProbes(otherChain, { includeFinalTarget: true, templateRule: await getRule(q.id) });
+  assert.deepEqual(extraProbes.map(probe => [probe.fromHostId, probe.toHostId]), [[13, 15], [15, 16], [16, 17], [17, 18]]);
+  assert.deepEqual(extraProbes.map(probe => probe.targetIp), [ip(15), ip(16), ip(17), ip(18)]);
+  await runtime.executeRaw('UPDATE "forward_rules" SET "pendingDelete" = 1 WHERE "id" = ?', [extended.get(17)!.id]);
+  assert.deepEqual(await db.getForwardGroupChainProbes(otherChain, { includeFinalTarget: true, templateRule: await getRule(q.id) }), [], "missing extra listener must not fabricate a port");
+  await runtime.executeRaw('UPDATE "forward_rules" SET "pendingDelete" = 0 WHERE "id" = ?', [extended.get(17)!.id]);
+  for (const row of extended.values()) await db.updateRuleRunningStatus(row.id, true);
+  await db.updateRuleRunningStatus(extended.get(16)!.id, false);
+  const status = (await db.getForwardGroupRuntimeForTemplates([(await getRule(q.id))])).get(q.id);
+  assert.equal(status?.expectedRuleCount, 4);
+  assert.equal(status?.status, "degraded");
+  assert.equal(status?.failedRuleCount, 1);
+
+  // Fake heartbeat: the preceding listener must resolve the current address
+  // and port of an extra hop rather than keeping its original target.
+  await runtime.executeRaw('UPDATE "hosts" SET "ip" = ?, "ipv4" = ? WHERE "id" = ?', [ip(116), ip(116), 16]);
+  await runtime.executeRaw('UPDATE "hosts" SET "ip" = ?, "ipv4" = ? WHERE "id" = ?', [ip(117), ip(117), 17]);
+  const extraServer = app.listen(0, "127.0.0.1");
+  await once(extraServer, "listening");
+  try {
+    const url = `http://127.0.0.1:${(extraServer.address() as { port: number }).port}/api/agent/heartbeat`;
+    const response = await fetch(url, { method: "POST", headers: { authorization: "Bearer test-15", "content-type": "application/json" }, body: JSON.stringify({ forceReconcile: true, agentBootId: "extra-fixture", agentVersion: "2.2.257" }) });
+    assert.equal(response.status, 200);
+    const body = await response.json() as any;
+    const actions = body.desiredState?.actions || body.actions || [];
+    const apply = actions.find((action: any) => action.ruleId === extended.get(15)!.id && action.op === "apply");
+    assert.ok(apply, "changed hop address must be applied to the preceding listener");
+    assert.deepEqual([apply.targetIp, apply.targetPort], [ip(116), extended.get(16)!.sourcePort]);
+    const extraResponse = await fetch(url, { method: "POST", headers: { authorization: "Bearer test-16", "content-type": "application/json" }, body: JSON.stringify({ forceReconcile: true, agentBootId: "extra-fixture-16", agentVersion: "2.2.257" }) });
+    assert.equal(extraResponse.status, 200);
+    const extraBody = await extraResponse.json() as any;
+    const extraApply = (extraBody.desiredState?.actions || extraBody.actions || []).find((action: any) => action.ruleId === extended.get(16)!.id && action.op === "apply");
+    assert.ok(extraApply);
+    assert.deepEqual([extraApply.targetIp, extraApply.targetPort], [ip(117), extended.get(17)!.sourcePort]);
+  } finally {
+    await new Promise<void>(resolve => extraServer.close(() => resolve()));
+    await runtime.executeRaw('UPDATE "hosts" SET "ip" = ?, "ipv4" = ? WHERE "id" = ?', [ip(16), ip(16), 16]);
+    await runtime.executeRaw('UPDATE "hosts" SET "ip" = ?, "ipv4" = ? WHERE "id" = ?', [ip(17), ip(17), 17]);
+  }
+  await replaceExtras([17, 16]);
+  const reordered = await listeners();
+  assert.equal(reordered.get(16)?.id, extended.get(16)?.id);
+  assert.equal(reordered.get(17)?.id, extended.get(17)?.id);
+  assert.equal(reordered.get(17)?.targetIp, ip(16));
+  await (await import("./logFileStore")).flushJsonLogWrites();
+  const priorChanges = (await (await import("./_core/panelLogger")).getPanelLogs()).filter(row => row.message.includes('"phase":"changed"')).length;
+  await assert.rejects(() => replaceExtras([15]), /不能与路径中的主机重复/);
+  await (await import("./logFileStore")).flushJsonLogWrites();
+  assert.equal((await (await import("./_core/panelLogger")).getPanelLogs()).filter(row => row.message.includes('"phase":"changed"')).length, priorChanges, "rolled-back changes must never be logged as committed");
+  await replaceExtras([16]);
+  const retiredExtra = (await getRule(extended.get(17)!.id));
+  assert.ok(retiredExtra.pendingDelete);
+  assert.equal((await listeners()).get(15)?.targetIp, ip(16));
+  assert.equal((await admin.checkPort({ hostId: 17, sourcePort: retiredExtra.sourcePort, protocol: "udp" })).used, true);
+  const cleanupServer = app.listen(0, "127.0.0.1");
+  await once(cleanupServer, "listening");
+  try {
+    const base = `http://127.0.0.1:${(cleanupServer.address() as { port: number }).port}/api/agent/`;
+    const post = async (path: string, data: object) => {
+      const response = await fetch(base + path, { method: "POST", headers: { authorization: "Bearer test-17", "content-type": "application/json" }, body: JSON.stringify(data) });
+      assert.equal(response.status, 200);
+      return await response.json() as any;
+    };
+    const localRule = { ruleId: retiredExtra.id, port: retiredExtra.sourcePort, forwardType: retiredExtra.forwardType, targetIp: retiredExtra.targetIp, targetPort: retiredExtra.targetPort, protocol: retiredExtra.protocol, ready: true };
+    const heartbeat = await post("heartbeat", { forceReconcile: true, agentBootId: "cleanup-extra-17", agentVersion: "2.2.257", localState: { rules: [localRule] } });
+    const remove = (heartbeat.desiredState?.actions || heartbeat.actions || []).find((action: any) => action.ruleId === retiredExtra.id && action.op === "remove");
+    assert.ok(remove, "reconnected extra hop must receive cleanup");
+    await post("rule-status", { ruleId: remove.ruleId, issuedAt: remove.issuedAt, actionOp: "remove", actionSucceeded: true, isRunning: false,
+      sourcePort: remove.sourcePort, targetPort: remove.targetPort, protocol: remove.protocol, forwardType: remove.forwardType });
+    assert.equal(await db.getForwardRuleById(retiredExtra.id), undefined);
+    assert.equal((await admin.checkPort({ hostId: 17, sourcePort: retiredExtra.sourcePort, protocol: "udp" })).used, false);
+  } finally { await new Promise<void>(resolve => cleanupServer.close(() => resolve())); }
+  const usedTcp13 = await db.getUsedPortsOnHost(13, undefined, "tcp");
+  const tcpPort13 = Array.from({ length: 99 }, (_, index) => 31001 + index).find(port => !usedTcp13.has(port))!;
+  const fresh = await admin.create({ ...defaults, protocol: "tcp", forwardGroupId: otherChain, sourcePort: tcpPort13, extraHostIds: [17], targetLandingServiceId: ssId });
+  assert.deepEqual((await admin.getById({ id: fresh.id }) as any).extraHostIds, [17]);
+  assert.deepEqual(await hostIds(fresh.id), [13, 15, 17]);
+  const freshChildren = new Map((await children(fresh.id)).map(row => [row.hostId, row]));
+  const tcpProbes = await db.getForwardGroupChainProbes(otherChain, { includeFinalTarget: true, templateRule: await getRule(fresh.id) });
+  assert.deepEqual(tcpProbes.map(probe => [probe.fromHostId, probe.toHostId, probe.targetPort]), [
+    [13, 15, freshChildren.get(15)!.sourcePort], [15, 17, freshChildren.get(17)!.sourcePort], [17, 18, 36123],
+  ]);
+  const diagnostic = await (await import("./routers/diagnostics")).diagnosticSegments("rule", await getRule(fresh.id));
+  assert.deepEqual(diagnostic.map(segment => [segment.fromHostId, segment.targetIp, segment.targetPort]), [
+    [13, ip(15), freshChildren.get(15)!.sourcePort], [15, ip(17), freshChildren.get(17)!.sourcePort], [17, ip(18), 36123],
+  ]);
+  const publication = await resolvePublicationMaterial(await getRule(fresh.id));
+  assert.equal(publication.serviceName, "ss-fixture");
+  assert.equal(publication.entry, ip(13));
+  assert.equal(publication.port, fresh.sourcePort);
+  assert.ok(publication.link.includes(`@${ip(13)}:${fresh.sourcePort}`));
+  await assert.rejects(() => admin.update({ id: fresh.id, extraHostIds: [17, 17] }), /重复/);
+  await assert.rejects(() => user.create({ ...defaults, extraHostIds: [17] }), /权限|授权/);
+  await admin.update({ id: fresh.id, extraHostIds: [] });
+  assert.deepEqual(await hostIds(fresh.id), [13, 15]);
+  await (await import("./logFileStore")).flushJsonLogWrites();
+  const extraLogs = (await (await import("./_core/panelLogger")).getPanelLogs()).filter(row => row.message.startsWith("[ForwardChainExtra]"));
+  for (const phase of ["changed", "planned", "save_failed", "agent_send", "agent_result"]) {
+    assert.ok(extraLogs.some(row => row.message.includes(`\"phase\":\"${phase}\"`)), `missing ${phase} diagnostic log`);
+  }
+  assert.ok(extraLogs.some(row => row.message.includes(`\"ruleId\":${q.id}`) && row.message.includes('"newHostIds":[16,17]')));
+  assert.ok(extraLogs.every(row => !/password|aes-256|192\.0\.2\./i.test(row.message)), "diagnostic records must not include credentials or addresses");
 });

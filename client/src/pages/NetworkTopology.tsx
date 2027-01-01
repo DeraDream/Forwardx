@@ -266,7 +266,17 @@ function directRuleVariants(rule: any, groupById: Map<number, any>, tunnelById: 
   if (groupId > 0) {
     const group = groupById.get(groupId);
     if (!group) { state.incomplete = true; return []; }
-    return groupPhysicalVariants(forwardChainGroupForRule(group, rule), groupById, tunnelById, state);
+    const variants = groupPhysicalVariants(forwardChainGroupForRule(group, rule), groupById, tunnelById, state);
+    const extras = Array.isArray(rule.extraHostIds) ? rule.extraHostIds.map(Number) : [];
+    if (!extras.length) return variants;
+    if (String(group.groupMode) !== "chain" || extras.some((id: number) => !Number.isSafeInteger(id) || id <= 0) || new Set(extras).size !== extras.length) {
+      state.incomplete = true;
+      return [];
+    }
+    return variants.flatMap(path => {
+      if (extras.some((id: number) => path.includes(id))) { state.incomplete = true; return []; }
+      return [[...path, ...extras]];
+    });
   }
 
   const tunnelId = Number(rule?.tunnelId || 0);

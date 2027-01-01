@@ -98,6 +98,7 @@ import { usePublicationAdoptionConfirmation } from "@/components/PublicationAdop
 import { usePendingPublicationAdoption } from "@/hooks/usePendingPublicationAdoption";
 import { emptyRulePublication, rulePublicationSchema, type RulePublicationInput } from "@shared/rulePublication";
 import { forwardChainGroupForRule, forwardChainMemberEnabled, resolveForwardChainRange, type ForwardChainRange } from "@shared/forwardChainRange";
+import MultiHopEditor from "@/components/MultiHopEditor";
 import { ForwardChainRangeFields } from "@/components/ForwardChainRangeFields";
 import { pollingInterval } from "@/lib/polling";
 import { ruleCategoryBadgeCacheKey, ruleCategoryBadgeQuery } from "@/lib/ruleCategoryBadges";
@@ -391,6 +392,7 @@ type RuleFormData = {
   forwardGroupId: number | null;
   chainStartMemberId: number | null;
   chainEndMemberId: number | null;
+  extraHostIds: number[];
   sourcePort: number;
   targetIp: string;
   targetPort: number;
@@ -446,7 +448,7 @@ const normalizeFailoverStrategy = (value: unknown): FailoverStrategy => {
     : "fallback";
 };
 
-const templateChainRange = { chainStartMemberId: null, chainEndMemberId: null } as const;
+const templateChainRange = { chainStartMemberId: null, chainEndMemberId: null, extraHostIds: [] as number[] } as const;
 
 const defaultForm: RuleFormData = {
   ...templateChainRange,
@@ -1523,7 +1525,10 @@ function buildKernelChainForwardWarning(
 ) {
   const { rule, hosts, hostById, forwardGroupById, toolLabel } = input;
   const group = forwardChainGroupForRule(input.group, rule);
-  const members = enabledHostMembers(group);
+  const members = [
+    ...enabledHostMembers(group),
+    ...(Array.isArray(rule?.extraHostIds) ? rule.extraHostIds.map((hostId: number) => ({ hostId: Number(hostId), memberType: "host", isEnabled: true })) : []),
+  ];
   if (members.length === 0) return null;
   const getHost = (hostId: number) =>
     lookupHostForWarning(hosts, hostById, hostId);
@@ -2073,9 +2078,11 @@ function ruleGlobeRouteHostIds(
     ? forwardGroupById.get(Number(rule.forwardGroupId))
     : null;
   if (group && isForwardChainGroup(group)) {
-    return resolveForwardChainRange<any>(group, rule).members
+    const path = resolveForwardChainRange<any>(group, rule);
+    if (path.error) return [];
+    return [...path.members
       .filter(member => member.memberType !== "tunnel")
-      .map(member => Number(member.hostId || 0))
+      .map(member => Number(member.hostId || 0)), ...(Array.isArray(rule.extraHostIds) ? rule.extraHostIds.map(Number) : [])]
       .filter((id: number) => Number.isFinite(id) && id > 0);
   }
   const configuredTunnelHopIds = configuredRuleTunnelHopIds(rule, tunnelById);
@@ -3881,6 +3888,7 @@ function RulesContent() {
       forwardGroupId: rule.forwardGroupId || null,
       chainStartMemberId: rule.chainStartMemberId ?? null,
       chainEndMemberId: rule.chainEndMemberId ?? null,
+      extraHostIds: rule.extraHostIds ?? [],
       sourcePort: rule.sourcePort,
       targetIp: rule.targetIp,
       targetPort: rule.targetPort,
@@ -4317,7 +4325,7 @@ function RulesContent() {
       ? "关联入口组没有可用入口，请选择链内入口节点" : null)
     || (chainStart && selectedChainEntry && user?.role !== "admin" && hostsFetched && !hostById.has(Number(selectedChainEntry.hostId))
       ? "没有权限使用所选入口节点，请重新选择" : null);
-  const chainRangePayload = form.routeMode === "chain" ? { chainStartMemberId: chainStart, chainEndMemberId: chainEnd } : templateChainRange;
+  const chainRangePayload = form.routeMode === "chain" ? { chainStartMemberId: chainStart, chainEndMemberId: chainEnd, extraHostIds: form.extraHostIds } : templateChainRange;
   const randomPortContext = useRef("");
   randomPortContext.current = JSON.stringify([showDialog, editingId, form.routeMode, form.forwardGroupId, form.hostId, form.tunnelId, form.protocol, form.sourcePort, chainStart, chainEnd]);
   const actualSourcePortRangeText = selectedChainEntryHost ? describePortPolicy(portPolicyFrom(selectedChainEntryHost)) : sourcePortRangeText;
@@ -10894,6 +10902,14 @@ function RulesContent() {
                           })}
                           activeMemberIds={selectedChainPath.members.map(member => Number(member.id))}
                           entryGroupName={selectedChainEntryGroup?.name}
+                          extraNames={form.extraHostIds.map(id => hostById.get(id)?.name || `主机 #${id}`)}
+                          targetName={availableLandingServices.find((service: any) => Number(service.id) === form.targetLandingServiceId)?.name || form.targetIp}
+                          extraEditor={<div className="space-y-1 border-t pt-2">
+                            <MultiHopEditor hosts={hosts || []} initialHopIds={form.extraHostIds} externalEntry externalExit ruleExtraHops
+                              headerLabel="追加中转节点" excludedHostIds={[...selectedChainPath.members, ...(selectedChainEntryGroup?.members ?? [])].map(member => Number(member.hostId))}
+                              onChange={ids => setForm(prev => ({ ...prev, extraHostIds: ids }))} />
+                            <p className="text-xs text-muted-foreground">最多追加 5 台主机，仅影响本条规则，不修改模板或落地服务。</p>
+                          </div>}
                           error={chainRangeError}
                           entryChange={editedChainEntryChange}
                         />

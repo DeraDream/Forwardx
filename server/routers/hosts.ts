@@ -1353,6 +1353,7 @@ export const hostsRouter = router({
         const host = await db.getHostById(input.id) as any;
         if (!host) throw new Error("主机不存在");
         if (ctx.user.role !== "admin" && Number(host.userId) !== Number(ctx.user.id)) throw new Error("无权操作此主机");
+        if (await db.hasForwardChainExtraHostReferences(input.id)) throw new Error("此主机是规则的追加中转节点，请先在规则中移除后再删除主机");
         const impact = await forcedHostDeleteImpact(input.id);
         const job: ForcedHostDeleteJob = { id: nanoid(), hostId: input.id, targetName: impact.host.name, createdAt: Date.now(), targetDeadlineAt: Date.now() + 20_000, targetState: "清理中", status: "cleaning", affectedHosts: impact.affectedHosts.map((item) => ({ ...item, ruleIds: impact.landingReferences.filter((rule: any) => Number(rule.hostId) === item.hostId).map((rule: any) => Number(rule.id)), state: "清理中" })) };
         await withDatabaseTransaction(async () => {
@@ -1386,6 +1387,7 @@ export const hostsRouter = router({
         const host = await db.getHostById(input.id);
         if (!host) throw new Error("主机不存在");
         if (ctx.user.role !== "admin" && host.userId !== ctx.user.id) throw new Error("无权操作此主机");
+        if (await db.hasForwardChainExtraHostReferences(input.id)) throw new Error("此主机是规则的追加中转节点，请先在规则中移除后再删除主机");
         // 检查是否存在仍会占用此主机的规则。已标记删除且停止运行的历史记录不应阻止删除主机。
         const blockers = await db.getHostRuleDeleteBlockers(input.id);
         if (blockers.ruleCount > 0) {

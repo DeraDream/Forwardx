@@ -50,6 +50,29 @@ test("forward chain runtime includes external entry listeners", () => {
   assert.equal(summary.ruleStatuses[0]?.expectedRuleCount, 4);
 });
 
+test("appended hops count toward chain health, with IDs scoped by kind", () => {
+  const base = {
+    group: { id: 2, groupMode: "chain", isEnabled: true },
+    members: [{ id: 1, hostId: 11, isEnabled: true }, { id: 2, hostId: 12, isEnabled: true }],
+    templateRules: [{ id: 100, isEnabled: true }],
+    extraHops: [{ id: 1, ruleId: 100, hostId: 13, priority: 0 }],
+    childRules: [
+      { forwardGroupRuleId: 100, forwardGroupMemberId: 1, hostId: 11, isEnabled: true, isRunning: true },
+      { forwardGroupRuleId: 100, forwardGroupMemberId: 2, hostId: 12, isEnabled: true, isRunning: true },
+      { forwardGroupRuleId: 100, forwardRuleExtraHopId: 1, hostId: 13, isEnabled: true, isRunning: false },
+    ],
+  };
+  const degraded = summarizeForwardGroupRuntime(base);
+  assert.equal(degraded.status, "degraded");
+  assert.equal(degraded.expectedRuleCount, 3);
+  assert.equal(degraded.runningRuleCount, 2);
+  const healthy = summarizeForwardGroupRuntime({ ...base, childRules: base.childRules.map(row => ({ ...row, isRunning: true })) });
+  assert.equal(healthy.status, "running");
+  const invalid = summarizeForwardGroupRuntime({ ...base, extraHops: [{ id: 1, ruleId: 100, hostId: 11, priority: 0 }] });
+  assert.ok(invalid.ruleStatuses[0].rangeError);
+  assert.notEqual(invalid.status, "running");
+});
+
 test("saved forward group without template rules remains idle", () => {
   const summary = summarizeForwardGroupRuntime({
     group: { id: 3, groupMode: "port", isEnabled: true },

@@ -2,6 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import {
   forwardGroups,
   forwardGroupMembers,
+  forwardRuleExtraHops,
   hosts,
   tunnelExitNodes,
   tunnelHops,
@@ -338,6 +339,7 @@ export function clearLinkAccessScopeCache() {
 
 export function canUseForwardRuleResource(rule: any, scope: LinkAccessScope | null) {
   if (!scope) return true;
+  if (Array.isArray(rule?.extraHostIds) && rule.extraHostIds.some((id: unknown) => !(scope.useHostIds || scope.hostIds).has(positiveId(id)))) return false;
   const groupId = positiveId(rule?.forwardGroupId);
   if (groupId > 0) {
     if (!(scope.useGroupIds || scope.groupIds).has(groupId)) return false;
@@ -389,12 +391,26 @@ export async function gateForwardRulesForRuntime<T extends Record<string, any>>(
     for (const row of rows) starts.set(Number(row.id), { hostId: Number(row.hostId), groupId: Number(row.groupId) });
   }
 
+  const parentIds = [...new Set(rules.filter(rule => scopeByUserId.get(positiveId(rule.userId)))
+    .map(rule => positiveId(rule.forwardGroupRuleId) || (rule.isForwardGroupTemplate ? positiveId(rule.id) : 0)).filter(Boolean))];
+  const extraHosts = new Map<number, number[]>();
+  for (let index = 0; index < parentIds.length; index += 200) {
+    const rows = await db.select({ ruleId: forwardRuleExtraHops.ruleId, hostId: forwardRuleExtraHops.hostId }).from(forwardRuleExtraHops)
+      .where(inArray(forwardRuleExtraHops.ruleId, parentIds.slice(index, index + 200)));
+    for (const row of rows) {
+      const ids = extraHosts.get(Number(row.ruleId)) || [];
+      ids.push(Number(row.hostId));
+      extraHosts.set(Number(row.ruleId), ids);
+    }
+  }
+
   return rules.map((rule) => {
     const userId = positiveId(rule?.userId);
     const scope = scopeByUserId.get(userId);
     const startId = positiveId(rule.chainStartMemberId);
     const start = starts.get(startId);
-    const allowed = scope !== undefined && canUseForwardRuleResource(rule, scope)
+    const parentId = positiveId(rule.forwardGroupRuleId) || (rule.isForwardGroupTemplate ? positiveId(rule.id) : 0);
+    const allowed = scope !== undefined && canUseForwardRuleResource({ ...rule, extraHostIds: extraHosts.get(parentId) || [] }, scope)
       && (!scope || !startId || (start?.groupId === Number(rule.forwardGroupId) && (scope.useHostIds || scope.hostIds).has(start.hostId)));
     if (allowed) return rule;
     return { ...rule, isEnabled: false, resourceAccessDenied: true };

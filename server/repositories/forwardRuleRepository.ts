@@ -1,5 +1,5 @@
 ﻿import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { forwardGroupMembers, forwardGroups, forwardRuleTrafficRedirects, forwardRuleTunnelExits, forwardRules, InsertForwardRule, tunnels } from "../../drizzle/schema";
+import { forwardGroupMembers, forwardGroups, forwardRuleExtraHops, forwardRuleTrafficRedirects, forwardRuleTunnelExits, forwardRules, InsertForwardRule, tunnels } from "../../drizzle/schema";
 import { executeRaw, getDb, insertAndGetId, nowDate, rawAffectedRows } from "../dbRuntime";
 import { assertIntegerConfigPorts } from "../portValidation";
 import { queryRaw } from "../dbRuntime";
@@ -1176,7 +1176,10 @@ export async function finalizeForwardRuleDelete(id: number) {
     `DELETE FROM ${q("forward_rules")} WHERE ${q("id")} = ? AND ${q("pendingDelete")} = ${boolLiteral(true)}`,
     [id],
   )) > 0;
-  if(removed) await executeRaw(`DELETE FROM ${q('tcping_latest')} WHERE ${q('ruleId')} = ?`,[id]);
+  if (removed) {
+    await db.delete(forwardRuleExtraHops).where(eq(forwardRuleExtraHops.ruleId, id));
+    await executeRaw(`DELETE FROM ${q('tcping_latest')} WHERE ${q('ruleId')} = ?`, [id]);
+  }
   return removed;
 }
 

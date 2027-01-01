@@ -44,6 +44,7 @@ type HopRole = "entry" | "mid" | "exit";
 interface MultiHopEditorProps {
   hosts: Host[];
   headerLabel?: string;
+  ruleExtraHops?: boolean;
   initialHopIds?: number[];
   initialHopConnectHosts?: Array<string | null>;
   maxHops?: number;
@@ -85,6 +86,7 @@ function reorder<T>(arr: T[], fromIdx: number, toIdx: number): T[] {
 export default function MultiHopEditor({
   hosts,
   headerLabel,
+  ruleExtraHops = false,
   initialHopIds,
   initialHopConnectHosts,
   maxHops = 5,
@@ -101,7 +103,7 @@ export default function MultiHopEditor({
   const hostById = useMemo(() => new Map(hosts.map((host) => [host.id, host])), [hosts]);
   const [hops, setHops] = useState<HopEntry[]>([]);
 
-  const prevIdsRef = useRef<string>("");
+  const prevIdsRef = useRef<string>(ruleExtraHops ? "[]" : "");
   const prevConnectRef = useRef<string>("");
   const onChangeRef = useRef<typeof onChange>(onChange);
   const onConnectHostsChangeRef = useRef<typeof onConnectHostsChange>(onConnectHostsChange);
@@ -132,7 +134,7 @@ export default function MultiHopEditor({
     return initialHopIds
       .map((id, idx) => {
         const host = hostById.get(id);
-        if (!host) return null;
+        if (!host) return ruleExtraHops ? { hostId: id, hostName: `主机 #${id}（不可用）`, useTunnelEntryIp: false, useIpv6: false } : null;
         const selection = multiHopAddressSelection({
           host,
           connectHost: initialHopConnectHosts?.[idx],
@@ -221,12 +223,12 @@ export default function MultiHopEditor({
   }, [onRelayModeChange, relayMode, showRelayMode]);
 
   useEffect(() => {
-    if (excludedIds.size === 0) return;
+    if (ruleExtraHops || excludedIds.size === 0) return;
     setHops((prev) => {
       const next = prev.filter((hop) => !excludedIds.has(hop.hostId));
       return next.length === prev.length ? prev : next;
     });
-  }, [excludedIds]);
+  }, [excludedIds, ruleExtraHops]);
 
   const addHop = (hostId: string) => {
     if (reachedMaxHops) return;
@@ -281,7 +283,7 @@ export default function MultiHopEditor({
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
         <Select value="" onValueChange={addHop} disabled={reachedMaxHops}>
           <SelectTrigger className="h-8 min-w-0 flex-1 text-sm sm:max-w-sm">
-            <SelectValue placeholder={reachedMaxHops ? `最多 ${maxHops} 级` : "添加主机到链路..."} />
+            <SelectValue placeholder={reachedMaxHops ? `最多 ${maxHops} 级` : ruleExtraHops ? "添加中转主机…" : "添加主机到链路..."} />
           </SelectTrigger>
           <SelectContent>
             {reachedMaxHops ? (
@@ -324,13 +326,13 @@ export default function MultiHopEditor({
         )}
       </div>
 
-      {hops.length === 0 ? (
+      {hops.length === 0 ? ruleExtraHops ? null : (
         <div className="flex items-center justify-center rounded-md border border-dashed border-border py-5 text-sm text-muted-foreground">
           从上方选择主机来创建链路
         </div>
       ) : (
         <div className="space-y-1.5 rounded-md border border-border bg-card p-1.5">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/35 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          {!ruleExtraHops && <><div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-muted/35 px-2.5 py-1.5 text-[11px] text-muted-foreground">
             <span className="font-medium text-foreground/70">开关说明</span>
             <span>内网：使用该主机内网 IP</span>
             <span>IPv6：使用该主机 IPv6</span>
@@ -344,6 +346,7 @@ export default function MultiHopEditor({
             <span className="text-center">角色</span>
             <span className="text-right">操作</span>
           </div>
+          </>}
           <SortableReorderContext sortable={hopSortable} strategy="vertical" restrictToList>
           {hops.map((hop, idx) => {
             const role = getRole(idx, hops.length);
@@ -407,6 +410,7 @@ export default function MultiHopEditor({
                 />
 
                 <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+                {!ruleExtraHops && <>
                 <div className="flex h-7 w-[56px] shrink-0 items-center justify-center">
                   {showTunnelEntryIpSwitch ? (
                     <TooltipProvider delayDuration={120}>
@@ -441,6 +445,7 @@ export default function MultiHopEditor({
                   )}
                 </div>
 
+                </>}
                 <Badge variant="outline" className={`flex h-6 min-w-[44px] shrink-0 justify-center whitespace-nowrap px-1.5 py-0 text-[10px] ${ROLE_COLORS[role]}`}>
                   {ROLE_LABELS[role]}
                 </Badge>

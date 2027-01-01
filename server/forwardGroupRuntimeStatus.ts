@@ -1,4 +1,5 @@
 import { resolveForwardChainRange } from "../shared/forwardChainRange";
+import { resolveForwardChainWithExtraHops } from "../shared/forwardChainExtraHops";
 
 export type ForwardGroupRuntimeStatus = "disabled" | "idle" | "pending" | "degraded" | "running";
 
@@ -56,6 +57,8 @@ function expectedChildIdentities(group: any, members: any[], entryMembers: any[]
 }
 
 function childIdentity(group: any, child: any) {
+  const extraId = positiveId(child?.forwardRuleExtraHopId);
+  if (normalizeGroupMode(group) === "chain" && extraId) return `extra:${extraId}:host:${positiveId(child?.hostId)}`;
   const memberId = positiveId(child?.forwardGroupMemberId);
   if (memberId <= 0) return "";
   return normalizeGroupMode(group) === "chain"
@@ -77,6 +80,7 @@ export function summarizeForwardGroupRuntime(input: {
   entryMembers?: any[];
   templateRules?: any[];
   childRules?: any[];
+  extraHops?: any[];
 }): ForwardGroupRuntimeSummary {
   const group = input.group || {};
   const members = input.members || [];
@@ -90,10 +94,16 @@ export function summarizeForwardGroupRuntime(input: {
   const ruleStatuses = templates.map((template): ForwardGroupRuleRuntimeStatus => {
     const path = mode === "chain" ? resolveForwardChainRange({ members, entryGroupId: group.entryGroupId }, template) : null;
     const missingEntry = !!path?.entryGroupId && !entryMembers.some(member => enabled(member.isEnabled) && positiveId(member.hostId));
-    const rangeError = path?.error ?? (missingEntry ? "关联入口组没有可用入口" : null);
+    const extras = (input.extraHops || []).filter(hop => Number(hop.ruleId) === Number(template.id));
+    const extended = path && extras.length ? resolveForwardChainWithExtraHops({ members, entryGroupId: group.entryGroupId }, template, extras,
+      path.entryGroupId ? entryMembers.filter(member => enabled(member.isEnabled)).map(member => Number(member.hostId)) : []) : null;
+    const rangeError = path?.error ?? extended?.error ?? (missingEntry ? "关联入口组没有可用入口" : null);
     const expectedIdentities = defaultIdentities ?? (rangeError ? new Set<string>() : expectedChildIdentities(
       { ...group, entryGroupId: path?.entryGroupId }, path?.members ?? [], entryMembers,
     ));
+    if (!rangeError && extended) for (const node of extended.nodes) {
+      if (node.kind === "extra") expectedIdentities.add(`extra:${node.member.id}:host:${node.member.hostId}`);
+    }
     const templateRuleId = positiveId(template?.id);
     const templateDisabled = groupDisabled || !enabled(template?.isEnabled);
     const expectedRuleCount = templateDisabled ? 0 : expectedIdentities.size;

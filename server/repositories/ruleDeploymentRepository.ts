@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { logExtraChainEvent } from "../forwardChainExtraLog";
 import { and, asc, desc, eq, gte, inArray, isNull, or } from "drizzle-orm";
 import { forwardRuleDeployments as runs, forwardRuleDeploymentTasks as tasks, hosts } from "../../drizzle/schema";
 import {
@@ -232,6 +233,7 @@ export async function recordRuleDeploymentDispatch(
     const action = bySource.get(candidate.sourceId)?.find(item => matchesDispatch(candidate, plan, item, rule, revision, now));
     if (!action) continue;
     const issuedAt = Number(action.issuedAt);
+    let firstSend = false;
     await updateTask(candidate.id, (progress, row) => {
       if (row.supersededAt != null && row.kind !== "retire") return;
       const existing = progress.attempts.find(item => item.issuedAt === issuedAt);
@@ -243,6 +245,7 @@ export async function recordRuleDeploymentDispatch(
           progress.earlierStepsOmitted = true;
         }
       } else {
+        firstSend = true;
         progress.attempts.push({ issuedAt, sends: [send], results: [] });
       }
       if (progress.attempts.length > MAX_ATTEMPTS) {
@@ -251,6 +254,7 @@ export async function recordRuleDeploymentDispatch(
       }
       return false;
     });
+    if (firstSend) logExtraChainEvent("info", "agent_send", { deploymentId: candidate.deploymentId, hostId, listenerId: candidate.sourceId, operation: String(action.op), issuedAt });
   }
 }
 
@@ -280,6 +284,7 @@ export async function recordRuleDeploymentResult(input: {
     if (!sent || !matchesReportedEndpoint(sent, payload)) continue;
     const reservation = candidate.kind === "retire" && input.releasedReservation && action.outcome !== "failed"
       ? await reservationStep(hostId, sent, action.outcome === "skipped") : undefined;
+    let recorded = false;
     await updateTask(candidate.id, progress => {
       const attempt = progress.attempts.find(item => item.issuedAt === issuedAt);
       if (!attempt) return;
@@ -290,6 +295,7 @@ export async function recordRuleDeploymentResult(input: {
       const detail = [reason, input.ignoredForRuntime ? "迟到回报，未修改当前运行状态" : undefined].filter(Boolean).join("；") || undefined;
       if (attempt.results.some(item => item.kind === action.outcome
         && (item.detail || "").replace(/；?迟到回报，未修改当前运行状态$/, "") === (reason || ""))) return;
+      recorded = true;
       attempt.results.push({ kind: action.outcome, detail, at: now, order, endpoint: sent });
       if (attempt.results.length > MAX_RESULTS_PER_ATTEMPT) {
         attempt.results.shift();
@@ -298,6 +304,10 @@ export async function recordRuleDeploymentResult(input: {
       if (reservation) progress.reservation = reservation;
       if (candidate.kind === "retire") return !!reservation;
       return action.outcome !== "failed" && progress.attempts.at(-1) === attempt;
+    });
+    if (recorded) logExtraChainEvent(action.outcome === "failed" ? "warn" : "info", "agent_result", {
+      deploymentId: candidate.deploymentId, hostId, listenerId: candidate.sourceId, operation: action.operation,
+      outcome: action.outcome, issuedAt, ignoredForRuntime: !!input.ignoredForRuntime, releasedReservation: !!reservation,
     });
     return;
   }

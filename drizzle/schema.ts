@@ -457,6 +457,7 @@ export const forwardRules = table("forward_rules", {
   forwardGroupId: int("forwardGroupId"),
   forwardGroupRuleId: int("forwardGroupRuleId"),
   forwardGroupMemberId: int("forwardGroupMemberId"),
+  forwardRuleExtraHopId: int("forwardRuleExtraHopId"),
   // A null endpoint inherits the chain's existing first/last hop.
   chainStartMemberId: int("chainStartMemberId"),
   chainEndMemberId: int("chainEndMemberId"),
@@ -507,6 +508,18 @@ export const forwardRules = table("forward_rules", {
 });
 export type ForwardRule = typeof forwardRules.$inferSelect;
 export type InsertForwardRule = typeof forwardRules.$inferInsert;
+
+// Rule-owned hops are separate from the shared forward-group template.
+export const forwardRuleExtraHops = table("forward_rule_extra_hops", {
+  id: serial("id"),
+  ruleId: int("ruleId").notNull(),
+  hostId: int("hostId").notNull(),
+  priority: int("priority").notNull().default(0),
+  createdAt: epoch("createdAt").notNull().default(nowDefault()),
+  updatedAt: epoch("updatedAt").notNull().default(nowDefault()),
+});
+export type ForwardRuleExtraHop = typeof forwardRuleExtraHops.$inferSelect;
+export type InsertForwardRuleExtraHop = typeof forwardRuleExtraHops.$inferInsert;
 
 export const forwardGroups = table("forward_groups", {
   id: serial("id"),

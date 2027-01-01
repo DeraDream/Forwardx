@@ -17,12 +17,15 @@ const rangeFields = [
   { key: "chainEndMemberId", label: "出站节点" },
 ] as const;
 
-export function ForwardChainRangeFields({ value, onChange, options, activeMemberIds, entryGroupName, error, entryChange }: {
+export function ForwardChainRangeFields({ value, onChange, options, activeMemberIds, entryGroupName, error, entryChange, extraEditor, extraNames = [], targetName }:  {
   value: ForwardChainRange;
   onChange: (range: ForwardChainRange) => void;
   options: readonly ChainRangeOption[];
   activeMemberIds: readonly number[];
   entryGroupName?: string;
+  extraEditor?: ReactNode;
+  extraNames?: string[];
+  targetName?: string;
   error?: string | null;
   entryChange?: { from: string; to: string } | null;
 }) {
@@ -63,8 +66,9 @@ export function ForwardChainRangeFields({ value, onChange, options, activeMember
           return <span key={option.id} className={cn("max-w-full break-all rounded px-1.5 py-0.5", active ? "bg-emerald-500/10 text-foreground" : "bg-muted/50 opacity-60")} title={active ? "此规则使用" : "此规则跳过"}>{index + 1}. {option.name}</span>;
         })}
       </div>
+      {extraEditor}
       {error ? <p id={`${id}-error`} role="alert" className="text-xs text-destructive">{error}</p> : (
-        <p className="break-words text-xs"><span className="text-muted-foreground">实际路径：</span>{[entryGroupName, ...activeMemberIds.map(memberId => optionById.get(memberId)?.name), "最终目标"].filter(Boolean).join(" → ")}</p>
+        <p className="break-words text-xs"><span className="text-muted-foreground">实际路径：</span>{[entryGroupName, ...activeMemberIds.map(memberId => optionById.get(memberId)?.name), ...extraNames, targetName || "最终目标"].filter(Boolean).join(" → ")}</p>
       )}
       {entryChange && !error && <p className="break-words text-xs text-amber-700 dark:text-amber-300">接入地址：{entryChange.from} → {entryChange.to}。请确认新入口可达，并更新客户端链接。</p>}
     </fieldset>

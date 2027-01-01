@@ -49,6 +49,14 @@ const strictFailoverTargetSchema = z.object({
 const failoverStrategySchema = z.enum(["fallback", "round_robin", "random", "ip_hash"]);
 const MAX_FAILOVER_TARGETS = 10;
 
+const extraHostIdsInput = z.array(z.number().int().positive()).max(5).refine(ids => new Set(ids).size === ids.length, "不能重复追加中转主机").optional();
+
+async function authorizeExtraHosts(ctx: { user: { id: number; role: string } }, groupId: number | null | undefined, ids: number[] | undefined) {
+  if (!ids?.length) return;
+  if (!groupId || !await isChainBackedForwardGroup(groupId)) throw new Error("仅转发链支持追加中转节点");
+  for (const id of ids) await requireHostUseAccess(ctx, id);
+}
+
 async function resolveSavedForwardResult(actor: { id: number; role: string }, targetRuleId: unknown) {
   const id = Number(targetRuleId || 0);
   if (!Number.isInteger(id) || id <= 0) return null;
@@ -1130,6 +1138,7 @@ export const crudRulesRouter = router({
       tunnelId: z.number().nullable().optional(),
       forwardGroupId: z.number().nullable().optional(),
       ...chainRangeInput,
+      extraHostIds: extraHostIdsInput,
       sourcePort: z.number().int().min(0).max(65535), // 0 = 随机分配
       targetIp: z.string().min(1).max(253).refine(
         (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
@@ -1166,7 +1175,8 @@ export const crudRulesRouter = router({
       }
     })
     .mutation(async ({ input: publicationInput, ctx }) => {
-      const { publication: _publication, ...runtimeInput } = publicationInput;
+      const { publication: _publication, extraHostIds, ...runtimeInput } = publicationInput;
+      await authorizeExtraHosts(ctx, runtimeInput.forwardGroupId, extraHostIds);
       let input = runtimeInput;
       await requireRuleTelegramNotifyReady(input.telegramErrorNotifyEnabled);
       if (input.targetLandingGroupId && (input.forwardGroupId || input.tunnelId || input.targetRuleId || input.failoverEnabled)) throw new Error("落地组主备仅支持独立直达规则");
@@ -1358,7 +1368,11 @@ export const crudRulesRouter = router({
         } as any);
         let id = 0;
         if (isForwardChain) {
-          id = await db.withForwardGroupSyncTransaction(forwardGroupId, createTemplateRule, {
+          id = await db.withForwardGroupSyncTransaction(forwardGroupId, async () => {
+            const ruleId = await createTemplateRule();
+            if (extraHostIds?.length) await db.replaceForwardChainExtraHops(ruleId, extraHostIds);
+            return ruleId;
+          }, {
             templateIdFromResult: id => id, requireValidChainPath: true,
           });
         } else {
@@ -1394,6 +1408,7 @@ export const crudRulesRouter = router({
       tunnelExitPort: z.number().int().min(1).max(65535).nullable().optional(),
       forwardGroupId: z.number().nullable().optional(),
       ...chainRangeInput,
+      extraHostIds: extraHostIdsInput,
       sourcePort: z.number().int().min(0).max(65535).optional(),
       targetIp: z.string().min(1).max(253).refine(
         (v) => /^[a-zA-Z0-9]([a-zA-Z0-9\-_.]*[a-zA-Z0-9])?$|^[a-fA-F0-9:.]+$/.test(v.trim()),
@@ -1432,7 +1447,7 @@ export const crudRulesRouter = router({
     })
     .mutation(async ({ input: publicationInput, ctx }) => withKeyedTaskLock(`rule:${publicationInput.id}`, async () => {
       const deploymentStartedAt = Date.now();
-      const { publication: _publication, ...input } = publicationInput;
+      const { publication: _publication, extraHostIds, ...input } = publicationInput;
       const heldReservations: HostPortReservation[] = [];
       // Keep the primary tunnel-exit reservation separate from source-port
       // reservations. It is released immediately after the rule row is
@@ -1505,6 +1520,10 @@ export const crudRulesRouter = router({
         ? (rule.isForwardGroupTemplate ? Number(rule.forwardGroupId || 0) : 0)
         : Number(input.forwardGroupId || 0);
       const chainRange = chainRangeForEdit(input, rule, nextForwardGroupId);
+      const previousExtras = rule.isForwardGroupTemplate ? (await db.getForwardChainExtraHostIds([rule.id])).get(rule.id) ?? [] : [];
+      if (previousExtras.length && !await isChainBackedForwardGroup(nextForwardGroupId)) throw new Error("请先移除追加中转节点并保存，再转换规则类型");
+      await authorizeExtraHosts(ctx, nextForwardGroupId, extraHostIds ?? previousExtras);
+      const extrasChanged = extraHostIds !== undefined && JSON.stringify(previousExtras) !== JSON.stringify(extraHostIds);
       if (rule.isForwardGroupTemplate && Number(rule.forwardGroupId || 0) !== nextForwardGroupId
         && await isChainBackedForwardGroup(rule.forwardGroupId) && !await isChainBackedForwardGroup(nextForwardGroupId)
         && await db.hasSavedForwardReferences(rule.id)) {
@@ -1832,7 +1851,7 @@ export const crudRulesRouter = router({
         if (ctx.user.role !== "admin" && (input.isEnabled === true || dbBool((rule as any).isEnabled))) {
           await requireTrafficBillingBalanceForRule(ctx.user.id, groupAccess.isTrafficBillingResource);
         }
-        if ((isForwardChain || isPortGroup) && Object.keys(input).every(key => key === "id" || key === "name" || key === "copySsHostMode" || key === "publication")) {
+        if (!extrasChanged && (isForwardChain || isPortGroup) && Object.keys(input).every(key => key === "id" || key === "name" || key === "copySsHostMode" || key === "publication")) {
           // Both the card label and the copied URI are template metadata.
           // Do not reserve ports, rewrite children or request failover sync.
           const patch = {
@@ -1945,7 +1964,7 @@ export const crudRulesRouter = router({
         delete data.blockSocks;
         delete data.blockTls;
         const watchedFields = ["sourcePort", "targetIp", "targetPort", "chainStartMemberId", "chainEndMemberId", "forwardType", "protocol", "proxyProtocolReceive", "proxyProtocolSend", "proxyProtocolExitReceive", "proxyProtocolExitSend", "proxyProtocolVersion", "tcpFastOpen", "zeroCopy", "udpOverTcp", "udpOverTcpPort", "failoverEnabled", "failoverStrategy", "failoverTargets", "failoverSeconds", "recoverSeconds", "autoFailback"] as const;
-        const keyFieldChanged = watchedFields.some((field) => data[field] !== undefined && data[field] !== (rule as any)[field]);
+        const keyFieldChanged = extrasChanged || watchedFields.some((field) => data[field] !== undefined && data[field] !== (rule as any)[field]);
         if (dbBool(data.isEnabled)) {
           data.disabledByUser = false;
           data.disabledByTunnel = false;
@@ -1961,6 +1980,7 @@ export const crudRulesRouter = router({
             if (keyFieldChanged || groupChanged) await db.lockTrafficBillingUserRows(Number(rule.userId));
             const before = keyFieldChanged || groupChanged ? await db.getForwardGroupChildRulesForTemplate(input.id) : null;
             if (groupChanged) await db.retireForwardGroupTemplateChildren(input.id);
+            if (extrasChanged) await db.replaceForwardChainExtraHops(input.id, extraHostIds!);
             await db.updateForwardRule(input.id, data);
             return before;
           }, {
@@ -2091,6 +2111,7 @@ export const crudRulesRouter = router({
         }
         if (isForwardChain) {
           await db.withForwardGroupSyncTransaction(groupId, async () => {
+            if (extraHostIds?.length) await db.replaceForwardChainExtraHops(input.id, extraHostIds);
             await db.updateForwardRule(input.id, data);
             await db.clearForwardRuleTunnelExits(input.id);
           }, { templateRuleId: input.id, requireValidChainPath: true });
